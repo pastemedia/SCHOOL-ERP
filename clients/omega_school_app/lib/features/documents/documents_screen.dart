@@ -50,7 +50,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     final htmlPreview = matched?['htmlContent']?.toString() ??
         'Template source is available when connected to a live server.';
 
-    showDialog<void>(
+    showModuleDialog<void>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.description_outlined,
         title: Text('${template['name']}'),

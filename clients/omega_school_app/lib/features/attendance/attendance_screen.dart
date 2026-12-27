@@ -236,7 +236,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     }
 
     if (!mounted) return;
-    await showDialog<void>(
+    const labels = {
+      'totalRecords': 'Total records',
+      'presentCount': 'Present',
+      'absentCount': 'Absent',
+      'lateCount': 'Late',
+      'excusedCount': 'Excused',
+    };
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.fact_check_outlined,
         title: Text('Monthly Summary ($year-${month.toString().padLeft(2, '0')})'),
@@ -244,14 +251,14 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: summary.entries
+            children: summary.entries.where((e) => e.key != 'year' && e.key != 'month')
                 .map((e) => Padding(
                       padding: const EdgeInsets.symmetric(vertical: 3),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(e.key, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          Text('${e.value}'),
+                          Expanded(child: Text(labels[e.key] ?? e.key, style: const TextStyle(fontWeight: FontWeight.w600))),
+                          Flexible(child: Text('${e.value}')),
                         ],
                       ),
                     ))
@@ -271,7 +278,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     String previewSummary = '';
     bool busy = false;
 
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.fact_check_outlined,
@@ -377,7 +384,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     String newStatus = entry.status;
     final reasonCtrl = TextEditingController();
     String? err;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.fact_check_outlined,
@@ -724,7 +731,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                   decoration: const InputDecoration(
                     isDense: true,
                     prefixIcon: Icon(Icons.search, size: 18),
-                    hintText: 'Filter student by name / ADM...',
+                    hintText: 'Name or ID',
                   ),
                   onChanged: (_) => setState(() {}),
                 ),

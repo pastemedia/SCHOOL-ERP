@@ -100,6 +100,21 @@ class ModuleRecord extends StatelessWidget {
         );
 }
 
+/// A dialog's pop result arrives before its reverse animation finishes.
+/// Wait for overlay removal before callers release field controllers.
+Future<T?> showModuleDialog<T>({required BuildContext context, required WidgetBuilder builder}) async {
+  ModalRoute<dynamic>? dialog;
+  final result = await showDialog<T>(
+    context: context,
+    builder: (context) {
+      dialog = ModalRoute.of(context);
+      return builder(context);
+    },
+  );
+  await dialog?.completed;
+  return result;
+}
+
 /// Keep the title, errors, fields and actions reachable even with the IME open.
 class ModuleDialog extends StatelessWidget {
   final Widget title, content;
@@ -222,10 +237,11 @@ class ModuleTabs extends StatelessWidget {
 /// Let related fields share a row only if every label has room.
 class FieldGroup extends StatelessWidget {
   final List<Widget> fields;
-  const FieldGroup({super.key, required this.fields});
+  final double minFieldWidth;
+  const FieldGroup({super.key, required this.fields, this.minFieldWidth = 145});
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
-        final fit = constraints.maxWidth >= fields.length * MediaQuery.textScalerOf(context).scale(145);
+        final fit = constraints.maxWidth >= fields.length * MediaQuery.textScalerOf(context).scale(minFieldWidth);
         return Wrap(spacing: 10, runSpacing: 12, children: [
           for (final field in fields)
             SizedBox(

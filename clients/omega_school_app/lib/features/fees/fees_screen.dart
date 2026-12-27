@@ -301,7 +301,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   Future<void> _reverseLastPayment() async {
     if (_lastPaymentId == null) return;
     final reasonCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: Text('Reverse Receipt $_lastReceiptNo'),
@@ -338,7 +338,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   Future<void> _addFeeHeadDialog() async {
     final codeCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Add Fee Head'),
@@ -388,7 +388,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
     bool previewOnly = true;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
@@ -461,7 +461,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _openCashSessionDialog() async {
     final openCtrl = TextEditingController(text: '2000');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Open Cashier Cash Session'),
@@ -501,7 +501,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     );
     String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
@@ -569,7 +569,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     String? headId = _feeHeads.isNotEmpty ? _feeHeads.first['id'].toString() : null;
     String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
@@ -651,7 +651,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   Future<void> _closeCashSessionDialog(String sessionId) async {
     final countedCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Close & Reconcile Cash Session'),
@@ -695,7 +695,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final secretCtrl = TextEditingController();
     bool enabled = true;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
@@ -799,7 +799,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       if (!mounted) return;
       final qrDataUri = order['qrCodeDataUri']?.toString();
       final upiUri = order['upiIntentUri']?.toString();
-      await showDialog<void>(
+      await showModuleDialog<void>(
         context: context,
         builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
           title: Text('Online Payment Order ${order['orderNumber']}'),
@@ -839,7 +839,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _reconcileOrderDialog(Map<String, dynamic> order) async {
     final utrCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: Text('Reconcile ${order['orderNumber']}'),
@@ -1327,6 +1327,28 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
+                      if (MediaQuery.sizeOf(context).width < 840)
+                        Card(
+                          child: Column(children: [
+                            for (final row in _trialBalanceRows)
+                              ModuleRecord(
+                                title: Text('${row['code']} · ${row['name']}'),
+                                subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text('${row['type']}'),
+                                  _FeeRow(label: 'Debit', amount: (row['debit'] as num?) ?? 0),
+                                  _FeeRow(label: 'Credit', amount: (row['credit'] as num?) ?? 0),
+                                ]),
+                              ),
+                            ModuleRecord(
+                              title: const Text('Totals'),
+                              subtitle: Column(children: [
+                                _FeeRow(label: 'Debit', amount: totalDebit, bold: true),
+                                _FeeRow(label: 'Credit', amount: totalCredit, bold: true),
+                              ]),
+                            ),
+                          ]),
+                        )
+                      else
                       Card(
                         child: SingleChildScrollView(
                           scrollDirection: Axis.horizontal,

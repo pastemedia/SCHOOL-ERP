@@ -62,7 +62,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     final bodyCtrl = TextEditingController();
     String priority = 'Normal';
     String audience = 'School'; // 'School' or section ID
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.campaign_outlined,

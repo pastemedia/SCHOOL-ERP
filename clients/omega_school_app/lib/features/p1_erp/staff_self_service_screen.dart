@@ -91,7 +91,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
     final reasonCtrl = TextEditingController();
     String? err;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.badge_outlined,

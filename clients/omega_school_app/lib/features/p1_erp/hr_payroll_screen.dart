@@ -59,7 +59,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     final desigCtrl = TextEditingController(text: 'Teacher');
     final salaryCtrl = TextEditingController(text: '25000');
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Add Staff Employee'),
@@ -117,7 +117,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
 
   Future<void> _createPayrollRunDialog() async {
     final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Create Payroll Run'),
@@ -168,7 +168,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
 
   Future<void> _reverseRun(String runId, String runNo) async {
     final reasonCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: Text('Reverse Payroll Run $runNo'),

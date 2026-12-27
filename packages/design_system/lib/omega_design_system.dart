@@ -15,6 +15,8 @@ class OmegaTheme {
   static const Color successGreen = Color(0xFF067647);
   static const Color surfaceTint = Color(0xFFF2F5FA);
 
+  static const _scripts = ['NotoSansBengali', 'NotoSansDevanagari', 'NotoSansMeeteiMayek'];
+
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
       seedColor: primaryNavy,
@@ -25,6 +27,9 @@ class OmegaTheme {
     );
     return ThemeData(
       useMaterial3: true,
+      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      fontFamilyFallback: _scripts,
       colorScheme: scheme,
       scaffoldBackgroundColor: surfaceTint,
       focusColor: const Color(0x332D71E5),
@@ -57,7 +62,8 @@ class OmegaTheme {
       navigationRailTheme: const NavigationRailThemeData(
         indicatorColor: Color(0xFFD1F4EB),
         selectedIconTheme: IconThemeData(color: secondaryTeal),
-        selectedLabelTextStyle: TextStyle(color: primaryNavy, fontWeight: FontWeight.w700),
+        selectedLabelTextStyle: TextStyle(
+            fontFamily: 'Roboto', fontFamilyFallback: _scripts, color: primaryNavy, fontWeight: FontWeight.w700),
       ),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.white,
@@ -101,6 +107,9 @@ class OmegaTheme {
     );
     return ThemeData(
       useMaterial3: true,
+      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+      fontFamilyFallback: _scripts,
       colorScheme: scheme,
       scaffoldBackgroundColor: Colors.white,
     );
@@ -285,6 +294,7 @@ class OmegaShellScaffold extends StatelessWidget {
 
     final overflow = navItems.length > 4;
     final current = navItems[selectedIndex];
+    final showSchool = isDesktop || current.route == '/dashboard';
     return Scaffold(
       appBar: AppBar(
         centerTitle: false,
@@ -301,11 +311,11 @@ class OmegaShellScaffold extends StatelessWidget {
                 child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(isDesktop ? schoolName : current.label,
+                Text(showSchool ? schoolName : current.label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
-                Text(isDesktop ? academicYear : '$schoolName · $academicYear',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: isDesktop ? 17 : 15)),
+                Text(showSchool ? academicYear : '$schoolName · $academicYear',
                     maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
               ],
             )),

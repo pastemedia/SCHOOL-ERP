@@ -293,10 +293,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       ],
                       const SizedBox(height: 12),
                       SizedBox(
-                        height: 330,
+                        height: 354,
                         child: TabBarView(
                           children: [
                             SingleChildScrollView(
+                              padding: const EdgeInsets.only(top: 10, bottom: 4),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
@@ -367,6 +368,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               ),
                             ),
                             SingleChildScrollView(
+                              padding: const EdgeInsets.only(top: 10, bottom: 4),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
@@ -399,6 +401,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               ),
                             ),
                             SingleChildScrollView(
+                              padding: const EdgeInsets.only(top: 10, bottom: 4),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [

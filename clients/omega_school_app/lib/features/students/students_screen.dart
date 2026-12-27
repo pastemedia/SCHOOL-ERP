@@ -96,7 +96,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? modalError;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,
@@ -277,7 +277,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final links = (detail['guardianLinks'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final canManageStudents = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
 
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,
@@ -439,7 +439,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
     final reasonCtrl = TextEditingController();
     String? errText;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,

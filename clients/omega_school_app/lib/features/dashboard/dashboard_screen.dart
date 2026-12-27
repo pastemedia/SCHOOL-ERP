@@ -382,53 +382,55 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           },
         ),
         const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    const Icon(Icons.sync_alt, color: OmegaTheme.primaryNavy),
-                    Text(l10n.t('offlineDraftNotice'), style: const TextStyle(fontSize: 13)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                FilledButton.icon(
-                  onPressed: session.isOffline ? null : _syncNow,
-                  icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-                  label: const Text('Sync Queue Now'),
-                ),
-                if (_syncFeedback != null) ...[
+        if (session.isOffline || session.pendingSyncCount > 0 || cache.commands.isNotEmpty || _syncFeedback != null)
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (session.isOffline)
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        const Icon(Icons.sync_alt, color: OmegaTheme.primaryNavy),
+                        Text(l10n.t('offlineDraftNotice'), style: const TextStyle(fontSize: 13)),
+                      ],
+                    ),
                   const SizedBox(height: 10),
-                  OmegaFeedbackBanner(
-                    message: _syncFeedback!,
-                    onDismiss: () => setState(() => _syncFeedback = null),
+                  FilledButton.icon(
+                    onPressed: session.isOffline ? null : _syncNow,
+                    icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+                    label: const Text('Sync Queue Now'),
                   ),
+                  if (_syncFeedback != null) ...[
+                    const SizedBox(height: 10),
+                    OmegaFeedbackBanner(
+                      message: _syncFeedback!,
+                      onDismiss: () => setState(() => _syncFeedback = null),
+                    ),
+                  ],
+                  if (cache.commands.isNotEmpty) ...[
+                    const Divider(height: 18),
+                    const Text('Queued Local Commands:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+                    ...cache.commands.map((c) => ListTile(
+                          dense: true,
+                          leading: Icon(
+                            c.status.name == 'conflict' ? Icons.warning_amber : Icons.schedule,
+                            size: 18,
+                            color: c.status.name == 'conflict' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy,
+                          ),
+                          title: Text('${c.commandType} • ${c.status.name.toUpperCase()}'),
+                          subtitle:
+                              Text(c.serverMessage ?? 'Base v${c.baseVersion} • ${c.clientCommandId.substring(0, 8)}'),
+                        )),
+                  ],
                 ],
-                if (cache.commands.isNotEmpty) ...[
-                  const Divider(height: 18),
-                  const Text('Queued Local Commands:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
-                  ...cache.commands.map((c) => ListTile(
-                        dense: true,
-                        leading: Icon(
-                          c.status.name == 'conflict' ? Icons.warning_amber : Icons.schedule,
-                          size: 18,
-                          color: c.status.name == 'conflict' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy,
-                        ),
-                        title: Text('${c.commandType} • ${c.status.name.toUpperCase()}'),
-                        subtitle:
-                            Text(c.serverMessage ?? 'Base v${c.baseVersion} • ${c.clientCommandId.substring(0, 8)}'),
-                      )),
-                ],
-              ],
+              ),
             ),
           ),
-        ),
       ],
     );
   }

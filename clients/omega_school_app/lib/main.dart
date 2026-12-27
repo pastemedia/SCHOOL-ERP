@@ -122,7 +122,8 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                   children: [
                     Text(guide.summary, style: const TextStyle(color: Color(0xFF475569), fontSize: 13)),
                     const SizedBox(height: 12),
-                    const Text('Ctrl / ⌘ K   Find a feature    •    F1   Help\nAlt + Page Up / Down   Switch tabs\nTab / Shift + Tab   Move between controls'),
+                    const Text(
+                        'Ctrl / ⌘ K   Find a feature    •    F1   Help\nAlt + Page Up / Down   Switch tabs\nTab / Shift + Tab   Move between controls'),
                     const SizedBox(height: 12),
                     ...guide.steps.asMap().entries.map(
                           (e) => Padding(
@@ -305,8 +306,7 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  List<int> _matchingModules() {
     final q = _searchCtrl.text.trim().toLowerCase();
     final matches = <int>[];
     for (var i = 0; i < widget.navItems.length; i++) {
@@ -317,6 +317,12 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
       }
     }
 
+    return matches;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final matches = _matchingModules();
     return AlertDialog(
       scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
@@ -344,7 +350,9 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
                   ),
                   textInputAction: TextInputAction.search,
                   onSubmitted: (_) {
-                    if (matches.isNotEmpty) Navigator.of(context).pop(matches[_highlight]);
+                    // Submitting can precede the rebuild after a search edit.
+                    final current = _matchingModules();
+                    if (_highlight < current.length) Navigator.of(context).pop(current[_highlight]);
                   },
                   onChanged: (_) => _select(0),
                 )),

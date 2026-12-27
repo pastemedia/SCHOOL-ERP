@@ -88,7 +88,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? teacherId = _users.isNotEmpty ? _users.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.calendar_month_outlined,
@@ -187,7 +187,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final titleCtrl = TextEditingController();
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
     bool isHoliday = false;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.calendar_month_outlined,
@@ -244,7 +244,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final ctrl = TextEditingController(
       text: 'Title,StartDate,EndDate,Category\nNingol Chakkouba,2026-11-10,2026-11-10,Holiday',
     );
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.calendar_month_outlined,
         title: const Text('Import Holidays / Events CSV'),

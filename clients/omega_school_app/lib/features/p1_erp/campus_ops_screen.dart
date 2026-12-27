@@ -70,7 +70,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final isbnCtrl = TextEditingController(text: '978-93-00000-00-${_titles.length + 1}');
     final titleCtrl = TextEditingController();
     final authorCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Library Title'),
@@ -115,7 +115,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final codeCtrl = TextEditingController(text: 'RT-${_routes.length + 1}');
     final nameCtrl = TextEditingController();
     final feeCtrl = TextEditingController(text: '800');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Transport Route'),
@@ -161,7 +161,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final nameCtrl = TextEditingController();
     final unitCtrl = TextEditingController(text: 'pcs');
     final costCtrl = TextEditingController(text: '100');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Inventory Item'),
@@ -213,7 +213,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   Future<void> _recordStockDialog(Map<String, dynamic> item) async {
     final qtyCtrl = TextEditingController(text: '10');
     int movementType = 0; // Receipt = 0, Issue = 1
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.domain_outlined,
@@ -266,7 +266,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   Future<void> _addBuildingDialog() async {
     final nameCtrl = TextEditingController();
     String gender = 'Mixed';
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.domain_outlined,

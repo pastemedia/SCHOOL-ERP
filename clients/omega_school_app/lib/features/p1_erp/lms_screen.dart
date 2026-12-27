@@ -98,7 +98,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
@@ -203,7 +203,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     }
 
     if (!mounted) return;
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
@@ -223,7 +223,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                           String? studentId = _linkedStudents.isNotEmpty ? _linkedStudents.first.id : null;
                           final respCtrl = TextEditingController();
                           String? err;
-                          final submit = await showDialog<bool>(
+                          final submit = await showModuleDialog<bool>(
                             context: ctx,
                             builder: (sCtx) => StatefulBuilder(
                               builder: (sCtx, setSubModal) => ModuleDialog(icon: Icons.menu_book_outlined,
@@ -322,7 +322,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                     onPressed: () async {
                                       final scoreCtrl = TextEditingController(text: s['score']?.toString() ?? '');
                                       final fbCtrl = TextEditingController(text: s['feedback']?.toString() ?? '');
-                                      final save = await showDialog<bool>(
+                                      final save = await showModuleDialog<bool>(
                                         context: ctx,
                                         builder: (gCtx) => ModuleDialog(icon: Icons.menu_book_outlined,
                                           title: Text('Grade • ${s['studentName'] ?? ''}'),
@@ -411,7 +411,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
@@ -559,7 +559,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final selected = <int, int>{};
     String? studentId = _linkedStudents.isNotEmpty ? _linkedStudents.first.id : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,

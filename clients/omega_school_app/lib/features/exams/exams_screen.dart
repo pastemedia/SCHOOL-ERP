@@ -193,7 +193,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? examId = _exams.any((e) => e['id'].toString() == _selectedExamId) ? _selectedExamId : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.assignment_outlined,
@@ -388,7 +388,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     String? schemeId = _schemes.isNotEmpty ? _schemes.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.assignment_outlined,
@@ -533,7 +533,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
 
   Future<void> _publishResults() async {
     final reasonCtrl = TextEditingController();
-    final confirm = await showDialog<bool>(
+    final confirm = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.assignment_outlined,
         title: Text(_published ? 'Publish Corrected Revision (Rev ${_revision + 1})' : 'Publish Official Results'),

@@ -134,7 +134,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final nameCtrl = TextEditingController(text: 'Academic Session 2027-28');
     final startCtrl = TextEditingController(text: '2027-04-01');
     final endCtrl = TextEditingController(text: '2028-03-31');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.settings_outlined,
         title: const Text('Add Academic Year'),
@@ -214,7 +214,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final codeCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
     final orderCtrl = TextEditingController(text: '${_grades.length + 1}');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.settings_outlined,
         title: const Text('Add Grade Level'),
@@ -269,7 +269,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final nameCtrl = TextEditingController(text: 'A');
     final capCtrl = TextEditingController(text: '40');
     final roomCtrl = TextEditingController(text: 'R-102');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
@@ -340,7 +340,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final codeCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
     bool isOptional = false;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
@@ -395,7 +395,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final passCtrl = TextEditingController();
     String role = 'Teacher';
 
-    final created = await showDialog<bool>(
+    final created = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
@@ -491,17 +491,16 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
                 const SizedBox(height: 10),
                 TextField(textInputAction: TextInputAction.next, controller: _nameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.school_outlined), labelText: 'School Name')),
                 const SizedBox(height: 8),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  children: [
-                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board (BSEM/COHSEM/CBSE)'))),
-                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City'))),
-                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _stateCtrl, decoration: const InputDecoration(labelText: 'State'))),
-                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.phone, controller: _phoneCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Phone'))),
-                    SizedBox(width: 220, child: TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.emailAddress, controller: _emailCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.alternate_email), labelText: 'Office Email'))),
-                  ],
-                ),
+                FieldGroup(fields: [
+                  TextField(textInputAction: TextInputAction.next, controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board', hintText: 'BSEM, COHSEM or CBSE')),
+                  TextField(textInputAction: TextInputAction.next, controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City')),
+                  TextField(textInputAction: TextInputAction.next, controller: _stateCtrl, decoration: const InputDecoration(labelText: 'State')),
+                ]),
+                const SizedBox(height: 12),
+                FieldGroup(minFieldWidth: 240, fields: [
+                  TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.phone, controller: _phoneCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Phone')),
+                  TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.emailAddress, controller: _emailCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.alternate_email), labelText: 'Office Email')),
+                ]),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: _addressCtrl, decoration: const InputDecoration(labelText: 'Address')),
                 const SizedBox(height: 12),

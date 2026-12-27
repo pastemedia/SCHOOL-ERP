@@ -63,7 +63,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
     String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
     String? modalError;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
@@ -211,7 +211,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
           'Sanathoi Singh (Demo),সনাতোই সিংহ,2014-06-12,Male,VIII,Nanao Singh,+91-90000-11111',
     );
     Map<String, dynamic>? preview;
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
@@ -279,7 +279,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
   Future<void> _approveAndEnrol(String id, String name) async {
     String? selectedSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     final notesCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
