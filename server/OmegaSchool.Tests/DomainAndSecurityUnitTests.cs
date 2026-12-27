@@ -276,4 +276,97 @@ public sealed class DomainAndSecurityUnitTests
         Assert.Equal(8.5m, attempt.FinalScore);
         Assert.Equal("Graded", attempt.Status);
     }
+
+    [Fact]
+    public void TallyXmlExporter_GeneratesBalancedSignedVouchers_AndEscapesSpecialChars()
+    {
+        var cashId = Guid.NewGuid();
+        var arId = Guid.NewGuid();
+        var incomeId = Guid.NewGuid();
+        var accounts = new[]
+        {
+            new OmegaSchool.Application.Finance.TallyAccountRecord(cashId, "1000", "Cash on Hand", AccountType.Asset),
+            new OmegaSchool.Application.Finance.TallyAccountRecord(arId, "1100", "Fee Receivables", AccountType.Asset),
+            new OmegaSchool.Application.Finance.TallyAccountRecord(incomeId, "4000", "Tuition & Fee Income", AccountType.Income)
+        };
+        var journals = new[]
+        {
+            new OmegaSchool.Application.Finance.TallyJournalRecord(
+                Guid.NewGuid(),
+                "JRN-2026-000001",
+                "Payment",
+                "Receipt for Thoiba & Linthoi <Class VIII>",
+                new DateTimeOffset(2026, 4, 15, 10, 0, 0, TimeSpan.Zero),
+                [
+                    new OmegaSchool.Application.Finance.TallyJournalLineRecord(cashId, 2500.50m, 0m, "Cash"),
+                    new OmegaSchool.Application.Finance.TallyJournalLineRecord(arId, 0m, 2500.50m, "AR")
+                ])
+        };
+
+        var xml = OmegaSchool.Application.Finance.TallyXmlExporter.BuildXml("Kangla & Valley School", accounts, journals);
+        var doc = System.Xml.Linq.XDocument.Parse(xml);
+        Assert.Equal("ENVELOPE", doc.Root!.Name.LocalName);
+        Assert.Contains("Cash-in-Hand", xml);
+        Assert.Contains("Sundry Debtors", xml);
+        Assert.Contains("VCHTYPE=\"Receipt\"", xml);
+        Assert.Contains("-2500.50", xml);
+        Assert.Contains("2500.50", xml);
+        Assert.Contains("&amp;", xml);
+        Assert.Contains("&lt;Class VIII&gt;", xml);
+    }
+
+    [Fact]
+    public void PaymentGatewayHelpers_VerifiesHmacSha256_AndBuildsUpiIntentUri_AndValidatesApaar()
+    {
+        const string payload = "{\"event\":\"payment.captured\",\"amount\":150000}";
+        const string secret = "whsec_test_secret_123";
+        var sig = Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(secret),
+            System.Text.Encoding.UTF8.GetBytes(payload)));
+
+        Assert.True(OmegaSchool.Application.Finance.PaymentGatewayHelpers.VerifyHmacSha256Hex(payload, secret, sig));
+        Assert.True(OmegaSchool.Application.Finance.PaymentGatewayHelpers.VerifyHmacSha256Hex(payload, secret, $"sha256={sig.ToUpperInvariant()}"));
+        Assert.False(OmegaSchool.Application.Finance.PaymentGatewayHelpers.VerifyHmacSha256Hex(payload + " ", secret, sig));
+        Assert.False(OmegaSchool.Application.Finance.PaymentGatewayHelpers.VerifyHmacSha256Hex(payload, secret, null));
+
+        var upi = OmegaSchool.Application.Finance.PaymentGatewayHelpers.BuildUpiIntentUri("school@okaxis", "Kangla School", "PGO-2026-000001", 1500.5m, "Tuition INV-1");
+        Assert.StartsWith("upi://pay?pa=school%40okaxis", upi);
+        Assert.Contains("am=1500.50", upi);
+        Assert.Contains("cu=INR", upi);
+
+        Assert.True(OmegaSchool.Application.Finance.PaymentGatewayHelpers.IsValidApaarId("123456789012"));
+        Assert.False(OmegaSchool.Application.Finance.PaymentGatewayHelpers.IsValidApaarId("12345"));
+        Assert.False(OmegaSchool.Application.Finance.PaymentGatewayHelpers.IsValidApaarId("12345678901A"));
+        Assert.False(OmegaSchool.Application.Finance.PaymentGatewayHelpers.IsValidApaarId(null));
+    }
+
+    [Fact]
+    public void BiometricPunchParser_ParsesEsslZktecoCsv_AndClassifiesLateCutoff()
+    {
+        const string csv = """
+            admission_number,date,in_time,session_slot
+            ADM-2026-00001,2026-04-20,08:12,Morning
+            ADM-2026-00002,2026-04-20,08:47,Morning
+            """;
+        var rows = OmegaSchool.Application.Attendance.BiometricPunchParser.ParseCsv(csv);
+        Assert.Equal(2, rows.Count);
+        var cutoff = new TimeOnly(8, 30);
+        Assert.Equal(
+            OmegaSchool.Domain.Attendance.AttendanceStatus.Present,
+            OmegaSchool.Application.Attendance.BiometricPunchParser.ClassifyStatus(rows[0].ExplicitStatus, rows[0].PunchTime, cutoff));
+        Assert.Equal(
+            OmegaSchool.Domain.Attendance.AttendanceStatus.Late,
+            OmegaSchool.Application.Attendance.BiometricPunchParser.ClassifyStatus(rows[1].ExplicitStatus, rows[1].PunchTime, cutoff));
+
+        const string tsCsv = """
+            badge_number,timestamp,status
+            "ADM-2026-00003",2026-04-20T09:00:00Z,Excused
+            """;
+        var tsRows = OmegaSchool.Application.Attendance.BiometricPunchParser.ParseCsv(tsCsv);
+        Assert.Single(tsRows);
+        Assert.Equal(
+            OmegaSchool.Domain.Attendance.AttendanceStatus.Excused,
+            OmegaSchool.Application.Attendance.BiometricPunchParser.ClassifyStatus(tsRows[0].ExplicitStatus, tsRows[0].PunchTime, cutoff));
+    }
 }
+

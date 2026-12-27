@@ -81,7 +81,8 @@ public static class ReferenceDataSeeder
             ("journal", "JRN-", 6, true),
             ("tc", "TC-", 4, true),
             ("payroll", "PAYRUN-", 4, true),
-            ("qpaper", "QP-", 5, true)
+            ("qpaper", "QP-", 5, true),
+            ("pgorder", "PGO-", 6, true)
         };
 
         foreach (var (key, prefix, pad, includeYear) in sequences)
@@ -165,7 +166,9 @@ public static class ReferenceDataSeeder
             ("id_card_cr80", "Student ID Card (CR80)", "CR80", "Landscape", "id_card_cr80.html"),
             ("transfer_certificate_a4", "Transfer Certificate (A4)", "A4", "Portrait", "transfer_certificate_a4.html"),
             ("admission_form_a4", "Admission Form (A4)", "A4", "Portrait", "admission_form_a4.html"),
-            ("payslip_a5", "Staff Payslip (A5)", "A5", "Landscape", "payslip_a5.html")
+            ("payslip_a5", "Staff Payslip (A5)", "A5", "Landscape", "payslip_a5.html"),
+            ("report_card_cbse_a4", "CBSE Progress Report Card (A4)", "A4", "Portrait", "report_card_cbse_a4.html"),
+            ("report_card_nep2020_hpc_a4", "NEP-2020 Holistic Progress Card (A4)", "A4", "Portrait", "report_card_nep2020_hpc_a4.html")
         };
 
         foreach (var (key, name, size, orient, file) in templateSpecs)
@@ -203,6 +206,8 @@ public static class ReferenceDataSeeder
 
         await db.SaveChangesAsync(ct);
     }
+
+    public static string LoadTemplateContent(string fileName, string? root = null) => LoadTemplateFile(root, fileName);
 
     private static string LoadTemplateFile(string? root, string fileName)
     {

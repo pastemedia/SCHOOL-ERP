@@ -42,3 +42,29 @@ public class AttendanceCorrection : AuditableEntity
     public Guid ApprovedByUserId { get; set; }
     public DateTimeOffset CorrectedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
+
+public class BiometricDeviceConfig : AuditableEntity
+{
+    public string DeviceCode { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Vendor { get; set; } = "GenericCsv";
+    public string? Location { get; set; }
+    public TimeOnly LateCutoffTime { get; set; } = new(8, 30);
+    public string DefaultSessionSlot { get; set; } = "Morning";
+    public string? EncryptedWebhookSecret { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public class BiometricImportLog : AuditableEntity
+{
+    public string SourceType { get; set; } = "CsvUpload";
+    public string DeviceCode { get; set; } = string.Empty;
+    public int TotalPunches { get; set; }
+    public int MatchedStudents { get; set; }
+    public int UnmatchedIdentifiers { get; set; }
+    public int SessionsUpdated { get; set; }
+    public int SkippedLockedSessions { get; set; }
+    public string? ErrorsJson { get; set; }
+    public DateTimeOffset ImportedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+}
+

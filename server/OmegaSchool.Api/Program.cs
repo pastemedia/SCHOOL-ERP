@@ -110,6 +110,7 @@ builder.Services.AddRateLimiter(options =>
     options.AddFixedWindowLimiter("pairing", o => { o.PermitLimit = 10; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("reports", o => { o.PermitLimit = 15; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("uploads", o => { o.PermitLimit = 30; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+    options.AddFixedWindowLimiter("webhooks", o => { o.PermitLimit = 60; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
 });
 
 // Explicit CORS (configure allowed web portal origins via appsettings/env)

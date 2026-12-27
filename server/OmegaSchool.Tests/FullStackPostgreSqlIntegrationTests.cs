@@ -465,6 +465,14 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Equal("application/pdf", rcPdf.Content.Headers.ContentType?.MediaType);
         Assert.Equal("%PDF", Encoding.ASCII.GetString((await rcPdf.Content.ReadAsByteArrayAsync())[..4]));
 
+        foreach (var fmt in new[] { "cbse", "nep2020" })
+        {
+            var fmtPdf = await _client.GetAsync($"/api/v1/results/{revId}/report-card/pdf?format={fmt}");
+            fmtPdf.EnsureSuccessStatusCode();
+            Assert.Equal("application/pdf", fmtPdf.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("%PDF-", Encoding.ASCII.GetString((await fmtPdf.Content.ReadAsByteArrayAsync())[..5]));
+        }
+
         // 11. Async Report Export Job (CSV) processed by BackgroundJobDispatcher
         var rptQueue = await _client.PostAsJsonAsync("/api/v1/reports/jobs", new { reportType = "StudentStrength", format = "csv" });
         Assert.Equal(HttpStatusCode.Accepted, rptQueue.StatusCode);

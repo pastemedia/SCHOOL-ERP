@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4 portrait; margin: 12mm; }
+  body { font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; color: #16202a; font-size: 11px; margin: 0; }
+  .frame { border: 2px solid #0f3d5e; padding: 14px; }
+  .banner { text-align: center; border-bottom: 2px solid #0f3d5e; padding-bottom: 8px; margin-bottom: 10px; }
+  .banner h1 { margin: 0; font-size: 18px; color: #0f3d5e; }
+  .banner .sub { font-size: 10px; color: #334155; margin-top: 2px; }
+  .banner h3 { margin: 6px 0 0; font-size: 13px; letter-spacing: 0.4px; color: #0f3d5e; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin-bottom: 10px; background: #f8fafc; border: 1px solid #cbd5e1; padding: 8px 10px; }
+  .section-title { font-size: 11px; font-weight: 700; color: #0f3d5e; text-transform: uppercase; margin: 10px 0 4px; border-left: 3px solid #0f3d5e; padding-left: 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
+  th, td { border: 1px solid #94a3b8; padding: 5px 6px; }
+  th { background: #e6f0f8; text-align: left; font-size: 10px; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ctr { text-align: center; }
+  .summary { display: flex; justify-content: space-between; background: #e6f0f8; border: 1px solid #0f3d5e; padding: 8px 10px; margin-top: 6px; font-size: 11px; }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
+  .box { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 10px; }
+  .remarks { margin-top: 8px; border: 1px solid #cbd5e1; padding: 6px 8px; min-height: 28px; }
+  .signs { display: flex; justify-content: space-between; margin-top: 32px; font-size: 10px; text-align: center; }
+  .legend td, .legend th { padding: 3px 4px; font-size: 9px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="banner">
+    <h1>{{ school_name }}</h1>
+    <div class="sub">{{ school_address }} • Board: {{ school_board }} • Affiliation: {{ school_affiliation_code }} • UDISE+: {{ school_udise_code }}</div>
+    <h3>CBSE 8-POINT SCHOLASTIC &amp; CO-SCHOLASTIC REPORT CARD — {{ exam_name }} (Rev {{ revision_number }})</h3>
+  </div>
+
+  <div class="meta">
+    <div><strong>Student Name:</strong> {{ student_name }}</div>
+    <div><strong>Admission No:</strong> {{ admission_number }}</div>
+    <div><strong>Local / Meitei Name:</strong> {{ student_local_name }}</div>
+    <div><strong>Class &amp; Section:</strong> {{ class_section }}</div>
+    <div><strong>PEN Number:</strong> {{ student_pen }}</div>
+    <div><strong>APAAR ID:</strong> {{ student_apaar }}</div>
+    <div><strong>Academic Year:</strong> {{ academic_year }}</div>
+    <div><strong>Attendance:</strong> {{ attendance_summary }}</div>
+    <div><strong>Published On:</strong> {{ published_date }}</div>
+    <div><strong>Result Status:</strong> {{ result_label }}</div>
+  </div>
+
+  <div class="section-title">Part I — Scholastic Areas</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Subject</th>
+        <th class="num">Max Marks</th>
+        <th class="num">Pass Marks</th>
+        <th class="num">Obtained</th>
+        <th class="ctr">Grade</th>
+        <th class="ctr">GP</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{ for s in subjects }}
+      <tr>
+        <td>{{ s.subject_name }}</td>
+        <td class="num">{{ s.max_marks }}</td>
+        <td class="num">{{ s.pass_marks }}</td>
+        <td class="num">{{ s.obtained_display }}</td>
+        <td class="ctr">{{ s.grade }}</td>
+        <td class="ctr">{{ s.grade_point }}</td>
+        <td>{{ s.status }}</td>
+      </tr>
+      {{ end }}
+    </tbody>
+  </table>
+
+  <div class="summary">
+    <div><strong>Total:</strong> {{ total_obtained }} / {{ total_max }}</div>
+    <div><strong>Percentage:</strong> {{ percentage }}%</div>
+    <div><strong>Overall Grade:</strong> {{ grade }}</div>
+    <div><strong>Result:</strong> {{ result_label }}</div>
+  </div>
+
+  <div class="two-col">
+    <div>
+      <div class="section-title">Part II — Co-Scholastic (3-Point Scale)</div>
+      <table>
+        <thead>
+          <tr><th>Activity Area</th><th class="ctr">Grade (A–C)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Work Education / Pre-Vocational</td><td class="ctr">A</td></tr>
+          <tr><td>Art Education</td><td class="ctr">A</td></tr>
+          <tr><td>Health &amp; Physical Education</td><td class="ctr">A</td></tr>
+          <tr><td>Discipline &amp; Conduct</td><td class="ctr">A</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div>
+      <div class="section-title">CBSE 8-Point Grading Scale</div>
+      <table class="legend">
+        <thead>
+          <tr><th>Marks Range</th><th>Grade</th><th>Grade Point</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>91–100</td><td>A1</td><td>10</td></tr>
+          <tr><td>81–90</td><td>A2</td><td>9</td></tr>
+          <tr><td>71–80</td><td>B1</td><td>8</td></tr>
+          <tr><td>61–70</td><td>B2</td><td>7</td></tr>
+          <tr><td>51–60</td><td>C1</td><td>6</td></tr>
+          <tr><td>41–50</td><td>C2</td><td>5</td></tr>
+          <tr><td>33–40</td><td>D</td><td>4</td></tr>
+          <tr><td>0–32</td><td>E</td><td>0</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="remarks">
+    <strong>Class Teacher Remarks:</strong> {{ teacher_remarks }}
+  </div>
+
+  <div class="signs">
+    <div>_______________________<br />Class Teacher</div>
+    <div>_______________________<br />Principal</div>
+    <div>_______________________<br />Parent / Guardian</div>
+  </div>
+</div>
+</body>
+</html>

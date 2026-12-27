@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4 portrait; margin: 12mm; }
+  body { font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; color: #16202a; font-size: 11px; margin: 0; }
+  .frame { border: 2px solid #0f766e; padding: 14px; }
+  .banner { text-align: center; border-bottom: 2px solid #0f766e; padding-bottom: 8px; margin-bottom: 10px; }
+  .banner h1 { margin: 0; font-size: 18px; color: #0f766e; }
+  .banner .sub { font-size: 10px; color: #334155; margin-top: 2px; }
+  .badge { display: inline-block; background: #ccfbf1; color: #115e59; border: 1px solid #0f766e; padding: 2px 8px; border-radius: 10px; font-size: 10px; font-weight: 700; margin-top: 4px; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 16px; margin-bottom: 10px; background: #f0fdfa; border: 1px solid #99f6e4; padding: 8px 10px; }
+  .section-title { font-size: 11px; font-weight: 700; color: #0f766e; text-transform: uppercase; margin: 10px 0 4px; border-left: 3px solid #0f766e; padding-left: 6px; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0 8px; }
+  th, td { border: 1px solid #94a3b8; padding: 5px 6px; }
+  th { background: #ccfbf1; text-align: left; font-size: 10px; color: #134e4a; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ctr { text-align: center; }
+  .summary { display: flex; justify-content: space-between; background: #f0fdfa; border: 1px solid #0f766e; padding: 8px 10px; margin-top: 6px; }
+  .domains { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+  .domain-card { border: 1px solid #99f6e4; background: #f8fafc; padding: 6px 8px; font-size: 10px; }
+  .domain-card strong { color: #0f766e; display: block; margin-bottom: 2px; }
+  .voices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+  .voice-box { border: 1px dashed #64748b; padding: 6px 8px; min-height: 36px; font-size: 10px; }
+  .voice-box strong { color: #0f3d5e; display: block; margin-bottom: 2px; }
+  .signs { display: flex; justify-content: space-between; margin-top: 28px; font-size: 10px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="banner">
+    <h1>{{ school_name }}</h1>
+    <div class="sub">{{ school_address }} • Board: {{ school_board }} • UDISE+: {{ school_udise_code }}</div>
+    <div class="badge">NEP-2020 PARAKH HOLISTIC PROGRESS CARD (HPC) — {{ exam_name }} (Rev {{ revision_number }})</div>
+  </div>
+
+  <div class="meta">
+    <div><strong>Learner Name:</strong> {{ student_name }}</div>
+    <div><strong>Admission No:</strong> {{ admission_number }}</div>
+    <div><strong>Local / Meitei Name:</strong> {{ student_local_name }}</div>
+    <div><strong>Class &amp; Section:</strong> {{ class_section }}</div>
+    <div><strong>PEN Number:</strong> {{ student_pen }}</div>
+    <div><strong>APAAR ID:</strong> {{ student_apaar }}</div>
+    <div><strong>Academic Year:</strong> {{ academic_year }}</div>
+    <div><strong>Attendance:</strong> {{ attendance_summary }}</div>
+    <div><strong>Published Date:</strong> {{ published_date }}</div>
+    <div><strong>Overall Standing:</strong> {{ result_label }}</div>
+  </div>
+
+  <div class="section-title">1. Scholastic Competency Attainment</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Subject / Curricular Area</th>
+        <th class="num">Obtained / Max</th>
+        <th class="ctr">Grade</th>
+        <th>NEP-2020 Competency Stage</th>
+        <th>Status</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{ for s in subjects }}
+      <tr>
+        <td>{{ s.subject_name }}</td>
+        <td class="num">{{ s.obtained_display }} / {{ s.max_marks }}</td>
+        <td class="ctr">{{ s.grade }}</td>
+        <td>{{ s.competency_level }}</td>
+        <td>{{ s.status }}</td>
+      </tr>
+      {{ end }}
+    </tbody>
+  </table>
+
+  <div class="summary">
+    <div><strong>Total:</strong> {{ total_obtained }} / {{ total_max }}</div>
+    <div><strong>Percentage:</strong> {{ percentage }}%</div>
+    <div><strong>Grade:</strong> {{ grade }}</div>
+    <div><strong>Standing:</strong> {{ result_label }}</div>
+  </div>
+
+  <div class="section-title">2. Holistic Development Domains</div>
+  <div class="domains">
+    <div class="domain-card">
+      <strong>Cognitive &amp; Foundational Literacy / Numeracy</strong>
+      Critical thinking, inquiry skills, problem solving, and multilingual expression.
+    </div>
+    <div class="domain-card">
+      <strong>Socio-Emotional &amp; Ethical Development</strong>
+      Empathy, self-regulation, cultural respect, and responsible citizenship.
+    </div>
+    <div class="domain-card">
+      <strong>Creative &amp; Aesthetic Appreciation</strong>
+      Visual arts, music, craft, and imaginative project presentation.
+    </div>
+    <div class="domain-card">
+      <strong>Physical Wellness &amp; Teamwork</strong>
+      Sportsmanship, hygiene, collaboration, and active participation.
+    </div>
+  </div>
+
+  <div class="section-title">3. 360-Degree Reflection Voices</div>
+  <div class="voices">
+    <div class="voice-box">
+      <strong>Learner Self-Reflection</strong>
+      My proudest learning moment and goal for the next term:
+    </div>
+    <div class="voice-box">
+      <strong>Peer / Group Feedback</strong>
+      How I helped classmates collaborate and learn together:
+    </div>
+    <div class="voice-box">
+      <strong>Parent / Guardian Voice</strong>
+      Strengths noticed at home and support areas:
+    </div>
+    <div class="voice-box">
+      <strong>Teacher Qualitative Narrative</strong>
+      {{ teacher_remarks }}
+    </div>
+  </div>
+
+  <div class="signs">
+    <div>_______________________<br />Class Teacher</div>
+    <div>_______________________<br />Principal</div>
+    <div>_______________________<br />Parent / Guardian</div>
+  </div>
+</div>
+</body>
+</html>

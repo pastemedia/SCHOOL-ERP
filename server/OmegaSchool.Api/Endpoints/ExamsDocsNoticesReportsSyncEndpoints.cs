@@ -454,9 +454,10 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.File(bytes, "application/pdf", $"{receipt.ReceiptNumber}{(isCopy ? "-COPY" : "")}.pdf");
         });
 
-        // Report Card PDF
+        // Report Card PDF (Standard A4, CBSE 8-Point, or NEP-2020 Holistic Progress Card)
         api.MapGet("/results/{revisionId:guid}/report-card/pdf", async (
             Guid revisionId,
+            string? format,
             ICurrentUserContext current,
             IResourceAuthorizationService authz,
             OmegaSchoolDbContext db,
@@ -467,45 +468,124 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 ?? throw DomainException.NotFound("ResultRevision", revisionId);
             await authz.EnsureCanAccessStudentAsync(rev.StudentId, requireFinance: false);
 
+            var fmtKey = (format ?? "standard").Trim().ToLowerInvariant();
+            var (templateKey, fileSuffix) = fmtKey switch
+            {
+                "cbse" => ("report_card_cbse_a4", "CBSE"),
+                "nep2020" or "hpc" => ("report_card_nep2020_hpc_a4", "NEP2020-HPC"),
+                _ => ("report_card_a4", "A4")
+            };
+
             var school = await db.Schools.AsNoTracking().FirstAsync(s => s.Id == current.SchoolId);
             var student = await db.Students.AsNoTracking().FirstAsync(s => s.Id == rev.StudentId);
             var exam = await db.Exams.AsNoTracking().FirstAsync(e => e.Id == rev.ExamId);
             var year = await db.AcademicYears.AsNoTracking().FirstOrDefaultAsync(y => y.Id == exam.AcademicYearId);
             var template = await db.DocumentTemplates.Include(t => t.Versions)
-                .FirstAsync(t => t.SchoolId == current.SchoolId && t.TemplateKey == "report_card_a4");
-            var version = template.Versions.OrderByDescending(v => v.VersionNumber).First();
+                .FirstOrDefaultAsync(t => t.SchoolId == current.SchoolId && t.TemplateKey == templateKey);
+            var htmlContent = template?.Versions.OrderByDescending(v => v.VersionNumber).FirstOrDefault()?.HtmlContent
+                ?? OmegaSchool.Infrastructure.Persistence.Seeding.ReferenceDataSeeder.LoadTemplateContent($"{templateKey}.html");
+
+            var enrolment = await db.Enrolments.AsNoTracking()
+                .Where(e => e.SchoolId == current.SchoolId && e.StudentId == rev.StudentId && e.IsActive)
+                .OrderByDescending(e => e.StartDate)
+                .FirstOrDefaultAsync();
+            string classSection = "-";
+            if (enrolment is not null)
+            {
+                var gradeName = await db.GradeLevels.AsNoTracking()
+                    .Where(g => g.Id == enrolment.GradeLevelId).Select(g => g.Name).FirstOrDefaultAsync();
+                var secName = await db.Sections.AsNoTracking()
+                    .Where(s => s.Id == enrolment.SectionId).Select(s => s.Name).FirstOrDefaultAsync();
+                classSection = string.Join(" - ", new[] { gradeName, secName }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                if (string.IsNullOrWhiteSpace(classSection)) classSection = "-";
+            }
+
+            var attStats = await db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.SchoolId == current.SchoolId && r.StudentId == rev.StudentId)
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Total = g.Count(),
+                    Attended = g.Count(x => x.Status == OmegaSchool.Domain.Attendance.AttendanceStatus.Present
+                                            || x.Status == OmegaSchool.Domain.Attendance.AttendanceStatus.Late)
+                })
+                .FirstOrDefaultAsync();
+            var attSummary = attStats is null || attStats.Total == 0
+                ? "Not recorded"
+                : $"{attStats.Attended} / {attStats.Total} ({decimal.Round(attStats.Attended * 100m / attStats.Total, 1, MidpointRounding.AwayFromZero):0.#}%)";
 
             var subjects = JsonSerializer.Deserialize<List<Dictionary<string, string>>>(rev.SnapshotJson) ?? [];
+            static (string Grade, string Gp, string Competency) ClassifySubject(string obtainedDisplay, string maxStr, string status)
+            {
+                if (string.Equals(obtainedDisplay, "AB", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(status, "Absent", StringComparison.OrdinalIgnoreCase))
+                    return ("AB", "-", "Absent");
+                if (string.Equals(obtainedDisplay, "EX", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(status, "Exempt", StringComparison.OrdinalIgnoreCase))
+                    return ("EX", "-", "Exempt");
+                if (!decimal.TryParse(obtainedDisplay, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var obt)
+                    || !decimal.TryParse(maxStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var max)
+                    || max <= 0m)
+                    return ("-", "-", "Pending");
+                var pct = obt * 100m / max;
+                if (pct >= 91m) return ("A1", "10", "Exemplary");
+                if (pct >= 81m) return ("A2", "9", "Exemplary");
+                if (pct >= 71m) return ("B1", "8", "Proficient");
+                if (pct >= 61m) return ("B2", "7", "Proficient");
+                if (pct >= 51m) return ("C1", "6", "Developing");
+                if (pct >= 41m) return ("C2", "5", "Developing");
+                if (pct >= 33m) return ("D", "4", "Beginning");
+                return ("E", "0", "Beginning");
+            }
+
             var model = new
             {
                 SchoolName = school.Name,
                 SchoolAddress = $"{school.Address}, {school.City}",
                 SchoolBoard = school.Board,
+                SchoolAffiliationCode = school.AffiliationCode ?? "-",
+                SchoolUdiseCode = school.UdiseCode ?? "-",
                 ExamName = exam.Name,
                 RevisionNumber = rev.RevisionNumber,
                 StudentName = student.FullName,
                 StudentLocalName = $"{student.LocalScriptName} {student.MeiteiMayekName}".Trim(),
                 AdmissionNumber = student.AdmissionNumber,
-                ClassSection = "-",
+                StudentPen = student.PenNumber ?? "-",
+                StudentApaar = student.ApaarNumber ?? "-",
+                ClassSection = classSection,
                 AcademicYear = year?.Code ?? "",
+                AttendanceSummary = attSummary,
                 PublishedDate = rev.PublishedAtUtc.ToString("dd MMM yyyy"),
                 TotalObtained = rev.TotalObtained.ToString("0.##"),
                 TotalMax = rev.TotalMaxMarks.ToString("0.##"),
                 Percentage = rev.Percentage.ToString("0.##"),
                 Grade = rev.Grade,
                 ResultLabel = rev.Passed ? "PASSED" : "NEEDS IMPROVEMENT",
-                Subjects = subjects.Select(s => new
+                TeacherRemarks = rev.Passed
+                    ? "Demonstrates steady progress and active participation in classroom activities."
+                    : "Requires focused revision and guided support in weaker competency areas.",
+                Subjects = subjects.Select(s =>
                 {
-                    SubjectName = s.GetValueOrDefault("subjectName", ""),
-                    MaxMarks = s.GetValueOrDefault("maxMarks", ""),
-                    PassMarks = s.GetValueOrDefault("passMarks", ""),
-                    ObtainedDisplay = s.GetValueOrDefault("obtainedDisplay", ""),
-                    Status = s.GetValueOrDefault("status", "")
+                    var obtDisp = s.GetValueOrDefault("obtainedDisplay", "");
+                    var maxStr = s.GetValueOrDefault("maxMarks", "");
+                    var statusStr = s.GetValueOrDefault("status", "");
+                    var (g, gp, comp) = ClassifySubject(obtDisp, maxStr, statusStr);
+                    return new
+                    {
+                        SubjectName = s.GetValueOrDefault("subjectName", ""),
+                        MaxMarks = maxStr,
+                        PassMarks = s.GetValueOrDefault("passMarks", ""),
+                        ObtainedDisplay = obtDisp,
+                        Status = statusStr,
+                        Grade = g,
+                        GradePoint = gp,
+                        CompetencyLevel = comp
+                    };
                 }).ToList()
             };
 
-            var bytes = await pdf.RenderHtmlToPdfAsync(version.HtmlContent, model, "A4", false);
-            return Results.File(bytes, "application/pdf", $"ReportCard-{student.AdmissionNumber}-Rev{rev.RevisionNumber}.pdf");
+            var bytes = await pdf.RenderHtmlToPdfAsync(htmlContent, model, "A4", false);
+            return Results.File(bytes, "application/pdf", $"ReportCard-{student.AdmissionNumber}-{fileSuffix}-Rev{rev.RevisionNumber}.pdf");
         });
 
         // Student CR80 ID Card PDF (85.60mm x 53.98mm with opaque QR)

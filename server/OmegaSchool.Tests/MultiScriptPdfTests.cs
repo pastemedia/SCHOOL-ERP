@@ -211,5 +211,48 @@ public sealed class MultiScriptPdfTests
             payload = "<script>window.evil=true</script><img src=\"https://blocked.invalid/x.png\" onerror=\"alert(9)\" />Safe Text"
         }, "A4");
         AssertValidPdf(xssPdf, minSizeBytes: 1000);
+
+        // 7. CBSE 8-Point Report Card A4 & NEP-2020 Holistic Progress Card A4
+        var hpcModel = new
+        {
+            school_name = "Kangla Valley Public School • ꯀꯪꯂꯥ ꯚꯦꯂꯤ",
+            school_address = "Imphal West, Manipur",
+            school_board = "CBSE",
+            school_affiliation_code = "1230456",
+            school_udise_code = "14010100101",
+            exam_name = "Annual Examination 2026",
+            revision_number = 1,
+            student_name = multiScriptName,
+            student_local_name = meiteiLocal,
+            admission_number = "ADM-2026-0010",
+            student_pen = "PEN987654321",
+            student_apaar = "123456789012",
+            class_section = "Class VIII - A",
+            academic_year = "2026-27",
+            attendance_summary = "182 / 190 (95.8%)",
+            published_date = "2026-12-27",
+            teacher_remarks = "Consistent growth across foundational literacy and collaborative inquiry.",
+            subjects = new[]
+            {
+                new { subject_name = "Mathematics", max_marks = 100, pass_marks = 33, obtained_display = "0", grade = "E", grade_point = "0", competency_level = "Beginning", status = "Fail" },
+                new { subject_name = "Hindi / हिन्दी", max_marks = 100, pass_marks = 33, obtained_display = "AB", grade = "AB", grade_point = "-", competency_level = "Absent", status = "Absent" },
+                new { subject_name = "Meitei Mayek / ꯃꯤꯇꯩ ꯃꯌꯦꯛ", max_marks = 100, pass_marks = 33, obtained_display = "EX", grade = "EX", grade_point = "-", competency_level = "Exempt", status = "Exempt" },
+                new { subject_name = "Science", max_marks = 100, pass_marks = 33, obtained_display = "94", grade = "A1", grade_point = "10", competency_level = "Exemplary", status = "Pass" }
+            },
+            total_obtained = "94",
+            total_max = "200",
+            percentage = "47.0",
+            grade = "C2",
+            result_label = "PASSED"
+        };
+
+        var cbseHtml = await File.ReadAllTextAsync(Path.Combine(templatesDir, "report_card_cbse_a4.html"));
+        var cbsePdf = await renderer.RenderHtmlToPdfAsync(cbseHtml, hpcModel, "A4");
+        AssertValidPdf(cbsePdf);
+
+        var nepHtml = await File.ReadAllTextAsync(Path.Combine(templatesDir, "report_card_nep2020_hpc_a4.html"));
+        var nepPdf = await renderer.RenderHtmlToPdfAsync(nepHtml, hpcModel, "A4");
+        AssertValidPdf(nepPdf);
     }
 }
+

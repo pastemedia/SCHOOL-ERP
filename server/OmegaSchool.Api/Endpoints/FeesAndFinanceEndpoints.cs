@@ -1,12 +1,17 @@
+using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using OmegaSchool.Api.Hosting;
 using OmegaSchool.Application.Common;
+using OmegaSchool.Application.Finance;
 using OmegaSchool.Domain.Common;
 using OmegaSchool.Domain.Fees;
 using OmegaSchool.Domain.Finance;
 using OmegaSchool.Domain.Identity;
+using OmegaSchool.Domain.SystemEntities;
 using OmegaSchool.Infrastructure.Persistence;
+using QRCoder;
 
 namespace OmegaSchool.Api.Endpoints;
 
@@ -23,6 +28,9 @@ public sealed record OpenCashSessionRequest(decimal OpeningCash);
 public sealed record CloseCashSessionRequest(decimal CountedCash, string? Notes = null);
 public sealed record RunServiceInvoicesRequest(Guid AcademicYearId, string BillingPeriod, DateOnly DueDate, bool PreviewOnly = false);
 public sealed record CreateAdHocInvoiceRequest(Guid StudentId, Guid AcademicYearId, Guid FeeHeadId, string BillingPeriod, decimal Amount, DateOnly DueDate, string? Description = null);
+public sealed record UpsertGatewayConfigRequest(string Provider, string? MerchantId, string? UpiVpa, string? PayeeName, string? ApiSecret, string? WebhookSecret, bool IsEnabled = true, bool IsLiveMode = false);
+public sealed record CreateOnlineOrderRequest(Guid StudentId, Guid InvoiceId, string Provider = "Razorpay", decimal? Amount = null);
+public sealed record ReconcileOnlineOrderRequest(string ExternalReference, string? Notes = null);
 
 public static class FeesAndFinanceEndpoints
 {
@@ -969,6 +977,643 @@ public static class FeesAndFinanceEndpoints
                 status = inv.Status.ToString()
             });
         });
+
+        // ---- Milestone 12: Tally Prime / Tally.ERP 9 XML Export ----
+        api.MapGet("/finance/exports/tally-xml", async (
+            DateOnly? fromDate,
+            DateOnly? toDate,
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db,
+            IAuditService audit) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+
+            var school = await db.Schools.AsNoTracking().FirstOrDefaultAsync(s => s.Id == current.SchoolId);
+            var accounts = await db.Accounts.AsNoTracking()
+                .Where(a => a.SchoolId == current.SchoolId)
+                .OrderBy(a => a.Code)
+                .Select(a => new TallyAccountRecord(a.Id, a.Code, a.Name, a.Type))
+                .ToListAsync();
+
+            var jq = db.Journals.AsNoTracking()
+                .Include(j => j.Lines)
+                .Where(j => j.SchoolId == current.SchoolId);
+            if (fromDate is not null)
+            {
+                var startUtc = new DateTimeOffset(fromDate.Value.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+                jq = jq.Where(j => j.PostedAtUtc >= startUtc);
+            }
+            if (toDate is not null)
+            {
+                var endUtc = new DateTimeOffset(toDate.Value.ToDateTime(TimeOnly.MaxValue), TimeSpan.Zero);
+                jq = jq.Where(j => j.PostedAtUtc <= endUtc);
+            }
+
+            var journals = await jq.OrderBy(j => j.PostedAtUtc).Take(5000).ToListAsync();
+            var records = journals
+                .Select(j => new TallyJournalRecord(
+                    j.Id,
+                    j.JournalNumber,
+                    j.SourceType,
+                    j.Description,
+                    j.PostedAtUtc,
+                    j.Lines.Select(l => new TallyJournalLineRecord(l.AccountId, l.Debit, l.Credit, l.Memo)).ToList()))
+                .ToList();
+
+            var xml = TallyXmlExporter.BuildXml(school?.Name ?? "Omega School", accounts, records);
+            var fileName = $"TallyExport-{DateTime.UtcNow:yyyyMMdd}.xml";
+            await audit.RecordAsync("TallyXmlExported", "Journal", current.SchoolId.ToString(), detailsRedacted: new { journalCount = records.Count, fromDate, toDate });
+            return Results.File(Encoding.UTF8.GetBytes(xml), "application/xml; charset=utf-8", fileName);
+        });
+
+        // ---- Milestone 12: Online Payment Gateway Config (secrets encrypted at rest, never returned) ----
+        api.MapGet("/fees/gateway-config", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+
+            var configs = await db.PaymentGatewayConfigs.AsNoTracking()
+                .Where(c => c.SchoolId == current.SchoolId)
+                .OrderBy(c => c.Provider)
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Provider,
+                    c.MerchantId,
+                    c.UpiVpa,
+                    c.PayeeName,
+                    c.IsEnabled,
+                    c.IsLiveMode,
+                    hasApiSecret = !string.IsNullOrEmpty(c.EncryptedApiSecret),
+                    hasWebhookSecret = !string.IsNullOrEmpty(c.EncryptedWebhookSecret),
+                    c.UpdatedAtUtc
+                })
+                .ToListAsync();
+            return Results.Ok(configs);
+        });
+
+        api.MapPut("/fees/gateway-config", async (
+            UpsertGatewayConfigRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            ISecretProtector protector,
+            IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant))
+                throw DomainException.Forbidden();
+
+            var provider = string.IsNullOrWhiteSpace(req.Provider) ? "Razorpay" : req.Provider.Trim();
+            if (provider is not ("Razorpay" or "UpiIntent"))
+                throw DomainException.Validation("Supported providers are 'Razorpay' and 'UpiIntent'.");
+
+            var cfg = await db.PaymentGatewayConfigs
+                .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider);
+            if (cfg is null)
+            {
+                cfg = new PaymentGatewayConfig
+                {
+                    SchoolId = current.SchoolId,
+                    Provider = provider,
+                    CreatedBy = current.UserId,
+                    UpdatedBy = current.UserId
+                };
+                db.PaymentGatewayConfigs.Add(cfg);
+            }
+
+            cfg.MerchantId = string.IsNullOrWhiteSpace(req.MerchantId) ? null : req.MerchantId.Trim();
+            cfg.UpiVpa = string.IsNullOrWhiteSpace(req.UpiVpa) ? null : req.UpiVpa.Trim();
+            cfg.PayeeName = string.IsNullOrWhiteSpace(req.PayeeName) ? null : req.PayeeName.Trim();
+            cfg.IsEnabled = req.IsEnabled;
+            cfg.IsLiveMode = req.IsLiveMode;
+            cfg.UpdatedBy = current.UserId;
+            if (!string.IsNullOrWhiteSpace(req.ApiSecret))
+            {
+                cfg.EncryptedApiSecret = protector.Protect(req.ApiSecret.Trim());
+            }
+            if (!string.IsNullOrWhiteSpace(req.WebhookSecret))
+            {
+                cfg.EncryptedWebhookSecret = protector.Protect(req.WebhookSecret.Trim());
+            }
+
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("PaymentGatewayConfigured", "PaymentGatewayConfig", cfg.Id.ToString(), detailsRedacted: new { cfg.Provider, cfg.IsEnabled, cfg.IsLiveMode, hasUpiVpa = cfg.UpiVpa is not null });
+            return Results.Ok(new
+            {
+                cfg.Id,
+                cfg.Provider,
+                cfg.MerchantId,
+                cfg.UpiVpa,
+                cfg.PayeeName,
+                cfg.IsEnabled,
+                cfg.IsLiveMode,
+                hasApiSecret = !string.IsNullOrEmpty(cfg.EncryptedApiSecret),
+                hasWebhookSecret = !string.IsNullOrEmpty(cfg.EncryptedWebhookSecret)
+            });
+        });
+
+        // ---- Milestone 12: Online Payment Orders (UPI Intent + Razorpay Order Creation) ----
+        api.MapPost("/fees/online-orders", async (
+            CreateOnlineOrderRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            INumberingService numbering,
+            IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.Accountant,
+                RoleNames.Cashier,
+                RoleNames.Guardian,
+                RoleNames.Student))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: true);
+
+            var inv = await db.Invoices.FirstOrDefaultAsync(i => i.Id == req.InvoiceId && i.SchoolId == current.SchoolId && i.StudentId == req.StudentId)
+                ?? throw DomainException.NotFound("Invoice", req.InvoiceId);
+            if (inv.Status is InvoiceStatus.Paid or InvoiceStatus.Voided || inv.BalanceAmount <= 0m)
+                throw DomainException.Conflict("Invoice has no open balance to pay online.");
+
+            var amount = req.Amount is null ? inv.BalanceAmount : Money.Positive(req.Amount.Value, "Order amount").Amount;
+            if (amount > inv.BalanceAmount)
+                throw DomainException.Validation($"Order amount ({amount:F2}) exceeds invoice balance ({inv.BalanceAmount:F2}).");
+
+            var provider = string.IsNullOrWhiteSpace(req.Provider) ? "Razorpay" : req.Provider.Trim();
+            if (provider is not ("Razorpay" or "UpiIntent"))
+                throw DomainException.Validation("Supported providers are 'Razorpay' and 'UpiIntent'.");
+
+            var school = await db.Schools.AsNoTracking().FirstAsync(s => s.Id == current.SchoolId);
+            var cfg = await db.PaymentGatewayConfigs.AsNoTracking()
+                .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider && c.IsEnabled);
+
+            // Fallback to UpiIntent config if Razorpay has no VPA configured
+            var upiVpa = cfg?.UpiVpa;
+            var payeeName = cfg?.PayeeName ?? school.Name;
+            if (string.IsNullOrWhiteSpace(upiVpa))
+            {
+                var upiCfg = await db.PaymentGatewayConfigs.AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == "UpiIntent" && c.IsEnabled);
+                upiVpa = upiCfg?.UpiVpa;
+                if (!string.IsNullOrWhiteSpace(upiCfg?.PayeeName)) payeeName = upiCfg.PayeeName;
+            }
+
+            var orderNumber = await numbering.NextAsync(current.SchoolId, "pgorder");
+            var upiUri = string.IsNullOrWhiteSpace(upiVpa)
+                ? null
+                : PaymentGatewayHelpers.BuildUpiIntentUri(upiVpa, payeeName, orderNumber, amount, $"Fee {inv.InvoiceNumber}");
+
+            string? qrDataUri = null;
+            if (!string.IsNullOrWhiteSpace(upiUri))
+            {
+                using var qrGen = new QRCodeGenerator();
+                using var qrData = qrGen.CreateQrCode(upiUri, QRCodeGenerator.ECCLevel.M);
+                var qrPng = new PngByteQRCode(qrData).GetGraphic(4);
+                qrDataUri = $"data:image/png;base64,{Convert.ToBase64String(qrPng)}";
+            }
+
+            var order = new OnlinePaymentOrder
+            {
+                SchoolId = current.SchoolId,
+                StudentId = req.StudentId,
+                InvoiceId = inv.Id,
+                Provider = provider,
+                OrderNumber = orderNumber,
+                ProviderOrderId = $"order_omega_{orderNumber}",
+                Amount = amount,
+                Currency = "INR",
+                Status = OnlinePaymentStatus.Created,
+                UpiIntentUri = upiUri,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.OnlinePaymentOrders.Add(order);
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("OnlineOrderCreated", "OnlinePaymentOrder", order.Id.ToString(), detailsRedacted: new { order.OrderNumber, order.Provider, order.Amount, inv.InvoiceNumber });
+
+            return Results.Created($"/api/v1/fees/online-orders/{order.Id}", new
+            {
+                order.Id,
+                order.OrderNumber,
+                order.ProviderOrderId,
+                order.Provider,
+                order.StudentId,
+                order.InvoiceId,
+                invoiceNumber = inv.InvoiceNumber,
+                order.Amount,
+                order.Currency,
+                status = order.Status.ToString(),
+                order.UpiIntentUri,
+                qrCodeDataUri = qrDataUri,
+                order.CreatedAtUtc
+            });
+        });
+
+        api.MapGet("/fees/online-orders", async (
+            Guid? studentId,
+            string? status,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            if (studentId is not null)
+            {
+                await authz.EnsureCanAccessStudentAsync(studentId.Value, requireFinance: true);
+            }
+            var allowedStudents = await authz.GetAuthorizedStudentIdsAsync();
+            if (studentId is null
+                && current.IsInRole(RoleNames.Guardian)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+            {
+                var financeAllowedIds = (await db.StudentGuardians.AsNoTracking()
+                    .Join(db.Guardians.AsNoTracking(), sg => sg.GuardianId, g => g.Id, (sg, g) => new { sg, g })
+                    .Where(x => x.g.SchoolId == current.SchoolId
+                                && x.g.UserId == current.UserId
+                                && !x.sg.IsRevoked
+                                && x.sg.IsVerified
+                                && x.sg.CanViewFinance)
+                    .Select(x => x.sg.StudentId)
+                    .ToListAsync()).ToHashSet();
+                allowedStudents = financeAllowedIds;
+            }
+            var allowedList = allowedStudents.ToList();
+            var q = db.OnlinePaymentOrders.AsNoTracking()
+                .Where(o => o.SchoolId == current.SchoolId && allowedList.Contains(o.StudentId));
+            if (studentId is not null) q = q.Where(o => o.StudentId == studentId.Value);
+            if (!string.IsNullOrWhiteSpace(status) && Enum.TryParse<OnlinePaymentStatus>(status.Trim(), ignoreCase: true, out var parsedSt))
+            {
+                q = q.Where(o => o.Status == parsedSt);
+            }
+            var orders = await q.OrderByDescending(o => o.CreatedAtUtc).Take(200).ToListAsync();
+            return Results.Ok(orders.Select(o => new
+            {
+                o.Id,
+                o.OrderNumber,
+                o.ProviderOrderId,
+                o.ProviderPaymentId,
+                o.Provider,
+                o.StudentId,
+                o.InvoiceId,
+                o.Amount,
+                o.Currency,
+                status = o.Status.ToString(),
+                o.UpiIntentUri,
+                o.PaymentId,
+                o.ReceiptId,
+                o.ReconciledAtUtc,
+                o.FailureReason,
+                o.CreatedAtUtc
+            }));
+        });
+
+        // Manual UTR / bank statement reconciliation for online payment orders
+        api.MapPost("/fees/online-orders/{id:guid}/reconcile", async (
+            Guid id,
+            ReconcileOnlineOrderRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            INumberingService numbering,
+            IAuditService audit,
+            IHubContext<SchoolHub> hub) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
+                throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.ExternalReference))
+                throw DomainException.Validation("ExternalReference (UTR / transaction ID) is required.");
+
+            var order = await db.OnlinePaymentOrders.FirstOrDefaultAsync(o => o.Id == id && o.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("OnlinePaymentOrder", id);
+
+            if (order.Status == OnlinePaymentStatus.Captured && order.PaymentId is not null)
+            {
+                return Results.Ok(new
+                {
+                    status = "already_reconciled",
+                    order.Id,
+                    order.OrderNumber,
+                    order.PaymentId,
+                    order.ReceiptId,
+                    order.ProviderPaymentId
+                });
+            }
+
+            var result = await PostOnlinePaymentSettlementAsync(
+                db, numbering, hub, order, req.ExternalReference.Trim(), current.UserId, rawEventId: null, notes: req.Notes);
+            await audit.RecordAsync("OnlineOrderReconciled", "OnlinePaymentOrder", order.Id.ToString(), detailsRedacted: new { order.OrderNumber, req.ExternalReference, result.ReceiptNumber, result.Amount });
+            return Results.Ok(result);
+        });
+
+        // Anonymous HMAC-SHA256 signed Razorpay webhook (NOT inside RequireAuthorization group!)
+        app.MapPost("/api/v1/fees/webhooks/razorpay", async (
+            HttpContext http,
+            OmegaSchoolDbContext db,
+            ISecretProtector protector,
+            INumberingService numbering,
+            IHubContext<SchoolHub> hub) =>
+        {
+            const int maxWebhookBytes = 256 * 1024;
+            using var ms = new MemoryStream();
+            var buf = new byte[16384];
+            int read;
+            long total = 0;
+            while ((read = await http.Request.Body.ReadAsync(buf)) > 0)
+            {
+                total += read;
+                if (total > maxWebhookBytes)
+                {
+                    return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+                }
+                ms.Write(buf, 0, read);
+            }
+            var rawBody = Encoding.UTF8.GetString(ms.ToArray());
+            if (string.IsNullOrWhiteSpace(rawBody))
+            {
+                return Results.BadRequest(new { error = "Empty webhook payload." });
+            }
+
+            JsonDocument doc;
+            try
+            {
+                doc = JsonDocument.Parse(rawBody);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new { error = "Invalid JSON payload." });
+            }
+
+            using (doc)
+            {
+                var root = doc.RootElement;
+                var eventType = root.TryGetProperty("event", out var evProp) ? evProp.GetString() ?? "" : "";
+                if (!root.TryGetProperty("payload", out var payloadProp)
+                    || !payloadProp.TryGetProperty("payment", out var payWrap)
+                    || !payWrap.TryGetProperty("entity", out var entity))
+                {
+                    return Results.BadRequest(new { error = "Missing payload.payment.entity." });
+                }
+
+                var providerPaymentId = entity.TryGetProperty("id", out var pidProp) ? pidProp.GetString() ?? "" : "";
+                var providerOrderId = entity.TryGetProperty("order_id", out var oidProp) ? oidProp.GetString() : null;
+                string? orderNumberNote = null;
+                if (entity.TryGetProperty("notes", out var notesProp)
+                    && notesProp.ValueKind == JsonValueKind.Object
+                    && notesProp.TryGetProperty("omega_order_number", out var onProp))
+                {
+                    orderNumberNote = onProp.GetString();
+                }
+
+                var order = await db.OnlinePaymentOrders.FirstOrDefaultAsync(o =>
+                    (!string.IsNullOrEmpty(providerOrderId) && o.ProviderOrderId == providerOrderId)
+                    || (!string.IsNullOrEmpty(orderNumberNote) && o.OrderNumber == orderNumberNote));
+                if (order is null)
+                {
+                    return Results.NotFound(new { error = "Matching online payment order not found." });
+                }
+
+                var cfg = await db.PaymentGatewayConfigs.AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.SchoolId == order.SchoolId && c.Provider == "Razorpay" && c.IsEnabled);
+                if (cfg is null || string.IsNullOrEmpty(cfg.EncryptedWebhookSecret))
+                {
+                    return Results.Unauthorized();
+                }
+
+                string webhookSecret;
+                try
+                {
+                    webhookSecret = protector.Unprotect(cfg.EncryptedWebhookSecret);
+                }
+                catch
+                {
+                    return Results.Unauthorized();
+                }
+
+                var sig = http.Request.Headers["X-Razorpay-Signature"].FirstOrDefault();
+                if (!PaymentGatewayHelpers.VerifyHmacSha256Hex(rawBody, webhookSecret, sig))
+                {
+                    return Results.Unauthorized();
+                }
+
+                var rawEventId = http.Request.Headers["X-Razorpay-Event-Id"].FirstOrDefault() ?? providerPaymentId;
+
+                if (string.Equals(eventType, "payment.captured", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (order.Status == OnlinePaymentStatus.Captured && order.PaymentId is not null)
+                    {
+                        return Results.Ok(new
+                        {
+                            status = "already_reconciled",
+                            order.Id,
+                            order.OrderNumber,
+                            order.PaymentId,
+                            order.ReceiptId,
+                            order.ProviderPaymentId
+                        });
+                    }
+
+                    if (!entity.TryGetProperty("amount", out var amtProp) || !amtProp.TryGetInt64(out var amountPaise))
+                    {
+                        throw DomainException.Validation("Webhook payload missing integer 'amount' in paise.");
+                    }
+                    var paidInr = decimal.Round(amountPaise / 100m, 2, MidpointRounding.AwayFromZero);
+                    if (paidInr != order.Amount)
+                    {
+                        throw DomainException.Validation($"Captured amount ({paidInr:F2}) does not match order amount ({order.Amount:F2}).");
+                    }
+
+                    var settled = await PostOnlinePaymentSettlementAsync(
+                        db, numbering, hub, order, providerPaymentId, order.CreatedBy ?? Guid.Empty, rawEventId, "Captured via signed Razorpay webhook");
+                    await RecordSystemAuditAsync(db, order.SchoolId, order.CreatedBy, "razorpay-webhook", "RazorpayPaymentCaptured", "OnlinePaymentOrder", order.Id.ToString(),
+                        new { order.OrderNumber, providerPaymentId, settled.ReceiptNumber, settled.Amount });
+                    return Results.Ok(settled);
+                }
+
+                if (string.Equals(eventType, "payment.failed", StringComparison.OrdinalIgnoreCase))
+                {
+                    var errDesc = entity.TryGetProperty("error_description", out var edProp)
+                        ? edProp.GetString() ?? "Payment failed"
+                        : "Payment failed";
+                    order.MarkFailed(errDesc, order.CreatedBy ?? Guid.Empty, rawEventId);
+                    await db.SaveChangesAsync();
+                    await RecordSystemAuditAsync(db, order.SchoolId, order.CreatedBy, "razorpay-webhook", "RazorpayPaymentFailed", "OnlinePaymentOrder", order.Id.ToString(),
+                        new { order.OrderNumber, errDesc });
+                    return Results.Ok(new { status = "failed_recorded", order.Id, order.OrderNumber });
+                }
+
+                return Results.Ok(new { status = "ignored", eventType });
+            }
+        }).AllowAnonymous().RequireRateLimiting("webhooks");
+    }
+
+    private sealed record OnlineSettlementResult(
+        string Status,
+        Guid OrderId,
+        string OrderNumber,
+        Guid PaymentId,
+        string PaymentNumber,
+        Guid ReceiptId,
+        string ReceiptNumber,
+        Guid JournalId,
+        decimal Amount);
+
+    private static async Task<OnlineSettlementResult> PostOnlinePaymentSettlementAsync(
+        OmegaSchoolDbContext db,
+        INumberingService numbering,
+        IHubContext<SchoolHub> hub,
+        OnlinePaymentOrder order,
+        string externalReference,
+        Guid actorUserId,
+        string? rawEventId,
+        string? notes)
+    {
+        var idemKey = $"pg:{order.Provider}:{externalReference}";
+        var existingPay = await db.Payments.Include(p => p.Receipt)
+            .FirstOrDefaultAsync(p => p.SchoolId == order.SchoolId && p.IdempotencyKey == idemKey);
+        if (existingPay is not null)
+        {
+            if (order.Status != OnlinePaymentStatus.Captured)
+            {
+                order.MarkCaptured(externalReference, existingPay.Id, existingPay.Receipt?.Id ?? Guid.Empty, actorUserId, rawEventId);
+                await db.SaveChangesAsync();
+            }
+            return new OnlineSettlementResult(
+                "already_reconciled",
+                order.Id,
+                order.OrderNumber,
+                existingPay.Id,
+                existingPay.PaymentNumber,
+                existingPay.Receipt?.Id ?? Guid.Empty,
+                existingPay.Receipt?.ReceiptNumber ?? "",
+                existingPay.PostedJournalId ?? Guid.Empty,
+                existingPay.Amount);
+        }
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var period = await EnsureOpenFiscalPeriodAsync(db, order.SchoolId, actorUserId);
+        var bankAcc = await db.Accounts.FirstAsync(a => a.SchoolId == order.SchoolId && a.Code == DefaultAccountCodes.BankUpiClearing);
+        var receivables = await db.Accounts.FirstAsync(a => a.SchoolId == order.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
+
+        var inv = await db.Invoices.FirstOrDefaultAsync(i => i.Id == order.InvoiceId && i.SchoolId == order.SchoolId)
+            ?? throw DomainException.NotFound("Invoice", order.InvoiceId);
+        inv.ApplyPayment(order.Amount);
+
+        var payment = new Payment
+        {
+            SchoolId = order.SchoolId,
+            StudentId = order.StudentId,
+            PaymentNumber = await numbering.NextAsync(order.SchoolId, "payment"),
+            Method = PaymentMethod.Upi,
+            Amount = order.Amount,
+            ExternalReference = externalReference,
+            IdempotencyKey = idemKey,
+            Notes = string.IsNullOrWhiteSpace(notes) ? $"Online payment {order.OrderNumber}" : notes.Trim(),
+            CreatedBy = actorUserId,
+            UpdatedBy = actorUserId
+        };
+        payment.Allocations.Add(new PaymentAllocation
+        {
+            SchoolId = order.SchoolId,
+            PaymentId = payment.Id,
+            InvoiceId = inv.Id,
+            AllocatedAmount = order.Amount,
+            CreatedBy = actorUserId,
+            UpdatedBy = actorUserId
+        });
+
+        var jrn = Journal.CreatePosted(
+            order.SchoolId,
+            period,
+            await numbering.NextAsync(order.SchoolId, "journal"),
+            "Payment",
+            payment.Id,
+            $"Online Payment {payment.PaymentNumber} ({order.Provider}/{externalReference})",
+            actorUserId,
+            [
+                (bankAcc.Id, order.Amount, 0m, $"Online {order.Provider} received"),
+                (receivables.Id, 0m, order.Amount, $"AR settled {payment.PaymentNumber}")
+            ]);
+        payment.PostedJournalId = jrn.Id;
+
+        var receipt = new Receipt
+        {
+            SchoolId = order.SchoolId,
+            PaymentId = payment.Id,
+            ReceiptNumber = await numbering.NextAsync(order.SchoolId, "receipt"),
+            IssuedAtUtc = DateTimeOffset.UtcNow,
+            PrintCount = 0,
+            CreatedBy = actorUserId,
+            UpdatedBy = actorUserId
+        };
+        payment.Receipt = receipt;
+
+        order.MarkCaptured(externalReference, payment.Id, receipt.Id, actorUserId, rawEventId);
+
+        db.Journals.Add(jrn);
+        db.Payments.Add(payment);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        await hub.BroadcastSchoolEventAsync(order.SchoolId, SchoolHubEvents.PaymentRecorded, new
+        {
+            paymentId = payment.Id,
+            receipt.ReceiptNumber,
+            method = payment.Method.ToString(),
+            occurredAtUtc = DateTimeOffset.UtcNow
+        });
+
+        return new OnlineSettlementResult(
+            "reconciled",
+            order.Id,
+            order.OrderNumber,
+            payment.Id,
+            payment.PaymentNumber,
+            receipt.Id,
+            receipt.ReceiptNumber,
+            jrn.Id,
+            payment.Amount);
+    }
+
+    internal static async Task RecordSystemAuditAsync(
+        OmegaSchoolDbContext db,
+        Guid schoolId,
+        Guid? actorUserId,
+        string actorName,
+        string action,
+        string resourceType,
+        string resourceId,
+        object? detailsRedacted = null)
+    {
+        var prevHash = await db.AuditEvents
+            .Where(a => a.SchoolId == schoolId)
+            .OrderByDescending(a => a.OccurredAtUtc)
+            .ThenByDescending(a => a.Id)
+            .Select(a => a.EntryHash)
+            .FirstOrDefaultAsync() ?? "GENESIS";
+        var now = DateTimeOffset.UtcNow;
+        var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
+        var evt = new AuditEvent
+        {
+            SchoolId = schoolId,
+            ActorUserId = actorUserId == Guid.Empty ? null : actorUserId,
+            ActorName = actorName,
+            Action = action,
+            ResourceType = resourceType,
+            ResourceId = resourceId,
+            Outcome = "Success",
+            DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
+            OccurredAtUtc = normalizedUtc
+        };
+        evt.ComputeHash(prevHash);
+        db.AuditEvents.Add(evt);
+        await db.SaveChangesAsync();
     }
 
     private static async Task<FeeHead> EnsureFeeHeadAsync(OmegaSchoolDbContext db, Guid schoolId, Guid actorUserId, string code, string name)

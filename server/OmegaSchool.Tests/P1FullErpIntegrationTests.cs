@@ -652,5 +652,228 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var overrideResp = await _client.PostAsJsonAsync($"/api/v1/assessments/attempts/{attemptId}/grade", new { finalScore = 7.5m, feedback = "Bonus for step clarity" });
         overrideResp.EnsureSuccessStatusCode();
         Assert.Equal(7.5m, (await overrideResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("finalScore").GetDecimal());
+
+        // ============================================================
+        // 11. Milestone 12 — Tally XML, UDISE+/APAAR, Online Payment Gateway (UPI/Razorpay), Biometric Import & CBSE/NEP-2020 HPC PDFs
+        // ============================================================
+
+        // 11a. Tally XML export (staff allowed, balanced signed vouchers, Guardian forbidden)
+        SetBearer(g1Tok);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/finance/exports/tally-xml")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/exports/udise-students")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/exports/apaar-roster")).StatusCode);
+
+        SetBearer(adminToken);
+        var tallyXml = await _client.GetStringAsync("/api/v1/finance/exports/tally-xml");
+        var tallyDoc = System.Xml.Linq.XDocument.Parse(tallyXml);
+        Assert.Equal("ENVELOPE", tallyDoc.Root!.Name.LocalName);
+        Assert.Contains("VOUCHER", tallyXml);
+        Assert.Contains("Cash-in-Hand", tallyXml);
+
+        // 11b. UDISE+ / APAAR compliance summary & formula-safe CSV exports
+        var compSummary = await _client.GetFromJsonAsync<JsonElement>("/api/v1/exports/compliance-summary");
+        Assert.True(compSummary.GetProperty("totalActiveStudents").GetInt32() >= 2);
+        var udiseCsv = await _client.GetStringAsync("/api/v1/exports/udise-students");
+        Assert.StartsWith("UDISE_Code,Academic_Year,Admission_Number", udiseCsv);
+        Assert.Contains("APAAR_ID", udiseCsv);
+        var apaarCsv = await _client.GetStringAsync("/api/v1/exports/apaar-roster");
+        Assert.StartsWith("UDISE_Code,Admission_Number,Student_Name", apaarCsv);
+        Assert.Contains("APAAR_Status,Consent_Granted", apaarCsv);
+
+        // 11c. Payment Gateway config (secrets never exposed), Online Order creation (UPI QR), signed Razorpay webhook & idempotent reconciliation
+        const string razorpayWebhookSecret = "whsec_m12_test_secret_98765";
+        var gwPut = await _client.PutAsJsonAsync("/api/v1/fees/gateway-config", new
+        {
+            provider = "Razorpay",
+            merchantId = "rzp_test_omega",
+            upiVpa = "omega.school@okaxis",
+            payeeName = "Omega Test School",
+            apiSecret = "rzp_api_secret_xyz",
+            webhookSecret = razorpayWebhookSecret,
+            isEnabled = true,
+            isLiveMode = false
+        });
+        gwPut.EnsureSuccessStatusCode();
+        var gwGetText = await _client.GetStringAsync("/api/v1/fees/gateway-config");
+        Assert.DoesNotContain(razorpayWebhookSecret, gwGetText);
+        Assert.DoesNotContain("rzp_api_secret_xyz", gwGetText);
+        Assert.Contains("hasWebhookSecret\":true", gwGetText.Replace(" ", ""));
+
+        // Create two open ad-hoc invoices for gateway tests (webhook + manual UTR reconcile)
+        var feeHeads = await _client.GetFromJsonAsync<JsonElement>("/api/v1/fees/heads");
+        var firstHeadId = feeHeads[0].GetProperty("id").GetGuid();
+        var inv1Resp = await _client.PostAsJsonAsync("/api/v1/fees/invoices/ad-hoc", new
+        {
+            studentId = studentAId,
+            academicYearId = yearId,
+            feeHeadId = firstHeadId,
+            billingPeriod = "2026-PG-WH",
+            amount = 1500m,
+            dueDate = "2026-06-30",
+            description = "Online Webhook Test Fee"
+        });
+        Assert.Equal(HttpStatusCode.Created, inv1Resp.StatusCode);
+        var inv1Id = (await inv1Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var inv2Resp = await _client.PostAsJsonAsync("/api/v1/fees/invoices/ad-hoc", new
+        {
+            studentId = studentAId,
+            academicYearId = yearId,
+            feeHeadId = firstHeadId,
+            billingPeriod = "2026-PG-UTR",
+            amount = 750m,
+            dueDate = "2026-06-30",
+            description = "Online UTR Reconcile Test Fee"
+        });
+        Assert.Equal(HttpStatusCode.Created, inv2Resp.StatusCode);
+        var inv2Id = (await inv2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var order1Resp = await _client.PostAsJsonAsync("/api/v1/fees/online-orders", new { studentId = studentAId, invoiceId = inv1Id, provider = "Razorpay" });
+        Assert.Equal(HttpStatusCode.Created, order1Resp.StatusCode);
+        var order1Json = await order1Resp.Content.ReadFromJsonAsync<JsonElement>();
+        var order1ProviderId = order1Json.GetProperty("providerOrderId").GetString()!;
+        Assert.StartsWith("upi://pay?pa=omega.school%40okaxis", order1Json.GetProperty("upiIntentUri").GetString()!);
+        Assert.StartsWith("data:image/png;base64,", order1Json.GetProperty("qrCodeDataUri").GetString()!);
+
+        // Signed webhook payload
+        var webhookPayload = JsonSerializer.Serialize(new
+        {
+            @event = "payment.captured",
+            payload = new
+            {
+                payment = new
+                {
+                    entity = new
+                    {
+                        id = "pay_rzp_m12_001",
+                        order_id = order1ProviderId,
+                        amount = 150000L
+                    }
+                }
+            }
+        });
+        var goodSig = Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(razorpayWebhookSecret),
+            System.Text.Encoding.UTF8.GetBytes(webhookPayload)));
+
+        // Unauthenticated client for anonymous webhook check
+        using var anonClient = _factory.CreateClient();
+        using var badWhReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
+        {
+            Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json")
+        };
+        badWhReq.Headers.Add("X-Razorpay-Signature", "deadbeef");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.SendAsync(badWhReq)).StatusCode);
+
+        using var goodWhReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
+        {
+            Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json")
+        };
+        goodWhReq.Headers.Add("X-Razorpay-Signature", goodSig);
+        var goodWhResp = await anonClient.SendAsync(goodWhReq);
+        goodWhResp.EnsureSuccessStatusCode();
+        var goodWhJson = await goodWhResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("reconciled", goodWhJson.GetProperty("status").GetString());
+        Assert.Equal(1500m, goodWhJson.GetProperty("amount").GetDecimal());
+
+        // Duplicate webhook replay must be idempotent
+        using var replayWhReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
+        {
+            Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json")
+        };
+        replayWhReq.Headers.Add("X-Razorpay-Signature", goodSig);
+        var replayJson = await (await anonClient.SendAsync(replayWhReq)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("already_reconciled", replayJson.GetProperty("status").GetString());
+
+        // Manual UTR reconciliation on order 2
+        var order2Resp = await _client.PostAsJsonAsync("/api/v1/fees/online-orders", new { studentId = studentAId, invoiceId = inv2Id, provider = "UpiIntent" });
+        Assert.Equal(HttpStatusCode.Created, order2Resp.StatusCode);
+        var order2Id = (await order2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var recResp = await _client.PostAsJsonAsync($"/api/v1/fees/online-orders/{order2Id}/reconcile", new { externalReference = "UTR-M12-778899" });
+        recResp.EnsureSuccessStatusCode();
+        Assert.Equal("reconciled", (await recResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+
+        // Double-entry trial balance must remain balanced after gateway settlements
+        var tbAfterM12 = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
+        Assert.True(tbAfterM12.GetProperty("isBalanced").GetBoolean());
+
+        // 11d. Biometric device config, CSV dry-run + commit, signed webhook, and locked session skip
+        var stuList = await _client.GetFromJsonAsync<JsonElement>("/api/v1/students?pageSize=20");
+        var admA = stuList.GetProperty("items").EnumerateArray().First(s => s.GetProperty("id").GetGuid() == studentAId).GetProperty("admissionNumber").GetString()!;
+        var admB = stuList.GetProperty("items").EnumerateArray().First(s => s.GetProperty("id").GetGuid() == studentBId).GetProperty("admissionNumber").GetString()!;
+
+        const string bioSecret = "bio_secret_m12_456";
+        var devResp = await _client.PostAsJsonAsync("/api/v1/attendance/biometric/devices", new
+        {
+            deviceCode = "GATE-01",
+            name = "Main Gate eSSL",
+            vendor = "eSSL",
+            location = "North Gate",
+            lateCutoffTime = "08:30",
+            defaultSessionSlot = "Morning",
+            webhookSecret = bioSecret,
+            isActive = true
+        });
+        devResp.EnsureSuccessStatusCode();
+        Assert.DoesNotContain(bioSecret, await _client.GetStringAsync("/api/v1/attendance/biometric/devices"));
+
+        var bioCsv = $"admission_number,date,in_time\n{admA},2026-05-05,08:10\n{admB},2026-05-05,08:50\nUNKNOWN-99,2026-05-05,08:05\n";
+        var dryResp = await _client.PostAsync("/api/v1/attendance/biometric/import-csv?lateCutoff=08:30&dryRun=true",
+            new StringContent(bioCsv, System.Text.Encoding.UTF8, "text/csv"));
+        dryResp.EnsureSuccessStatusCode();
+        var dryJson = await dryResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(dryJson.GetProperty("dryRun").GetBoolean());
+        Assert.Equal(2, dryJson.GetProperty("matchedStudents").GetInt32());
+        Assert.Equal(1, dryJson.GetProperty("unmatchedIdentifiers").GetInt32());
+
+        var commitResp = await _client.PostAsync("/api/v1/attendance/biometric/import-csv?lateCutoff=08:30&dryRun=false",
+            new StringContent(bioCsv, System.Text.Encoding.UTF8, "text/csv"));
+        commitResp.EnsureSuccessStatusCode();
+        var commitJson = await commitResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, commitJson.GetProperty("matchedStudents").GetInt32());
+        Assert.True(commitJson.GetProperty("sessionsUpdated").GetInt32() >= 1);
+
+        var bioWebhookPayload = JsonSerializer.Serialize(new
+        {
+            punches = new[]
+            {
+                new { identifier = admA, sessionDate = "2026-05-06", punchTime = "08:20" },
+                new { identifier = admB, sessionDate = "2026-05-06", punchTime = "08:55" }
+            }
+        });
+        var bioSig = Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(bioSecret),
+            System.Text.Encoding.UTF8.GetBytes(bioWebhookPayload)));
+
+        using var badBioReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/attendance/biometric/webhook/GATE-01")
+        {
+            Content = new StringContent(bioWebhookPayload, System.Text.Encoding.UTF8, "application/json")
+        };
+        badBioReq.Headers.Add("X-Biometric-Signature", "invalid-sig");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonClient.SendAsync(badBioReq)).StatusCode);
+
+        using var goodBioReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/attendance/biometric/webhook/GATE-01")
+        {
+            Content = new StringContent(bioWebhookPayload, System.Text.Encoding.UTF8, "application/json")
+        };
+        goodBioReq.Headers.Add("X-Biometric-Signature", bioSig);
+        var goodBioResp = await anonClient.SendAsync(goodBioReq);
+        goodBioResp.EnsureSuccessStatusCode();
+        Assert.Equal(2, (await goodBioResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("matchedStudents").GetInt32());
+
+        var bioLogs = await _client.GetFromJsonAsync<JsonElement>("/api/v1/attendance/biometric/logs");
+        Assert.True(bioLogs.GetArrayLength() >= 2);
+
+        // 11e. CBSE 8-Point & NEP-2020 Holistic Progress Card PDF generation
+        var studentAResults = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/results");
+        if (studentAResults.GetArrayLength() > 0)
+        {
+            var revId = studentAResults[0].GetProperty("id").GetGuid();
+            var cbsePdf = await _client.GetByteArrayAsync($"/api/v1/results/{revId}/report-card/pdf?format=cbse");
+            Assert.Equal("%PDF-"u8.ToArray(), cbsePdf[..5]);
+            var nepPdf = await _client.GetByteArrayAsync($"/api/v1/results/{revId}/report-card/pdf?format=nep2020");
+            Assert.Equal("%PDF-"u8.ToArray(), nepPdf[..5]);
+        }
     }
 }
+

@@ -64,6 +64,8 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<AttendanceSession> AttendanceSessions => Set<AttendanceSession>();
     public DbSet<AttendanceRecord> AttendanceRecords => Set<AttendanceRecord>();
     public DbSet<AttendanceCorrection> AttendanceCorrections => Set<AttendanceCorrection>();
+    public DbSet<BiometricDeviceConfig> BiometricDeviceConfigs => Set<BiometricDeviceConfig>();
+    public DbSet<BiometricImportLog> BiometricImportLogs => Set<BiometricImportLog>();
 
     // fees
     public DbSet<FeeHead> FeeHeads => Set<FeeHead>();
@@ -76,6 +78,8 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<PaymentAllocation> PaymentAllocations => Set<PaymentAllocation>();
     public DbSet<Receipt> Receipts => Set<Receipt>();
     public DbSet<Refund> Refunds => Set<Refund>();
+    public DbSet<PaymentGatewayConfig> PaymentGatewayConfigs => Set<PaymentGatewayConfig>();
+    public DbSet<OnlinePaymentOrder> OnlinePaymentOrders => Set<OnlinePaymentOrder>();
 
     // finance
     public DbSet<Account> Accounts => Set<Account>();
@@ -273,6 +277,16 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
             e.HasIndex(x => new { x.AttendanceSessionId, x.EnrolmentId }).IsUnique();
         });
         b.Entity<AttendanceCorrection>().ToTable("attendance_corrections", "attendance");
+        b.Entity<BiometricDeviceConfig>(e =>
+        {
+            e.ToTable("biometric_devices", "attendance");
+            e.HasIndex(x => new { x.SchoolId, x.DeviceCode }).IsUnique();
+        });
+        b.Entity<BiometricImportLog>(e =>
+        {
+            e.ToTable("biometric_import_logs", "attendance");
+            e.HasIndex(x => new { x.SchoolId, x.ImportedAtUtc });
+        });
 
         // fees schema
         b.Entity<FeeHead>(e =>
@@ -336,6 +350,18 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
         b.Entity<Refund>(e =>
         {
             e.ToTable("refunds", "fees");
+            e.Property(x => x.Amount).HasPrecision(18, 2);
+        });
+        b.Entity<PaymentGatewayConfig>(e =>
+        {
+            e.ToTable("payment_gateway_configs", "fees");
+            e.HasIndex(x => new { x.SchoolId, x.Provider }).IsUnique();
+        });
+        b.Entity<OnlinePaymentOrder>(e =>
+        {
+            e.ToTable("online_payment_orders", "fees");
+            e.HasIndex(x => new { x.SchoolId, x.OrderNumber }).IsUnique();
+            e.HasIndex(x => new { x.SchoolId, x.ProviderOrderId });
             e.Property(x => x.Amount).HasPrecision(18, 2);
         });
 

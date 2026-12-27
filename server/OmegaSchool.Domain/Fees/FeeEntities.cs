@@ -195,3 +195,77 @@ public class Refund : AuditableEntity
     public Guid? PostedJournalId { get; set; }
     public DateTimeOffset? DecidedAtUtc { get; set; }
 }
+
+public enum OnlinePaymentStatus
+{
+    Created = 0,
+    Authorized = 1,
+    Captured = 2,
+    Failed = 3,
+    Refunded = 4,
+    Expired = 5
+}
+
+public class PaymentGatewayConfig : AuditableEntity
+{
+    public string Provider { get; set; } = "Razorpay";
+    public string? MerchantId { get; set; }
+    public string? UpiVpa { get; set; }
+    public string? PayeeName { get; set; }
+    public string? EncryptedApiSecret { get; set; }
+    public string? EncryptedWebhookSecret { get; set; }
+    public bool IsEnabled { get; set; }
+    public bool IsLiveMode { get; set; }
+}
+
+public class OnlinePaymentOrder : AuditableEntity
+{
+    public Guid StudentId { get; set; }
+    public Guid InvoiceId { get; set; }
+    public string Provider { get; set; } = "Razorpay";
+    public string OrderNumber { get; set; } = string.Empty;
+    public string? ProviderOrderId { get; set; }
+    public string? ProviderPaymentId { get; set; }
+    public decimal Amount { get; set; }
+    public string Currency { get; set; } = "INR";
+    public OnlinePaymentStatus Status { get; set; } = OnlinePaymentStatus.Created;
+    public string? UpiIntentUri { get; set; }
+    public Guid? PaymentId { get; set; }
+    public Guid? ReceiptId { get; set; }
+    public string? RawEventId { get; set; }
+    public DateTimeOffset? ReconciledAtUtc { get; set; }
+    public string? FailureReason { get; set; }
+
+    public void MarkCaptured(string providerPaymentId, Guid paymentId, Guid receiptId, Guid actorUserId, string? rawEventId = null)
+    {
+        if (Status == OnlinePaymentStatus.Captured && PaymentId != paymentId)
+        {
+            throw DomainException.Conflict($"Online payment order '{OrderNumber}' has already been captured.");
+        }
+
+        Status = OnlinePaymentStatus.Captured;
+        ProviderPaymentId = providerPaymentId.Trim();
+        PaymentId = paymentId;
+        ReceiptId = receiptId;
+        RawEventId = string.IsNullOrWhiteSpace(rawEventId) ? RawEventId : rawEventId.Trim();
+        ReconciledAtUtc = DateTimeOffset.UtcNow;
+        FailureReason = null;
+        UpdatedAtUtc = DateTimeOffset.UtcNow;
+        UpdatedBy = actorUserId;
+    }
+
+    public void MarkFailed(string reason, Guid actorUserId, string? rawEventId = null)
+    {
+        if (Status == OnlinePaymentStatus.Captured)
+        {
+            throw DomainException.Conflict($"Online payment order '{OrderNumber}' is already captured and cannot be marked failed.");
+        }
+
+        Status = OnlinePaymentStatus.Failed;
+        FailureReason = reason.Trim();
+        RawEventId = string.IsNullOrWhiteSpace(rawEventId) ? RawEventId : rawEventId.Trim();
+        UpdatedAtUtc = DateTimeOffset.UtcNow;
+        UpdatedBy = actorUserId;
+    }
+}
+
