@@ -119,6 +119,8 @@ public static class FeesAndFinanceEndpoints
 
             if (string.IsNullOrWhiteSpace(req.Reason) || req.FlatAmount.HasValue == req.Percentage.HasValue ||
                 req.Percentage is <= 0 or > 100 || req.FlatAmount is <= 0 ||
+                req.FlatAmount is decimal flat && flat != decimal.Round(flat, 2) ||
+                req.Percentage is decimal rate && rate != decimal.Round(rate, 2) ||
                 !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
                     e.Id == req.EnrolmentId && e.IsActive) ||
                 !await db.FeeHeads.AnyAsync(h => h.SchoolId == current.SchoolId && h.Id == req.FeeHeadId && h.IsActive))
@@ -147,6 +149,8 @@ public static class FeesAndFinanceEndpoints
             var conc = await db.Concessions.FirstOrDefaultAsync(c => c.Id == id && c.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Concession", id);
             authz.EnsureCanApproveFinance(conc.RequestedByUserId);
+            if (conc.RequestedByUserId == current.UserId) throw DomainException.Forbidden();
+            if (conc.Status != ApprovalStatus.Pending) throw DomainException.Conflict("Request already decided.");
             conc.Status = ApprovalStatus.Approved;
             conc.ApprovedByUserId = current.UserId;
             conc.DecidedAtUtc = DateTimeOffset.UtcNow;
@@ -407,6 +411,9 @@ public static class FeesAndFinanceEndpoints
                 });
             }
 
+            if (req.Amount != decimal.Round(req.Amount, 2) || req.Allocations is not { Length: > 0 } ||
+                req.Allocations.Any(a => a.Amount <= 0 || a.Amount != decimal.Round(a.Amount, 2)))
+                throw DomainException.Validation("Payments and allocations require positive amounts in whole paise.");
             var paymentAmount = Money.Positive(req.Amount, "Payment amount").Amount;
             var allocSum = decimal.Round(req.Allocations.Sum(a => a.Amount), 2, MidpointRounding.AwayFromZero);
             if (allocSum != paymentAmount)

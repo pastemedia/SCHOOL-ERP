@@ -176,11 +176,23 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.Conflict, roomClash.StatusCode);
 
+        var teacherUserResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Teacher One (Demo)", email = "teacher1@p1.test", password = "Password123", roles = new[] { RoleNames.Teacher }
+        });
+        teacherUserResp.EnsureSuccessStatusCode();
+        var teacherUserId = (await teacherUserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
         var subResp = await _client.PostAsJsonAsync("/api/v1/timetable/substitutions", new
         {
-            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = Guid.NewGuid(), reason = "Sick leave"
+            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = teacherUserId, reason = "Sick leave"
         });
         subResp.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/timetable/substitutions", new
+        {
+            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = teacherUserId, reason = "Duplicate"
+        })).StatusCode);
+        Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/api/v1/timetable/substitutions")).EnumerateArray());
 
         // 2. HR & Double-Entry Payroll + Payslip PDF + Mirror Reversal
         var emp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
@@ -298,13 +310,6 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var extraSecResp = await _client.PostAsJsonAsync("/api/v1/sections", new { academicYearId = yearId, gradeLevelId = gradeId, name = "Unassigned-Z", capacity = 30 });
         extraSecResp.EnsureSuccessStatusCode();
         extraSectionId = (await extraSecResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-
-        var teacherUserResp = await _client.PostAsJsonAsync("/api/v1/users", new
-        {
-            fullName = "Teacher One (Demo)", email = "teacher1@p1.test", password = "Password123", roles = new[] { RoleNames.Teacher }
-        });
-        teacherUserResp.EnsureSuccessStatusCode();
-        var teacherUserId = (await teacherUserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
         (await _client.PostAsJsonAsync("/api/v1/teacher-assignments", new
         {

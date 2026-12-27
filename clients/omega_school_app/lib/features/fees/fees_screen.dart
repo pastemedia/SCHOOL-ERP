@@ -102,6 +102,43 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       session.hasAnyRole(['Guardian', 'Student']) &&
       !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant', 'Cashier', 'Auditor']);
 
+  Future<void> _requestConcession() async {
+    final student = _students.where((s) => s.id == _selectedStudentId).firstOrNull;
+    if (student == null) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      final detail = await client.getStudentDetail(student.id);
+      final active = (detail['enrolments'] as List? ?? []).cast<RecordMap>().where((e) => e['isActive'] == true).singleOrNull;
+      if (!mounted) return;
+      if (active == null) {
+        setState(() => _statusMsg = 'Check the active enrolment before requesting a concession.');
+        return;
+      }
+      final data = <String,dynamic>{'studentId':student.id, 'enrolmentId':active['id']};
+      var percent = false;
+      final ok = await editWorkflow(context, 'Request concession', Icons.discount_outlined, [
+        Text('${student.fullName} • ${student.admissionNumber}'),
+        recordChoice('Fee head', _feeHeads.where((h) => h['isActive'] != false), (h) => h['name'].toString(), (v) => data['feeHeadId'] = v),
+        DropdownButtonFormField<bool>(initialValue:false, decoration:const InputDecoration(labelText:'Calculation'),
+          items:const [DropdownMenuItem(value:false,child:Text('Fixed amount (₹)')),DropdownMenuItem(value:true,child:Text('Percentage (%)'))],
+          onChanged:(v) => percent = v ?? false),
+        TextFormField(decoration:const InputDecoration(labelText:'Value'), keyboardType:const TextInputType.numberWithOptions(decimal:true),
+          validator:(v) {
+            final n = parsePaise(v ?? '');
+            if (n == null || n <= 0) return 'Enter a positive value with up to two decimals';
+            return percent && n > 10000 ? 'Maximum is 100%' : null;
+          }, onSaved:(v) => data[percent ? 'percentage' : 'flatAmount'] = parsePaise(v!)! / 100),
+        requiredValue('Reason', (v) => data['reason'] = v),
+        const Text('Another authorised user must approve this request.'),
+      ]);
+      if (!ok) return;
+      await client.requestConcession(data);
+      if (mounted) await _loadAll();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Concession request failed: $e');
+    }
+  }
+
   Future<void> _loadAll() async {
     if (!_isLive) return;
     setState(() {
@@ -238,11 +275,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       setState(() => _statusMsg = 'Blocked: Official fee receipts require a live server connection.');
       return;
     }
-    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0;
-    if (amount <= 0) {
-      setState(() => _statusMsg = 'Enter a positive payment amount.');
+    final paise = parsePaise(_amountCtrl.text);
+    if (paise == null || paise < 1) {
+      setState(() => _statusMsg = 'Enter positive rupees with up to two decimal places.');
       return;
     }
+    final amount = paise / 100;
     final activeInv = _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
     if (activeInv != null && amount > activeInv.balanceAmount) {
       setState(() => _statusMsg =
@@ -544,9 +582,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         ],
       ),
     );
-    final val = double.tryParse(openCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(openCtrl.text);
     openCtrl.dispose();
     if (ok != true || !mounted) return;
+    if (paise == null || paise < 0) {
+      setState(() => _statusMsg = 'Enter non-negative rupees with up to two decimal places.');
+      return;
+    }
+    final val = paise / 100;
     if (!_isLive) {
       setState(() {
         _cashSessions = [{'id': 'cs-demo', 'openingCash': val, 'status': 'Open'}, ..._cashSessions];
@@ -687,14 +730,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       ),
     );
     final period = periodCtrl.text.trim();
-    final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(amountCtrl.text);
     final due = dueCtrl.text.trim();
     final desc = descCtrl.text.trim();
     periodCtrl.dispose();
     amountCtrl.dispose();
     dueCtrl.dispose();
     descCtrl.dispose();
-    if (ok != true || !mounted || studentId == null || headId == null || amount <= 0) return;
+    if (ok != true || !mounted || studentId == null || headId == null) return;
+    if (paise == null || paise < 1) {
+      setState(() => _statusMsg = 'Enter positive rupees with up to two decimal places.');
+      return;
+    }
+    final amount = paise / 100;
     if (!_isLive) {
       setState(() => _statusMsg = 'Issued ad-hoc invoice ${formatInr(amount)} (demo).');
       return;
@@ -741,11 +789,16 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         ],
       ),
     );
-    final counted = double.tryParse(countedCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(countedCtrl.text);
     final notes = notesCtrl.text.trim();
     countedCtrl.dispose();
     notesCtrl.dispose();
     if (ok != true || !mounted) return;
+    if (paise == null || paise < 0) {
+      setState(() => _statusMsg = 'Enter non-negative rupees with up to two decimal places.');
+      return;
+    }
+    final counted = paise / 100;
     if (!_isLive) {
       setState(() => _statusMsg = 'Closed cash session with ${formatInr(counted)} (demo).');
       return;
@@ -1383,6 +1436,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const ModuleRecord(title: Text('Concessions Queue', style: TextStyle(fontWeight: FontWeight.w700))),
+                            if (_isLive) TextButton.icon(onPressed: _selectedStudentId == null ? null : _requestConcession,
+                              icon: const Icon(Icons.add), label: const Text('Request concession')),
                             if (_concessions.isEmpty)
                               const Padding(padding: EdgeInsets.all(14), child: Text('No concession requests.')),
                             ..._concessions.map((c) => ModuleRecord(

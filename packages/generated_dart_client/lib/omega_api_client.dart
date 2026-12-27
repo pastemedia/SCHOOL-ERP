@@ -922,6 +922,24 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  Future<List<Map<String, dynamic>>> getSubstitutions() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/timetable/substitutions');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<void> createSubstitution(Map<String, dynamic> body) => _guard(() async {
+        await _dio.post('/api/v1/timetable/substitutions', data: body);
+      });
+
+  Future<List<Map<String, dynamic>>> getSalaryComponents() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/payroll/components');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<void> createSalaryComponent(Map<String, dynamic> body) => _guard(() async {
+        await _dio.post('/api/v1/payroll/components', data: body);
+      });
+
   Future<List<Map<String, dynamic>>> getPayrollRuns() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/payroll/runs');
         return (res.data ?? []).cast<Map<String, dynamic>>();

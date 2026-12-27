@@ -253,6 +253,12 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             idempotencyKey = idemKey,
             allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.00m } }
         };
+        var invalidPayment = await _client.PostAsJsonAsync("/api/v1/payments", new
+        {
+            payPayload.studentId, payPayload.method, payPayload.amount, payPayload.idempotencyKey,
+            allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.004m } }
+        });
+        Assert.False(invalidPayment.IsSuccessStatusCode);
         var pay1 = await _client.PostAsJsonAsync("/api/v1/payments", payPayload);
         pay1.EnsureSuccessStatusCode();
         var pay1Json = await pay1.Content.ReadFromJsonAsync<JsonElement>();

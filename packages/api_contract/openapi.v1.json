@@ -2745,6 +2745,16 @@
       }
     },
     "/api/v1/timetable/substitutions": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
       "post": {
         "tags": [
           "OmegaSchool.Api"

@@ -1,3 +1,4 @@
+import '../../core/workflow_form.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -43,6 +44,35 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  List<RecordMap> _cover = [];
+
+  Future<void> _assignCover(RecordMap slot) async {
+    final teachers = _users.where((u) => u['id'] != slot['teacherUserId']);
+    if (teachers.isEmpty) {
+      setState(() => _statusMsg = 'Add another active teacher first.');
+      return;
+    }
+    final now = DateTime.now();
+    final next = now.add(Duration(days: ((slot['dayOfWeek'] as int) - now.weekday) % 7));
+    final date = TextEditingController(text: next.toIso8601String().split('T').first);
+    final data = <String,dynamic>{'timetableSlotId':slot['id']};
+    try {
+      final ok = await editWorkflow(context, 'Assign cover • P${slot['periodNumber']}', Icons.switch_account, [
+        ModuleDateField(controller:date,label:'Date (${_dayNames[slot['dayOfWeek']]})'),
+        recordChoice('Substitute teacher', teachers, (u) => u['fullName'].toString(), (v) => data['substituteTeacherUserId'] = v),
+        requiredValue('Reason', (v) => data['reason'] = v),
+      ]);
+      if (!ok || !mounted) return;
+      data['substitutionDate'] = date.text;
+      await ref.read(appSessionProvider.notifier).client!.createSubstitution(data);
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Cover assignment failed: $e');
+    } finally {
+      date.dispose();
+    }
+  }
+
   Future<void> _load() async {
     if (!_isLive) return;
     final session = ref.read(appSessionProvider);
@@ -53,6 +83,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       final slots = await client.getTimetableSlots(
         teacherUserId: (isTeacherOnly && session.userId.isNotEmpty) ? session.userId : null,
       );
+      final cover = isAdmin || isTeacherOnly ? await client.getSubstitutions() : <RecordMap>[];
       final events = await client.getSchoolEvents();
       final years = await client.getAcademicYears();
       final sections = await client.getSections();
@@ -60,11 +91,12 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       List<Map<String, dynamic>> users = [];
       if (isAdmin) {
         try {
-          users = await client.getUsers();
+          users = (await client.getUsers()).where((u) => u['isActive'] == true && (u['roles'] as List).contains('Teacher')).toList();
         } catch (_) {}
       }
       if (!mounted) return;
       setState(() {
+        _cover = cover;
         _slots = slots;
         _events = events;
         _years = years;
@@ -78,7 +110,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
   }
 
   Future<void> _addSlotDialog() async {
-    if (_isLive && (_years.isEmpty || _sections.isEmpty || _subjects.isEmpty)) {
+    if (_isLive && (_years.isEmpty || _sections.isEmpty || _subjects.isEmpty || _users.isEmpty)) {
       setState(() => _statusMsg = 'Configure academic year, section, and subject first.');
       return;
     }
@@ -87,7 +119,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final startCtrl = TextEditingController(text: '09:00:00');
     final endCtrl = TextEditingController(text: '09:45:00');
     final roomCtrl = TextEditingController(text: 'R-101');
-    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? teacherId = _users.isNotEmpty ? _users.first['id'].toString() : null;
@@ -156,7 +188,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       ),
     );
     final payload = {
-      'academicYearId': yearId,
+      'academicYearId': _sections.where((s) => s['id'] == sectionId).firstOrNull?['academicYearId'],
       'sectionId': sectionId,
       'subjectId': subjectId,
       'teacherUserId': teacherId ?? '00000000-0000-0000-0000-000000000000',
@@ -348,12 +380,17 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                         ),
                         const SizedBox(height: 8),
                       ],
+                      for (final c in _cover)
+                        ModuleRecord(leading:const Icon(Icons.switch_account_outlined),
+                          title:Text("${c['substitutionDate']} • P${c['periodNumber']} • ${_subjectName(c['subjectId'])}"),
+                          subtitle:Text("Cover by ${c['fullName']} • ${_sectionName(c['sectionId'])} • Room ${c['roomNumber']}")),
                       ..._slots.map((s) {
                         final day = _dayNames[s['dayOfWeek']] ?? 'Day ${s['dayOfWeek'] ?? s['day']}';
                         final subject = _subjectName(s['subjectId']?.toString());
                         final section = _sectionName(s['sectionId']?.toString());
                         return Card(
                           child: ModuleRecord(
+                            trailing: isAdmin && _isLive ? IconButton(tooltip:'Assign substitute', onPressed:() => _assignCover(s), icon:const Icon(Icons.switch_account)) : null,
                             leading: const Icon(Icons.schedule, color: OmegaTheme.primaryNavy),
                             title: Text('$day • P${s['periodNumber'] ?? '-'} • $subject (${s['startTime']}–${s['endTime']})'),
                             subtitle: Text('Section: $section • Room: ${s['roomNumber'] ?? '-'}'),

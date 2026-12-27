@@ -39,17 +39,50 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  List<RecordMap> _components = [];
+
+  Future<void> _component() async {
+    final data = <String,dynamic>{'type':0};
+    var percent = false;
+    final ok = await editWorkflow(context, 'Salary component', Icons.payments_outlined, [
+      const Text('Applies to all employees in future payroll runs.'),
+      requiredValue('Code', (v) => data['code'] = v),
+      requiredValue('Name', (v) => data['name'] = v),
+      DropdownButtonFormField<int>(initialValue:0, decoration:const InputDecoration(labelText:'Type'),
+        items:const [DropdownMenuItem(value:0,child:Text('Allowance')),DropdownMenuItem(value:1,child:Text('Deduction'))],
+        onChanged:(v) => data['type'] = v),
+      DropdownButtonFormField<bool>(initialValue:false, decoration:const InputDecoration(labelText:'Calculation'),
+        items:const [DropdownMenuItem(value:false,child:Text('Fixed amount (₹)')),DropdownMenuItem(value:true,child:Text('Percentage of basic pay'))],
+        onChanged:(v) => percent = v ?? false),
+      TextFormField(decoration:const InputDecoration(labelText:'Value'), keyboardType:const TextInputType.numberWithOptions(decimal:true),
+        validator:(v) {
+          final n = parsePaise(v ?? '');
+          if (n == null || n <= 0) return 'Enter a positive value with up to two decimals';
+          return percent && n > 10000 ? 'Maximum is 100%' : null;
+        }, onSaved:(v) => data[percent ? 'percentageOfBasic' : 'flatAmount'] = parsePaise(v!)! / 100),
+    ]);
+    if (!ok || !mounted) return;
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createSalaryComponent(data);
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Salary component failed: $e');
+    }
+  }
+
   Future<void> _load() async {
     if (!_isLive) return;
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
       final emps = await client.getEmployees();
       final leaves = await client.getStaffLeaves();
+      final components = await client.getSalaryComponents();
       final runs = await client.getPayrollRuns();
       if (!mounted) return;
       setState(() {
         _employees = emps;
         _leaves = leaves;
+        _components = components;
         _runs = runs;
       });
     } catch (e) {
@@ -301,7 +334,15 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                   ),
                   ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-                    children: _runs.map((r) {
+                    children: [
+                      if (_isLive) ExpansionTile(title:Text('Salary components (${_components.length})'),children:[
+                        for (final c in _components)
+                          ListTile(title:Text("${c['code']} • ${c['name']}"),
+                            subtitle:Text("${c['type'] == 1 || c['type'] == 'Deduction' ? 'Deduction' : 'Allowance'} • ${c['flatAmount'] != null ? '₹ ${c['flatAmount']}' : '${c['percentageOfBasic']}% of basic'}")),
+                        if (ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin','Principal','Accountant']))
+                          TextButton.icon(onPressed:_component,icon:const Icon(Icons.add),label:const Text('Add component')),
+                      ]),
+                      ..._runs.map((r) {
                       final status = r['status']?.toString() ?? 'Draft';
                       final isPosted = status == 'Posted';
                       return Card(
@@ -363,7 +404,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                           ),
                         ),
                       );
-                    }).toList(),
+                    })],
                   ),
                 ],
               ),

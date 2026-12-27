@@ -88,6 +88,20 @@ public static class P1OperationsEndpoints
             return Results.Created($"/api/v1/timetable/slots/{slot.Id}", slot);
         });
 
+        api.MapGet("/timetable/substitutions", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            var manage = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal);
+            if (!manage && !current.IsInAnyRole(RoleNames.Teacher)) throw DomainException.Forbidden();
+            return Results.Ok(await (from sub in db.TimetableSubstitutions
+                join slot in db.TimetableSlots on sub.TimetableSlotId equals slot.Id
+                join teacher in db.Users on sub.SubstituteTeacherUserId equals teacher.Id
+                where sub.SchoolId == current.SchoolId && slot.SchoolId == current.SchoolId && teacher.SchoolId == current.SchoolId &&
+                    (manage || slot.TeacherUserId == current.UserId || sub.SubstituteTeacherUserId == current.UserId)
+                orderby sub.SubstitutionDate descending, slot.PeriodNumber
+                select new { sub.Id, sub.SubstitutionDate, slot.PeriodNumber, slot.SectionId, slot.SubjectId,
+                    slot.RoomNumber, slot.StartTime, slot.EndTime, teacher.FullName, sub.SubstituteTeacherUserId }).ToListAsync());
+        });
+
         api.MapPost("/timetable/substitutions", async (CreateSubstitutionRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
@@ -95,9 +109,28 @@ public static class P1OperationsEndpoints
             var slot = await db.TimetableSlots.AsNoTracking().FirstOrDefaultAsync(s => s.Id == req.TimetableSlotId && s.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("TimetableSlot", req.TimetableSlotId);
 
+            if (!slot.IsActive || string.IsNullOrWhiteSpace(req.Reason) ||
+                ((int)req.SubstitutionDate.DayOfWeek + 6) % 7 + 1 != slot.DayOfWeek ||
+                !await (from user in db.Users
+                    join link in db.UserRoles on user.Id equals link.UserId
+                    join role in db.Roles on link.RoleId equals role.Id
+                    where user.SchoolId == current.SchoolId && user.Id == req.SubstituteTeacherUserId &&
+                        user.IsActive && (user.AccessExpiresAtUtc == null || user.AccessExpiresAtUtc > DateTimeOffset.UtcNow)
+                        && role.Name == RoleNames.Teacher select user.Id).AnyAsync())
+                throw DomainException.Validation("Choose an active teacher, matching weekday and reason.");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var key = $"{current.SchoolId}:cover:{req.SubstitutionDate:yyyyMMdd}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({key}))");
+            if (await (from existing in db.TimetableSubstitutions
+                join other in db.TimetableSlots on existing.TimetableSlotId equals other.Id
+                where existing.SchoolId == current.SchoolId && existing.SubstitutionDate == req.SubstitutionDate &&
+                    (other.Id == slot.Id || existing.SubstituteTeacherUserId == req.SubstituteTeacherUserId &&
+                        (other.PeriodNumber == slot.PeriodNumber || other.StartTime < slot.EndTime && other.EndTime > slot.StartTime))
+                select existing.Id).AnyAsync()) throw DomainException.Conflict("This slot or teacher is already assigned.");
             var subBusy = await db.TimetableSlots.AnyAsync(s =>
                 s.SchoolId == current.SchoolId && s.IsActive &&
-                s.AcademicYearId == slot.AcademicYearId && s.DayOfWeek == slot.DayOfWeek && s.PeriodNumber == slot.PeriodNumber &&
+                s.AcademicYearId == slot.AcademicYearId && s.DayOfWeek == slot.DayOfWeek &&
+                (s.PeriodNumber == slot.PeriodNumber || s.StartTime < slot.EndTime && s.EndTime > slot.StartTime) &&
                 s.TeacherUserId == req.SubstituteTeacherUserId);
             if (subBusy) throw DomainException.Conflict("Substitute teacher already has a scheduled class in this period.");
 
@@ -113,6 +146,7 @@ public static class P1OperationsEndpoints
             };
             db.TimetableSubstitutions.Add(sub);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Created($"/api/v1/timetable/substitutions/{sub.Id}", sub);
         });
 
@@ -254,6 +288,14 @@ public static class P1OperationsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Name) || !Enum.IsDefined(req.Type) ||
+                req.FlatAmount.HasValue == req.PercentageOfBasic.HasValue ||
+                req.FlatAmount is <= 0 || req.PercentageOfBasic is <= 0 or > 100 ||
+                req.FlatAmount is decimal flat && flat != decimal.Round(flat, 2) ||
+                req.PercentageOfBasic is decimal rate && rate != decimal.Round(rate, 2))
+                throw DomainException.Validation("Enter a code, name and one positive amount or percentage up to 100.");
+            if (await db.SalaryComponents.AnyAsync(c => c.SchoolId == current.SchoolId && c.Code == req.Code.Trim().ToUpperInvariant()))
+                throw DomainException.Conflict("Component code is already in use.");
             var comp = new SalaryComponent
             {
                 SchoolId = current.SchoolId,
