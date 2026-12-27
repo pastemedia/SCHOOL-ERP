@@ -1354,6 +1354,29 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (req.WeightagePercent < 0m || req.WeightagePercent > 100m)
                 throw DomainException.Validation("WeightagePercent must be between 0 and 100.");
 
+            if (!await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SectionId &&
+                s.AcademicYearId == req.AcademicYearId) ||
+                !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.IsActive && s.Id == req.SubjectId))
+                throw DomainException.Validation("Choose an active subject and a section in the selected year.");
+            if (req.Questions is { Length: > 0 } items)
+            {
+                foreach (var item in items)
+                {
+                    if (item is null || item.Number < 1 || string.IsNullOrWhiteSpace(item.Prompt) ||
+                        item.Marks <= 0 || item.Marks > maxScore || decimal.Round(item.Marks, 2) != item.Marks)
+                        throw DomainException.Validation("Each question needs a number, prompt and positive marks.");
+                    if (item.CorrectOptionIndex is int key &&
+                        (item.Options is not { Length: >= 2 } choices || key < 0 || key >= choices.Length ||
+                         choices.Any(string.IsNullOrWhiteSpace) ||
+                         choices.Select(c => c.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != choices.Length))
+                        throw DomainException.Validation("Use distinct choices and a valid answer key.");
+                }
+                if (items.Select(i => i.Number).Distinct().Count() != items.Length || items.Sum(i => i.Marks) != maxScore)
+                    throw DomainException.Validation("Use unique numbers and ensure marks add up to the maximum score.");
+            }
+            else if (string.IsNullOrWhiteSpace(req.AssessmentType) || req.AssessmentType.Equals("Quiz", StringComparison.OrdinalIgnoreCase))
+                throw DomainException.Validation("Include at least one quiz question.");
+
             var questionsJson = req.Questions is { Length: > 0 }
                 ? JsonSerializer.Serialize(req.Questions)
                 : "[]";
@@ -1417,6 +1440,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             {
                 throw DomainException.Conflict("Assessment has not been published yet.");
             }
+            if (!await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.IsActive &&
+                e.StudentId == req.StudentId && e.SectionId == assessment.SectionId && e.AcademicYearId == assessment.AcademicYearId))
+                throw DomainException.Forbidden();
             var duplicate = await db.AssessmentAttempts.AnyAsync(at =>
                 at.SchoolId == current.SchoolId && at.AssessmentId == assessment.Id && at.StudentId == req.StudentId);
             if (duplicate)
@@ -1426,6 +1452,14 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             var questions = DeserializeQuestions(assessment.QuestionsJson);
             var answers = req.Answers ?? [];
+            var byNumber = questions.ToLookup(q => q.Number);
+            var answered = new HashSet<int>();
+            foreach (var answer in answers)
+            {
+                if (answer is null || !answered.Add(answer.Number) || byNumber[answer.Number].FirstOrDefault() is not { } question ||
+                    (answer.SelectedOptionIndex is int choice && (choice < 0 || choice >= (question.Options?.Length ?? 0))))
+                    throw DomainException.Validation("Each answer must refer to a distinct question and a valid option.");
+            }
             var (autoScore, allAutoGraded) = AssessmentScorer.ScoreMcq(questions, answers, assessment.MaxScore);
 
             var attempt = new AssessmentAttempt

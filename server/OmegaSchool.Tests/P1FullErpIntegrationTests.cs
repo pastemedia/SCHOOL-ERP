@@ -649,6 +649,11 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var quiz = g1Asms.EnumerateArray().First(a => a.GetProperty("id").GetGuid() == asmId);
         Assert.DoesNotContain("correctOptionIndex", quiz.GetProperty("questionsJson").GetString()!, StringComparison.OrdinalIgnoreCase);
 
+        var invalidChoice = await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/submit", new
+        {
+            studentId = studentAId, answers = new[] { new { number = 1, selectedOptionIndex = 9 } }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidChoice.StatusCode);
         var submitResp = await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/submit", new
         {
             studentId = studentAId,

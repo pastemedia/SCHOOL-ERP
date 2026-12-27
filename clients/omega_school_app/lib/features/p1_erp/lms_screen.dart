@@ -6,6 +6,7 @@ import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
+import 'quiz_editor.dart';
 
 class LmsScreen extends ConsumerStatefulWidget {
   const LmsScreen({super.key});
@@ -33,7 +34,6 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   ];
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _subjects = [];
-  List<Map<String, dynamic>> _years = [];
   List<StudentSummary> _linkedStudents = const [
     StudentSummary(id: 'demo-s1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
   ];
@@ -42,6 +42,11 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _assignments = [];
+      _assessments = [];
+      _linkedStudents = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -62,14 +67,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
       final list = await client.getLmsAssignments();
       final sections = await client.getSections();
       final subjects = await client.getSubjects();
-      List<Map<String, dynamic>> years = const [];
-      List<Map<String, dynamic>> assessments = const [];
-      try {
-        assessments = await client.getAssessments();
-      } catch (_) {}
-      try {
-        years = await client.getAcademicYears();
-      } catch (_) {}
+      final assessments = await client.getAssessments();
       List<StudentSummary> students = const [];
       if (_isParentOrStudent(session)) {
         try {
@@ -82,8 +80,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         _assessments = assessments;
         _sections = sections;
         _subjects = subjects;
-        _years = years;
-        if (students.isNotEmpty) _linkedStudents = students;
+        _linkedStudents = students;
       });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
@@ -405,30 +402,26 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
 
   Future<void> _createAssessmentDialog() async {
     final titleCtrl = TextEditingController();
-    final maxCtrl = TextEditingController(text: '10');
+    final form = GlobalKey<FormState>();
+    final questions = [QuizQuestion()];
     final wtCtrl = TextEditingController(text: '10');
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
-    final qPromptCtrl = TextEditingController(text: 'What is 5 + 7?');
-    final optACtrl = TextEditingController(text: '10');
-    final optBCtrl = TextEditingController(text: '12');
-    final optCCtrl = TextEditingController(text: '14');
-    final optDCtrl = TextEditingController(text: '15');
-    int correctIdx = 1;
     String type = 'Quiz';
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
-    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+
 
     final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
           title: const Text('New Assessment / Quiz'),
-          content: SingleChildScrollView(
+          content: Form(key: form, child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                TextFormField(validator: (v) => (v ?? '').trim().isEmpty ? 'Enter a title' : null,
+                  textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   initialValue: type,
@@ -459,74 +452,49 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                FieldGroup(fields: [
-                    TextField(textInputAction: TextInputAction.next, controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score')),
-                    TextField(textInputAction: TextInputAction.next, controller: wtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Weight %')),
-                ]),
+                TextFormField(controller: wtCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Weight %'),
+                  validator: (v) {
+                    final n = double.tryParse(v ?? '');
+                    return n == null || !n.isFinite || n < 0 || n > 100 ? 'Enter 0 to 100' : null;
+                  }),
                 const SizedBox(height: 8),
                 ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 const SizedBox(height: 10),
-                TextField(textInputAction: TextInputAction.next, controller: qPromptCtrl, decoration: const InputDecoration(labelText: 'MCQ Question 1')),
-                const SizedBox(height: 6),
-                FieldGroup(fields: [
-                  TextField(textInputAction: TextInputAction.next, controller: optACtrl, decoration: const InputDecoration(labelText: 'Option A')),
-                  TextField(textInputAction: TextInputAction.next, controller: optBCtrl, decoration: const InputDecoration(labelText: 'Option B')),
-                ]),
-                const SizedBox(height: 10),
-                FieldGroup(fields: [
-                  TextField(textInputAction: TextInputAction.next, controller: optCCtrl, decoration: const InputDecoration(labelText: 'Option C')),
-                  TextField(textInputAction: TextInputAction.next, controller: optDCtrl, decoration: const InputDecoration(labelText: 'Option D')),
-                ]),
-                const SizedBox(height: 6),
-                DropdownButtonFormField<int>(
-                  initialValue: correctIdx,
-                  decoration: const InputDecoration(labelText: 'Correct Answer'),
-                  items: const [
-                    DropdownMenuItem(value: 0, child: Text('Option A')),
-                    DropdownMenuItem(value: 1, child: Text('Option B')),
-                    DropdownMenuItem(value: 2, child: Text('Option C')),
-                    DropdownMenuItem(value: 3, child: Text('Option D')),
-                  ],
-                  onChanged: (v) => setModal(() => correctIdx = v ?? 0),
-                ),
+                QuizEditor(items: questions, refresh: () => setModal(() {})),
               ],
             ),
-          ),
+          )),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save Draft')),
+            FilledButton(onPressed: () {
+              if (form.currentState!.validate()) Navigator.pop(ctx, true);
+            }, child: const Text('Save Draft')),
           ],
         ),
       ),
     );
     final title = titleCtrl.text.trim();
-    final maxScore = double.tryParse(maxCtrl.text.trim()) ?? 10;
+    final maxScore = questions.fold<int>(0, (sum, q) => sum + q.marks);
+    final yearId = _sections.where((s) => s['id'].toString() == sectionId).firstOrNull?['academicYearId'];
     final wt = double.tryParse(wtCtrl.text.trim()) ?? 10;
     final due = dueCtrl.text.trim();
-    final prompt = qPromptCtrl.text.trim();
-    final opts = [optACtrl.text.trim(), optBCtrl.text.trim(), optCCtrl.text.trim(), optDCtrl.text.trim()];
     titleCtrl.dispose();
-    maxCtrl.dispose();
     wtCtrl.dispose();
     dueCtrl.dispose();
-    qPromptCtrl.dispose();
-    optACtrl.dispose();
-    optBCtrl.dispose();
-    optCCtrl.dispose();
-    optDCtrl.dispose();
     if (ok != true || !mounted || title.isEmpty) return;
     if (!_isLive) {
       setState(() {
         _assessments = [
           {
-            'id': 'demo-quiz-new',
+            'id': 'demo-quiz-${_assessments.length + 1}',
             'title': title,
             'assessmentType': type,
             'dueDate': due,
             'maxScore': maxScore,
             'weightagePercent': wt,
             'isPublished': false,
-            'questionsJson': jsonEncode([{'number': 1, 'prompt': prompt, 'options': opts, 'marks': maxScore}]),
+            'questionsJson': jsonEncode([for (final (i, q) in questions.indexed) q.toJson(i + 1, includeKey: false)]),
           },
           ..._assessments,
         ];
@@ -548,9 +516,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         'maxScore': maxScore,
         'weightagePercent': wt,
         'dueDate': due,
-        'questions': [
-          {'number': 1, 'prompt': prompt, 'options': opts, 'correctOptionIndex': correctIdx, 'marks': maxScore},
-        ],
+        'questions': [for (final (i, q) in questions.indexed) q.toJson(i + 1)],
       });
       await _load();
       if (mounted) setState(() => _statusMsg = 'Created assessment "$title".');
@@ -618,7 +584,8 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit Quiz')),
+            FilledButton(onPressed: studentId != null && questions.isNotEmpty && selected.length == questions.length
+                ? () => Navigator.pop(ctx, true) : null, child: Text('Submit Quiz (${selected.length}/${questions.length})')),
           ],
         ),
       ),
