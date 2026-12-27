@@ -323,7 +323,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                       ],
                       const SizedBox(height: 12),
                       SizedBox(
-                        height: 354,
+                        height: 408,
                         child: TabBarView(
                           children: [
                             SingleChildScrollView(
@@ -331,20 +331,25 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
-                                  Align(alignment:Alignment.centerLeft,child:TextButton.icon(
-                                    onPressed:_busy?null:_chooseSchool,icon:const Icon(Icons.domain_outlined),label:const Text('Paired schools'))),
                                   TextField(
                                     controller: _endpointCtrl,
                                     textInputAction: TextInputAction.next,
                                     decoration: const InputDecoration(labelText: 'School Server Address'),
                                   ),
-                                  Align(
-                                    alignment: Alignment.centerRight,
-                                    child: TextButton.icon(
-                                      onPressed: _busy ? null : _probeServer,
-                                      icon: const Icon(Icons.network_check, size: 16),
-                                      label: const Text('Test Server Connection'),
-                                    ),
+                                  Wrap(
+                                    alignment: WrapAlignment.spaceBetween,
+                                    children: [
+                                      TextButton.icon(
+                                        onPressed: _busy ? null : _chooseSchool,
+                                        icon: const Icon(Icons.domain_outlined, size: 18),
+                                        label: const Text('Paired schools'),
+                                      ),
+                                      TextButton.icon(
+                                        onPressed: _busy ? null : _probeServer,
+                                        icon: const Icon(Icons.network_check, size: 18),
+                                        label: const Text('Test server'),
+                                      ),
+                                    ],
                                   ),
                                   TextField(
                                     controller: _emailCtrl,

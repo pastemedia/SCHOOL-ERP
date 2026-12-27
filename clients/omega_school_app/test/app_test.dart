@@ -245,6 +245,13 @@ void main() {
     expect(find.text('Sign In'), findsWidgets);
     expect(find.text('Pair QR'), findsOneWidget);
     expect(find.text('Bootstrap'), findsOneWidget);
+    for (final size in [const Size(390,844),const Size(1280,800)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      final signIn = find.widgetWithText(FilledButton, "Sign In");
+      expect(signIn.hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(signIn).dy, lessThanOrEqualTo(tester.getBottomLeft(find.byType(TabBarView).first).dy));
+    }
     await tester.tap(find.text("Paired schools"));
     await tester.pumpAndSettle();
     expect(find.textContaining("Pair a school using"),findsOneWidget);
