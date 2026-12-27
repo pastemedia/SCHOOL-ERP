@@ -48,6 +48,53 @@ class _OfficeState extends ConsumerState<OfficeScreen> {
     });
   }
 
+  bool _generating = false;
+  Future<void> _brief() async {
+    final api = ref.read(appSessionProvider.notifier).client;
+    if (api == null) return;
+    setState(() => _generating = true);
+    try {
+      final result = await api.schoolBrief();
+      if (!mounted) return;
+      final facts = result['facts'] as RecordMap;
+      await showModuleDialog<void>(
+          context: context,
+          builder: (ctx) => ModuleDialog(
+                  title: const Text('School priorities'),
+                  icon: Icons.insights,
+                  content: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (final entry in [
+                          ('overdueInvoices', 'Overdue invoices'),
+                          ('openCases', 'Unresolved cases'),
+                          ('ungradedHomework', 'Homework to review'),
+                          ('ungradedQuizzes', 'Quizzes to review')
+                        ])
+                          ListTile(
+                              title: Text(entry.$2),
+                              trailing: Text(facts[entry.$1].toString())),
+                        if (result['draft'] != null) ...[
+                          const Text(
+                              'Local AI draft • verify against the counts before use'),
+                          SelectableText(result['draft']),
+                        ],
+                      ]),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(ctx),
+                        child: const Text('Close'))
+                  ]));
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Brief unavailable: $e')));
+    } finally {
+      if (mounted) setState(() => _generating = false);
+    }
+  }
+
   Future<void> _load() async {
     final api = ref.read(appSessionProvider.notifier).client;
     if (api == null || ref.read(appSessionProvider).isDemoMode) return;
@@ -321,12 +368,23 @@ class _OfficeState extends ConsumerState<OfficeScreen> {
                             ]))))
         ]),
         const SizedBox(height: 12),
+        OutlinedButton.icon(
+            onPressed: _generating ? null : _brief,
+            icon: const Icon(Icons.insights),
+            label:
+                Text(_generating ? 'Preparing…' : 'Review school priorities')),
         const Text('Student attendance marks today'),
         if ((_overview['attendance'] as List).isEmpty)
           const Text('No sessions recorded.'),
         for (final a in _overview['attendance'])
           ListTile(
-              title: Text(a['status'].toString()),
+              title: Text(const {
+                    0: 'Present',
+                    1: 'Absent',
+                    2: 'Late',
+                    3: 'Excused'
+                  }[a['status']] ??
+                  a['status'].toString()),
               trailing: Text(a['count'].toString())),
       ] else if (page != 'overview') ...[
         Wrap(

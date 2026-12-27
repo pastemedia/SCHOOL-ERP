@@ -2809,6 +2809,28 @@
         }
       }
     },
+    "/api/v1/timetable/week": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WeekRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/timetable/substitutions": {
       "get": {
         "tags": [
@@ -4234,6 +4256,49 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/office/notices/{id}/alerts/{channel}": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/office/brief": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -7053,6 +7118,63 @@
           },
           "purpose": {
             "type": "string"
+          }
+        }
+      },
+      "WeekRequest": {
+        "required": [
+          "sectionId",
+          "roomNumber",
+          "start",
+          "periodMinutes",
+          "periodsPerDay",
+          "weeklyTarget"
+        ],
+        "type": "object",
+        "properties": {
+          "sectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roomNumber": {
+            "type": "string"
+          },
+          "start": {
+            "type": "string",
+            "format": "time"
+          },
+          "periodMinutes": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "periodsPerDay": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "weeklyTarget": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "confirm": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CreateTimetableSlotRequest"
+            }
           }
         }
       },

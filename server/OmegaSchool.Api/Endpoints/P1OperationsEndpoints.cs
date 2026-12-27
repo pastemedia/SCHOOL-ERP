@@ -12,6 +12,8 @@ using OmegaSchool.Infrastructure.Persistence;
 namespace OmegaSchool.Api.Endpoints;
 
 public sealed record CreateTimetableSlotRequest(Guid AcademicYearId, Guid SectionId, Guid SubjectId, Guid TeacherUserId, int DayOfWeek, int PeriodNumber, TimeOnly StartTime, TimeOnly EndTime, string RoomNumber);
+public sealed record WeekRequest(Guid SectionId, string RoomNumber, TimeOnly Start, int PeriodMinutes, int PeriodsPerDay, int WeeklyTarget,
+    CreateTimetableSlotRequest[]? Confirm = null);
 public sealed record CreateSubstitutionRequest(Guid TimetableSlotId, DateOnly SubstitutionDate, Guid SubstituteTeacherUserId, string Reason);
 public sealed record CreateEmployeeRequest(string EmployeeCode, string FullName, string Department, string Designation, decimal BasicMonthlySalary, string? Email = null, string? Phone = null, Guid? UserId = null);
 public sealed record CreateLeaveRequest(Guid EmployeeId, string LeaveType, DateOnly StartDate, DateOnly EndDate, string Reason);
@@ -47,6 +49,70 @@ public static class P1OperationsEndpoints
             return Results.Ok(await q.OrderBy(s => s.DayOfWeek).ThenBy(s => s.PeriodNumber).ToListAsync());
         });
 
+        api.MapPost("/timetable/week", async (WeekRequest req, ICurrentUserContext current, IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db, IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.RoomNumber) || req.PeriodMinutes is < 10 or > 120 || req.WeeklyTarget is < 1 or > 5 ||
+                req.PeriodsPerDay is < 1 or > 12 || req.Start.ToTimeSpan().TotalMinutes + req.PeriodMinutes * req.PeriodsPerDay >= 1440)
+                throw DomainException.Validation("Check the room, period length, number of periods and weekly target.");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({current.SchoolId.ToString()}))");
+            var section = await db.Sections.SingleOrDefaultAsync(s => s.Id == req.SectionId && s.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Section", req.SectionId);
+            var links = await (from t in db.TeacherAssignments
+                join u in db.Users on t.TeacherUserId equals u.Id
+                join subject in db.Subjects on t.SubjectId equals subject.Id
+                where t.SchoolId == current.SchoolId && t.IsActive && t.SectionId == section.Id && t.AcademicYearId == section.AcademicYearId &&
+                    u.SchoolId == current.SchoolId && u.IsActive && (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow) &&
+                    subject.IsActive && subject.SchoolId == current.SchoolId &&
+                    db.UserRoles.Any(l => l.UserId == u.Id && db.Roles.Any(r => r.Id == l.RoleId && r.Name == RoleNames.Teacher))
+                orderby subject.Name, t.Id
+                select new { t.TeacherUserId, SubjectId = subject.Id }).ToListAsync();
+            if (links.Count == 0) throw DomainException.Validation("Assign an active subject teacher to this class first.");
+            var busy = await db.TimetableSlots.AsNoTracking().Where(s => s.SchoolId == current.SchoolId &&
+                s.AcademicYearId == section.AcademicYearId && s.IsActive).ToListAsync();
+            var plan = new List<CreateTimetableSlotRequest>();
+            var room = req.RoomNumber.Trim();
+            var missing = 0;
+            foreach (var group in links.GroupBy(t => t.SubjectId))
+            {
+                var remaining = req.WeeklyTarget - busy.Count(s => s.SectionId == section.Id && s.SubjectId == group.Key);
+                for (int day = 1; day <= 5 && remaining > 0; day++)
+                {
+                    if (busy.Any(s => s.DayOfWeek == day && s.SectionId == section.Id && s.SubjectId == group.Key)) continue;
+                    for (int period = 1; period <= req.PeriodsPerDay; period++)
+                    {
+                        var start = req.Start.AddMinutes((period - 1) * req.PeriodMinutes);
+                        var end = start.AddMinutes(req.PeriodMinutes);
+                        var occupied = busy.Where(s => s.DayOfWeek == day &&
+                            (s.PeriodNumber == period || s.StartTime < end && s.EndTime > start)).ToList();
+                        if (occupied.Any(s => s.SectionId == section.Id || string.Equals(s.RoomNumber, room, StringComparison.OrdinalIgnoreCase))) continue;
+                        var teacher = group.FirstOrDefault(t => occupied.All(s => s.TeacherUserId != t.TeacherUserId));
+                        if (teacher == null) continue;
+                        plan.Add(new(section.AcademicYearId, section.Id, group.Key, teacher.TeacherUserId, day, period, start, end, room));
+                        var slot = new TimetableSlot { SchoolId = current.SchoolId, SectionId = section.Id, AcademicYearId = section.AcademicYearId,
+                            SubjectId = group.Key, TeacherUserId = teacher.TeacherUserId, DayOfWeek = day, PeriodNumber = period,
+                            StartTime = start, EndTime = end, RoomNumber = room, CreatedBy = current.UserId, UpdatedBy = current.UserId };
+                        busy.Add(slot);
+                        if (req.Confirm != null) db.TimetableSlots.Add(slot);
+                        remaining--;
+                        break;
+                    }
+                }
+                missing += Math.Max(0, remaining);
+            }
+            if (req.Confirm != null)
+            {
+                if (plan.Count == 0 || !plan.SequenceEqual(req.Confirm)) throw DomainException.Conflict("Schedule changed. Preview again.");
+                await db.SaveChangesAsync();
+                await tx.CommitAsync();
+                await audit.RecordAsync("WeekScheduled", "Section", section.Id.ToString(), detailsRedacted: new { plan.Count, missing });
+            }
+            return Results.Ok(new { plan, missing });
+        });
+
         api.MapPost("/timetable/slots", async (CreateTimetableSlotRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureNotAuditorWrite();
@@ -55,10 +121,14 @@ public static class P1OperationsEndpoints
             if (req.DayOfWeek < 1 || req.DayOfWeek > 7) throw DomainException.Validation("DayOfWeek must be 1..7.");
             if (req.EndTime <= req.StartTime) throw DomainException.Validation("EndTime must be after StartTime.");
 
+            if (req.PeriodNumber < 1 || string.IsNullOrWhiteSpace(req.RoomNumber)) throw DomainException.Validation("Enter a room and period.");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({current.SchoolId.ToString()}))");
             var room = req.RoomNumber.Trim();
             var clash = await db.TimetableSlots.AsNoTracking()
                 .FirstOrDefaultAsync(s => s.SchoolId == current.SchoolId && s.IsActive &&
-                    s.AcademicYearId == req.AcademicYearId && s.DayOfWeek == req.DayOfWeek && s.PeriodNumber == req.PeriodNumber &&
+                    s.AcademicYearId == req.AcademicYearId && s.DayOfWeek == req.DayOfWeek &&
+                    (s.PeriodNumber == req.PeriodNumber || s.StartTime < req.EndTime && s.EndTime > req.StartTime) &&
                     (s.SectionId == req.SectionId || s.TeacherUserId == req.TeacherUserId || s.RoomNumber.ToLower() == room.ToLower()));
             if (clash is not null)
             {
@@ -66,6 +136,13 @@ public static class P1OperationsEndpoints
                 throw DomainException.Conflict($"{kind} clash detected on Day {req.DayOfWeek} Period {req.PeriodNumber}.");
             }
 
+            if (!await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.AcademicYearId == req.AcademicYearId && s.Id == req.SectionId) ||
+                !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.IsActive && s.Id == req.SubjectId) ||
+                !await db.Users.AnyAsync(u => u.Id == req.TeacherUserId && u.SchoolId == current.SchoolId && u.IsActive &&
+                    (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow) &&
+                    db.UserRoles.Any(l => l.UserId == u.Id && db.Roles.Any(r => r.Id == l.RoleId &&
+                        (r.Name == RoleNames.Teacher || r.Name == RoleNames.SchoolAdmin || r.Name == RoleNames.Principal)))))
+                throw DomainException.Validation("Select an active instructor, section and subject for this year.");
             var slot = new TimetableSlot
             {
                 SchoolId = current.SchoolId,
@@ -84,6 +161,7 @@ public static class P1OperationsEndpoints
             };
             db.TimetableSlots.Add(slot);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             await audit.RecordAsync("TimetableSlotCreated", "TimetableSlot", slot.Id.ToString());
             return Results.Created($"/api/v1/timetable/slots/{slot.Id}", slot);
         });

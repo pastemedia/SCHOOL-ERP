@@ -41,6 +41,11 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         _factory = new WebApplicationFactory<ApiAssemblyMarker>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.UseSetting("Omega:AlertRelay", "https://fixture.invalid/alert");
+            builder.UseSetting("Omega:AlertToken", "fixture-only");
+            builder.UseSetting("Omega:LocalBriefModel", "fixture-model");
+            builder.ConfigureServices(services => services.AddHttpClient("school-integrations")
+                .ConfigurePrimaryHttpMessageHandler(() => new IntegrationFixture()));
             builder.ConfigureServices(services => services.AddHttpClient<OmegaSchool.Api.Endpoints.RazorpayOrders>()
                 .ConfigurePrimaryHttpMessageHandler(() => new ProviderFixture()));
             builder.UseSetting("ConnectionStrings:Default", _pg.GetConnectionString());
@@ -326,6 +331,16 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         {
             academicYearId = yearId, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = true
         })).EnsureSuccessStatusCode();
+        var week = new Dictionary<string,object> { ["sectionId"] = sectionAId, ["roomNumber"] = "R-101",
+            ["start"] = "09:00:00", ["periodMinutes"] = 45, ["periodsPerDay"] = 4, ["weeklyTarget"] = 3 };
+        var previewWeek = await _client.PostAsJsonAsync("/api/v1/timetable/week", week);
+        previewWeek.EnsureSuccessStatusCode();
+        var proposed = (await previewWeek.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plan");
+        Assert.Equal(2, proposed.GetArrayLength());
+        week["confirm"] = proposed;
+        (await _client.PostAsJsonAsync("/api/v1/timetable/week", week)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/timetable/week", week)).StatusCode);
+
 
         foreach (var year in new[] { Guid.NewGuid(), yearId })
         {
@@ -500,12 +515,18 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var secANoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section A Meeting", body = "Only for A", priority = "High", targetType = "Section", targetValue = sectionAId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraNoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section Z Meeting", body = "Only for Z", priority = "Normal", targetType = "Section", targetValue = extraSectionId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraAssignId = (await (await _client.PostAsJsonAsync("/api/v1/lms/assignments", new { sectionId = extraSectionId, subjectId, title = "Other Class HW", description = "Hidden", dueDate = "2026-04-25", maxScore = 10m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-        var extraSlotId = (await (await _client.PostAsJsonAsync("/api/v1/timetable/slots", new { academicYearId = yearId, sectionId = extraSectionId, subjectId, teacherUserId = Guid.NewGuid(), dayOfWeek = 3, periodNumber = 4, startTime = "11:00:00", endTime = "11:45:00", roomNumber = "R-999" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var extraSlotId = (await (await _client.PostAsJsonAsync("/api/v1/timetable/slots", new { academicYearId = yearId, sectionId = extraSectionId, subjectId, teacherUserId, dayOfWeek = 3, periodNumber = 4, startTime = "11:00:00", endTime = "11:45:00", roomNumber = "R-999" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var alertUrl = $"/api/v1/office/notices/{secANoticeId}/alerts/SMS";
+        (await _client.PostAsync(alertUrl, null)).EnsureSuccessStatusCode();
+        Assert.Contains("Already accepted", await (await _client.PostAsync(alertUrl, null)).Content.ReadAsStringAsync());
+        Assert.Contains("Fixture priorities", await (await _client.PostAsync("/api/v1/office/brief", null)).Content.ReadAsStringAsync());
 
         // Log in as Guardian 1
         var g1Login = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "guardian1@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
         SetBearer(g1Login.GetProperty("accessToken").GetString()!);
 
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(alertUrl, null)).StatusCode);
         var overview = await _client.GetFromJsonAsync<JsonElement>("/api/v1/parent/overview");
         var children = overview.GetProperty("children");
         Assert.Equal(1, children.GetArrayLength());
@@ -1074,6 +1095,24 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).EnsureSuccessStatusCode();
         var alumni = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/alumni");
         Assert.Contains(alumni.EnumerateArray(), a => a.GetProperty("id").GetGuid() == studentAId);
+    }
+
+    private sealed class IntegrationFixture : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var data = await request.Content!.ReadAsStringAsync(ct);
+            Assert.DoesNotContain("Section A Meeting", data);
+            Assert.DoesNotContain("Only for A", data);
+            if (request.RequestUri!.IsLoopback)
+            {
+                Assert.Contains("ungradedHomework", data);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { response = "Fixture priorities" }) };
+            }
+            Assert.True(request.Headers.Contains("Idempotency-Key"));
+            Assert.Contains("SMS", data);
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        }
     }
 
     private sealed class ProviderFixture : HttpMessageHandler

@@ -895,6 +895,11 @@ class OmegaApiClient {
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 
+  Future<Map<String, dynamic>> timetableWeek(Map<String, dynamic> data) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/timetable/week', data: data);
+        return res.data!;
+      });
+
   Future<Map<String, dynamic>> createTimetableSlot(Map<String, dynamic> body) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/timetable/slots', data: body);
         return res.data ?? {};
@@ -989,6 +994,16 @@ class OmegaApiClient {
   Future<List<Map<String, dynamic>>> getTransportAssignments() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/transport/assignments');
         return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> schoolBrief() => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/office/brief');
+        return res.data!;
+      });
+
+  Future<String> sendNoticeAlert(String id, String channel) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/office/notices/$id/alerts/$channel');
+        return res.data!['status'] as String;
       });
 
   Future<Map<String, dynamic>> officeOverview() => _guard(() async {

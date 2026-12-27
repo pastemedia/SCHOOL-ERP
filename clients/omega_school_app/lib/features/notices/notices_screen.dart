@@ -4,6 +4,7 @@ import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
+import '../../core/workflow_form.dart';
 
 class NoticesScreen extends ConsumerStatefulWidget {
   const NoticesScreen({super.key});
@@ -141,10 +142,31 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     }
   }
 
+  Future<void> _sendAlert(NoticeDto notice) async {
+    final api = ref.read(appSessionProvider.notifier).client;
+    if (api == null) return;
+    String? channel;
+    final ok = await editWorkflow(context,'Send notice alert',Icons.notifications_active_outlined,[
+      Text(notice.title),
+      const Text('Send a generic reminder to subscribers in this notice’s audience. Provider charges may apply.'),
+      recordChoice('Channel', [for (final c in ['Push','SMS','WhatsApp']) {'id':c}], (r)=>r['id'], (v)=>channel=v),
+      const Text('Open Omega School ERP to read a new notice.'),
+    ],action:'Send alert');
+    if (!ok || channel == null) return;
+    try {
+      final result = await api.sendNoticeAlert(notice.id,channel!);
+      if (mounted) setState(() => _statusMsg = '$channel • $result');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Alert not confirmed: $e');
+    }
+  }
+
   bool _pendingOnly = false;
 
   @override
   Widget build(BuildContext context) {
+    final session = ref.watch(appSessionProvider);
+    final canAlert = !session.isDemoMode && session.hasAnyRole(['SchoolAdmin','Principal']);
     final canWrite = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
     final pending = _notices.where((n) => !n.isAcknowledgedByMe && !_ackedIds.contains(n.id));
     return ListView(
@@ -180,7 +202,10 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
                 child: ModuleRecord(
                   leading: Icon(Icons.campaign_outlined, color: n.priority == 'High' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy),
                   title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('${n.body}\n${n.publishedAtUtc}'),
+                  subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
+                    Text('${n.body}\n${n.publishedAtUtc}'),
+                    if (canAlert) TextButton.icon(onPressed:()=>_sendAlert(n),icon:const Icon(Icons.notifications_outlined),label:const Text('Send alert')),
+                  ]),
                   trailing: isAcked
                       ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Acknowledged')
                       : TextButton(

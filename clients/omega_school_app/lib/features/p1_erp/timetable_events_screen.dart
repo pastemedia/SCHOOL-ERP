@@ -109,6 +109,45 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     }
   }
 
+  Future<void> _planWeek() async {
+    final api = ref.read(appSessionProvider.notifier).client!;
+    final data = <String,dynamic>{};
+    final accepted = await editWorkflow(context,'Plan weekly periods',Icons.auto_awesome,[
+      const Text('Monday to Friday • consecutive periods • one lesson per subject per day. Existing periods count toward each target.'),
+      recordChoice('Section',_sections,(s) => "${s['name']} • ${s['roomNumber'] ?? 'No room'} • ${_years.where((y)=>y['id']==s['academicYearId']).firstOrNull?['code'] ?? ''}",(v)=>data['sectionId']=v),
+      requiredValue('Room number',(v)=>data['roomNumber']=v),
+      TextFormField(initialValue:'09:00',decoration:const InputDecoration(labelText:'First period (24-hour time)'),
+        validator:(v)=>RegExp(r'^([01][0-9]|2[0-3]):[0-5][0-9]$').hasMatch(v??'')?null:'Use HH:MM',
+        onSaved:(v)=>data['start']='${v!}:00'),
+      for(final f in [('periodMinutes','Minutes per period',45,10,120),('periodsPerDay','Periods per day',6,1,12),('weeklyTarget','Weekly periods per subject',3,1,5)])
+        TextFormField(initialValue:f.$3.toString(),keyboardType:TextInputType.number,
+          decoration:InputDecoration(labelText:f.$2),
+          validator:(v){final n=int.tryParse(v??'')??0;return n<f.$4||n>f.$5?'Enter ${f.$4} to ${f.$5}':null;},
+          onSaved:(v)=>data[f.$1]=int.parse(v!)),
+    ],action:'Preview');
+    if(!accepted) return;
+    try {
+      final result = await api.timetableWeek(data);
+      if (!mounted) return;
+      final plan = (result['plan'] as List).cast<RecordMap>();
+      if(plan.isEmpty) {
+        setState(()=>_statusMsg="No periods to add • ${result['missing']} could not fit.");
+        return;
+      }
+      final confirm = await editWorkflow(context,'Review weekly plan',Icons.date_range,[
+        Text("${plan.length} new periods • ${result['missing']} could not fit"),
+        for(final s in plan)
+          ListTile(title:Text("${_dayNames[s['dayOfWeek']]} • P${s['periodNumber']} • ${_subjectName(s['subjectId'])}"),
+            subtitle:Text("${s['startTime']}–${s['endTime']} • ${s['roomNumber']} • ${_users.where((u)=>u['id']==s['teacherUserId']).firstOrNull?['fullName'] ?? ''}")),
+      ],action:'Add periods');
+      if(!confirm) return;
+      await api.timetableWeek({...data,'confirm':plan});
+      if(mounted) await _load();
+    } catch(e) {
+      if(mounted) setState(()=>_statusMsg='Weekly timetable failed: $e');
+    }
+  }
+
   Future<void> _addSlotDialog() async {
     if (_isLive && (_years.isEmpty || _sections.isEmpty || _subjects.isEmpty || _users.isEmpty)) {
       setState(() => _statusMsg = 'Configure academic year, section, and subject first.');
@@ -374,6 +413,8 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (isAdmin) ...[
+                        if (_isLive) Align(alignment:Alignment.centerLeft,
+                          child:OutlinedButton.icon(onPressed:_planWeek,icon:const Icon(Icons.date_range),label:const Text('Plan week'))),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: FilledButton.icon(onPressed: _addSlotDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Slot')),

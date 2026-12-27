@@ -698,6 +698,15 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher))
                 throw DomainException.Forbidden();
 
+            if (string.IsNullOrWhiteSpace(req.Title) || string.IsNullOrWhiteSpace(req.Body) || req.TargetType is not ("School" or "Section"))
+                throw DomainException.Validation("Enter a title and message and select a valid audience.");
+            if (req.TargetType == "Section")
+            {
+                if (!Guid.TryParse(req.TargetValue, out var section) ||
+                    !await db.Sections.AnyAsync(s => s.Id == section && s.SchoolId == current.SchoolId))
+                    throw DomainException.Validation("Select a section in this school.");
+                await authz.EnsureCanAccessSectionAsync(section, requireWrite: true);
+            }
             var notice = new Notice
             {
                 SchoolId = current.SchoolId,
@@ -729,9 +738,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             });
-            await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Title, notice.Priority });
+            await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Priority });
             await db.SaveChangesAsync();
-            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, notice.Title, notice.Priority, notice.PublishedAtUtc });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, title = req.TargetType == "School" ? notice.Title : "New notice", notice.Priority, notice.PublishedAtUtc });
             return Results.Created($"/api/v1/notices/{notice.Id}", notice);
         });
 
