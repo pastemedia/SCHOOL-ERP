@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4 portrait; margin: 18mm; }
+  body { font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; color: #16202a; font-size: 13px; line-height: 1.6; }
+  .cert { border: 3px double #0f3d5e; padding: 24px; }
+  .head { text-align: center; border-bottom: 1.5px solid #0f3d5e; padding-bottom: 12px; margin-bottom: 20px; }
+  .head h1 { margin: 0; font-size: 22px; color: #0f3d5e; }
+  .row { display: flex; justify-content: space-between; margin: 8px 0; border-bottom: 1px dotted #cbd5e1; padding-bottom: 4px; }
+  .signs { display: flex; justify-content: space-between; margin-top: 56px; }
+</style>
+</head>
+<body>
+<div class="cert">
+  <div class="head">
+    <h1>{{ school_name }}</h1>
+    <div>{{ school_address }} • Board: {{ school_board }}</div>
+    <h2>TRANSFER CERTIFICATE</h2>
+    <div>Certificate No: <strong>{{ certificate_number }}</strong></div>
+  </div>
+  <div class="row"><span>Student Name</span><strong>{{ student_name }}</strong></div>
+  <div class="row"><span>Admission Number</span><strong>{{ admission_number }}</strong></div>
+  <div class="row"><span>Date of Birth</span><strong>{{ dob }}</strong></div>
+  <div class="row"><span>Date of Admission</span><strong>{{ admission_date }}</strong></div>
+  <div class="row"><span>Last Class Attended</span><strong>{{ class_section }}</strong></div>
+  <div class="row"><span>Date of Withdrawal</span><strong>{{ withdrawal_date }}</strong></div>
+  <div class="row"><span>Reason</span><strong>{{ withdrawal_reason }}</strong></div>
+  <div class="signs">
+    <div>Issued: {{ issued_date }}</div>
+    <div style="text-align:right">_______________________<br />Principal</div>
+  </div>
+</div>
+</body>
+</html>

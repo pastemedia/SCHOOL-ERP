@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4 portrait; margin: 16mm; }
+  body { font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; color: #16202a; font-size: 12px; }
+  .box { border: 1.5px solid #1d4e89; padding: 18px; }
+  h1 { color: #1d4e89; margin: 0 0 4px 0; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; margin-top: 16px; }
+  .field { border-bottom: 1px solid #cbd5e1; padding: 4px 0; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>{{ school_name }}</h1>
+  <div>Admission Application Form • Ref: <strong>{{ application_number }}</strong></div>
+  <div class="grid">
+    <div class="field"><strong>Applicant:</strong> {{ applicant_name }}</div>
+    <div class="field"><strong>Local Name:</strong> {{ local_name }}</div>
+    <div class="field"><strong>Date of Birth:</strong> {{ dob }}</div>
+    <div class="field"><strong>Target Class:</strong> {{ target_grade }}</div>
+    <div class="field"><strong>Guardian:</strong> {{ guardian_name }}</div>
+    <div class="field"><strong>Phone:</strong> {{ guardian_phone }}</div>
+    <div class="field"><strong>Status:</strong> {{ status }}</div>
+    <div class="field"><strong>Applied On:</strong> {{ applied_date }}</div>
+  </div>
+</div>
+</body>
+</html>

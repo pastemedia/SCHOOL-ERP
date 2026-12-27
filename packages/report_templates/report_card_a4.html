@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: A4 portrait; margin: 14mm; }
+  body { font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; color: #16202a; font-size: 12px; }
+  .frame { border: 2px solid #0f3d5e; padding: 18px; }
+  .banner { text-align: center; border-bottom: 2px solid #0f3d5e; padding-bottom: 10px; margin-bottom: 14px; }
+  .banner h1 { margin: 0; font-size: 20px; color: #0f3d5e; }
+  .meta { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin-bottom: 14px; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; }
+  th, td { border: 1px solid #94a3b8; padding: 6px 8px; }
+  th { background: #e6f0f8; text-align: left; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .summary { display: flex; justify-content: space-between; background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px; margin-top: 12px; }
+  .signs { display: flex; justify-content: space-between; margin-top: 40px; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="banner">
+    <h1>{{ school_name }}</h1>
+    <div>{{ school_address }} • {{ school_board }}</div>
+    <h3>PROGRESS REPORT CARD — {{ exam_name }} (Rev {{ revision_number }})</h3>
+  </div>
+  <div class="meta">
+    <div><strong>Student Name:</strong> {{ student_name }}</div>
+    <div><strong>Admission No:</strong> {{ admission_number }}</div>
+    <div><strong>Local / Meitei Name:</strong> {{ student_local_name }}</div>
+    <div><strong>Class / Section:</strong> {{ class_section }}</div>
+    <div><strong>Academic Year:</strong> {{ academic_year }}</div>
+    <div><strong>Published:</strong> {{ published_date }}</div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Subject</th><th class="num">Max Marks</th><th class="num">Pass Marks</th><th class="num">Obtained</th><th>Status</th></tr>
+    </thead>
+    <tbody>
+      {{ for s in subjects }}
+      <tr>
+        <td>{{ s.subject_name }}</td>
+        <td class="num">{{ s.max_marks }}</td>
+        <td class="num">{{ s.pass_marks }}</td>
+        <td class="num">{{ s.obtained_display }}</td>
+        <td>{{ s.status }}</td>
+      </tr>
+      {{ end }}
+    </tbody>
+  </table>
+  <div class="summary">
+    <div><strong>Total:</strong> {{ total_obtained }} / {{ total_max }}</div>
+    <div><strong>Percentage:</strong> {{ percentage }}%</div>
+    <div><strong>Grade:</strong> {{ grade }}</div>
+    <div><strong>Result:</strong> {{ result_label }}</div>
+  </div>
+  <div class="signs">
+    <div>_______________________<br />Class Teacher</div>
+    <div>_______________________<br />Principal</div>
+    <div>_______________________<br />Parent / Guardian</div>
+  </div>
+</div>
+</body>
+</html>

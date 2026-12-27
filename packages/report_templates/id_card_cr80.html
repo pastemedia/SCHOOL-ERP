@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  @page { size: 85.60mm 53.98mm; margin: 0; }
+  html, body { width: 85.60mm; height: 53.98mm; margin: 0; padding: 0; font-family: 'Noto Sans', 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Meetei Mayek', sans-serif; }
+  .card { width: 85.60mm; height: 53.98mm; box-sizing: border-box; border: 0.4mm solid #0f3d5e; display: flex; flex-direction: column; overflow: hidden; background: #ffffff; }
+  .top { background: #0f3d5e; color: #ffffff; padding: 2.2mm 3mm; font-size: 7.5pt; font-weight: 700; letter-spacing: 0.2pt; }
+  .body { display: flex; flex: 1; padding: 2.5mm 3mm; gap: 2.5mm; align-items: center; }
+  .photo { width: 18mm; height: 22mm; border: 0.3mm solid #94a3b8; background: #e2e8f0; display: flex; align-items: center; justify-content: center; font-size: 6pt; color: #475569; }
+  .info { flex: 1; font-size: 6.5pt; line-height: 1.35; }
+  .name { font-size: 8.5pt; font-weight: 700; color: #0f3d5e; margin-bottom: 1mm; }
+  .qr img { width: 15mm; height: 15mm; }
+  .foot { background: #f1f5f9; padding: 1.2mm 3mm; font-size: 5.5pt; display: flex; justify-content: space-between; color: #334155; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="top">{{ school_name }}</div>
+  <div class="body">
+    <div class="photo">PHOTO</div>
+    <div class="info">
+      <div class="name">{{ student_name }}</div>
+      <div>{{ student_local_name }}</div>
+      <div><strong>Adm No:</strong> {{ admission_number }}</div>
+      <div><strong>Class:</strong> {{ class_section }}</div>
+      <div><strong>DOB:</strong> {{ dob }}</div>
+    </div>
+    <div class="qr">
+      {{ if qr_data_uri }}<img src="{{ qr_data_uri }}" alt="QR" />{{ end }}
+    </div>
+  </div>
+  <div class="foot">
+    <span>{{ school_board }} • {{ academic_year }}</span>
+    <span>{{ emergency_phone }}</span>
+  </div>
+</div>
+</body>
+</html>

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>OmegaSchool.Domain</RootNamespace>
+    <AssemblyName>OmegaSchool.Domain</AssemblyName>
+  </PropertyGroup>
+</Project>

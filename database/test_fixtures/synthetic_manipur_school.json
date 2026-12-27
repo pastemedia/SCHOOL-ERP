@@ -1,0 +1,85 @@
+{
+  "school": {
+    "name": "Kangla Valley Public School (Synthetic Demo)",
+    "shortName": "KVPS",
+    "board": "BSEM",
+    "city": "Imphal",
+    "state": "Manipur",
+    "country": "India",
+    "address": "101 Demo Lane, Lamphelpat, Imphal West, Manipur 795004",
+    "defaultLanguage": "en",
+    "timeZoneId": "Asia/Kolkata"
+  },
+  "academicYear": {
+    "code": "2026-27",
+    "name": "Academic Session 2026-27",
+    "startDate": "2026-04-01",
+    "endDate": "2027-03-31"
+  },
+  "grades": [
+    { "code": "NUR", "name": "Nursery", "sortOrder": 1 },
+    { "code": "KG", "name": "KG", "sortOrder": 2 },
+    { "code": "I", "name": "Class I", "sortOrder": 3 },
+    { "code": "VIII", "name": "Class VIII", "sortOrder": 10 },
+    { "code": "X", "name": "Class X", "sortOrder": 12 },
+    { "code": "XII", "name": "Class XII", "sortOrder": 14 }
+  ],
+  "subjects": [
+    { "code": "ENG", "name": "English" },
+    { "code": "MNI", "name": "Manipuri (Meiteilon)" },
+    { "code": "HIN", "name": "Hindi" },
+    { "code": "MAT", "name": "Mathematics" },
+    { "code": "SCI", "name": "General Science" },
+    { "code": "SOC", "name": "Social Studies" }
+  ],
+  "syntheticStudents": [
+    {
+      "admissionNumber": "ADM-2026-00001",
+      "fullName": "Thoiba Singh (Demo)",
+      "localScriptName": "থোইবা সিংহ",
+      "meiteiMayekName": "ꯊꯣꯏꯕ ꯁꯤꯡꯍ",
+      "dateOfBirth": "2012-05-14",
+      "gender": "Male",
+      "gradeCode": "VIII",
+      "sectionName": "A",
+      "guardianName": "Ibomcha Singh (Demo)",
+      "guardianPhone": "+91-90000-00001"
+    },
+    {
+      "admissionNumber": "ADM-2026-00002",
+      "fullName": "Linthoi Devi (Demo)",
+      "localScriptName": "লিনথোই দেবী",
+      "meiteiMayekName": "ꯂꯤꯟꯊꯣꯏ ꯗꯦꯕꯤ",
+      "dateOfBirth": "2012-08-22",
+      "gender": "Female",
+      "gradeCode": "VIII",
+      "sectionName": "A",
+      "guardianName": "Sanatombi Devi (Demo)",
+      "guardianPhone": "+91-90000-00002"
+    },
+    {
+      "admissionNumber": "ADM-2026-00003",
+      "fullName": "Aarav Sharma (Demo)",
+      "localScriptName": "आरव शर्मा",
+      "meiteiMayekName": "",
+      "dateOfBirth": "2010-02-11",
+      "gender": "Male",
+      "gradeCode": "X",
+      "sectionName": "A",
+      "guardianName": "Rajesh Sharma (Demo)",
+      "guardianPhone": "+91-90000-00003"
+    },
+    {
+      "admissionNumber": "ADM-2026-00004",
+      "fullName": "Chingkheinganbi Chanu (Demo)",
+      "localScriptName": "চিংখৈঙানবী চনু",
+      "meiteiMayekName": "ꯆꯤꯡꯈꯩꯉꯥꯟꯕꯤ ꯆꯅꯨ",
+      "dateOfBirth": "2010-11-03",
+      "gender": "Female",
+      "gradeCode": "X",
+      "sectionName": "A",
+      "guardianName": "Biren Meitei (Demo)",
+      "guardianPhone": "+91-90000-00004"
+    }
+  ]
+}

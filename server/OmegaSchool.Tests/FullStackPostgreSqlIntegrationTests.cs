@@ -1,0 +1,471 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using OmegaSchool.Domain.Attendance;
+using OmegaSchool.Domain.Fees;
+using OmegaSchool.Domain.Identity;
+using OmegaSchool.Infrastructure.Persistence;
+using OmegaSchool.Infrastructure.Persistence.Seeding;
+using OmegaSchool.Worker.Backups;
+using Testcontainers.PostgreSql;
+using Xunit;
+
+namespace OmegaSchool.Tests;
+
+[Trait("Category", "Integration")]
+public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
+{
+    private PostgreSqlContainer _pg = null!;
+    private WebApplicationFactory<ApiAssemblyMarker> _factory = null!;
+    private HttpClient _client = null!;
+    private const string BootstrapToken = "TEST_BOOTSTRAP_SECRET_2026";
+    private string _dataDir = string.Empty;
+
+    public async Task InitializeAsync()
+    {
+        _dataDir = Path.Combine(Path.GetTempPath(), $"omega-int-data-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_dataDir);
+
+        _pg = new PostgreSqlBuilder("postgres:16-alpine")
+            .WithDatabase("omega_school_test")
+            .WithUsername("postgres")
+            .WithPassword("postgres")
+            .Build();
+
+        await _pg.StartAsync();
+
+        _factory = new WebApplicationFactory<ApiAssemblyMarker>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            builder.UseSetting("ConnectionStrings:Default", _pg.GetConnectionString());
+            builder.UseSetting("Omega:DataDir", _dataDir);
+            builder.UseSetting("Omega:BootstrapToken", BootstrapToken);
+            builder.UseSetting("Omega:AllowNonLoopbackBootstrapForTests", "true");
+            builder.UseSetting("Omega:DisableBackgroundWorkers", "true");
+            builder.UseSetting("Jwt:SigningKey", "SuperSecretIntegrationTestSigningKey_MinimumLength48Chars!");
+        });
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            await db.Database.MigrateAsync();
+        }
+
+        _client = _factory.CreateClient();
+    }
+
+    public async Task DisposeAsync()
+    {
+        _client.Dispose();
+        await _factory.DisposeAsync();
+        await _pg.DisposeAsync();
+        if (Directory.Exists(_dataDir)) Directory.Delete(_dataDir, recursive: true);
+    }
+
+    private async Task<(string AdminToken, Guid SchoolId, Guid YearId, Guid AdminUserId)> BootstrapSchoolAsync()
+    {
+        var resp = await _client.PostAsJsonAsync("/api/v1/bootstrap", new
+        {
+            bootstrapToken = BootstrapToken,
+            schoolName = "Kangla Valley Public School (Test)",
+            board = "BSEM",
+            city = "Imphal",
+            state = "Manipur",
+            academicYearCode = "2026-27",
+            academicYearStart = "2026-04-01",
+            academicYearEnd = "2027-03-31",
+            defaultLanguage = "en",
+            adminFullName = "Principal Admin",
+            adminEmail = "admin@kvps.test",
+            adminPassword = "Password123"
+        });
+        resp.EnsureSuccessStatusCode();
+        var doc = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        return (
+            doc.GetProperty("accessToken").GetString()!,
+            doc.GetProperty("schoolId").GetGuid(),
+            doc.GetProperty("academicYearId").GetGuid(),
+            doc.GetProperty("adminUserId").GetGuid());
+    }
+
+    private void SetBearer(string token) =>
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+    private async Task<string> CreateUserAndLoginAsync(string fullName, string email, string password, string[] roles)
+    {
+        var create = await _client.PostAsJsonAsync("/api/v1/users", new { fullName, email, password, roles });
+        create.EnsureSuccessStatusCode();
+        var login = await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = email, password });
+        login.EnsureSuccessStatusCode();
+        var doc = await login.Content.ReadFromJsonAsync<JsonElement>();
+        return doc.GetProperty("accessToken").GetString()!;
+    }
+
+    [Fact]
+    public async Task EndToEnd_Bootstrap_RBAC_FinanceInvariants_Sync_BackupRestore_And_PDF()
+    {
+        // 1. Health & OpenAPI contract check
+        var live = await _client.GetAsync("/api/v1/health/live");
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+
+        var openApi = await _client.GetStringAsync("/openapi/v1.json");
+        Assert.Contains("/api/v1/payments", openApi);
+        Assert.Contains("/api/v1/sync/commands", openApi);
+
+        // Save snapshot artifact into packages/api_contract/openapi.v1.json if repo path exists
+        var contractPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../packages/api_contract/openapi.v1.json"));
+        if (Directory.Exists(Path.GetDirectoryName(contractPath)))
+        {
+            await File.WriteAllTextAsync(contractPath, openApi);
+        }
+
+        // 2. Bootstrap succeeds once, then permanently locks
+        var (adminToken, schoolId, yearId, adminUserId) = await BootstrapSchoolAsync();
+        var secondBootstrap = await _client.PostAsJsonAsync("/api/v1/bootstrap", new
+        {
+            bootstrapToken = BootstrapToken,
+            schoolName = "Evil",
+            board = "BSEM",
+            city = "Imphal",
+            state = "Manipur",
+            academicYearCode = "2026-27",
+            academicYearStart = "2026-04-01",
+            academicYearEnd = "2027-03-31",
+            defaultLanguage = "en",
+            adminFullName = "X",
+            adminEmail = "x@x.test",
+            adminPassword = "Password123"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, secondBootstrap.StatusCode);
+
+        // 3. Load synthetic Manipur school fixture (multi-script names)
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../database/test_fixtures/synthetic_manipur_school.json"));
+            var loaded = await ReferenceDataSeeder.LoadSyntheticManipurFixtureAsync(db, schoolId, yearId, adminUserId, fixture);
+            Assert.True(loaded >= 4);
+        }
+
+        SetBearer(adminToken);
+
+        // 4. Create Fee Head + Fee Plan + Invoice Run -> Double-Entry check
+        var headResp = await _client.PostAsJsonAsync("/api/v1/fees/heads", new { code = "TUI", name = "Tuition Fee" });
+        headResp.EnsureSuccessStatusCode();
+        var headId = (await headResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var planResp = await _client.PostAsJsonAsync("/api/v1/fees/plans", new
+        {
+            academicYearId = yearId,
+            name = "Standard Monthly Tuition",
+            billingFrequency = "Monthly",
+            rules = new[] { new { feeHeadId = headId, amount = 2500.00m, dueDayOfMonth = 10 } }
+        });
+        planResp.EnsureSuccessStatusCode();
+        var planId = (await planResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var invRun = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
+        {
+            academicYearId = yearId,
+            feePlanId = planId,
+            billingPeriod = "2026-04",
+            dueDate = "2026-04-10",
+            previewOnly = false
+        });
+        invRun.EnsureSuccessStatusCode();
+        var invRunBody = await invRun.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(4, invRunBody.GetProperty("createdInvoices").GetInt32());
+
+        // Verify duplicate invoice run creates ZERO duplicate invoices
+        var invRunDup = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
+        {
+            academicYearId = yearId,
+            feePlanId = planId,
+            billingPeriod = "2026-04",
+            dueDate = "2026-04-10",
+            previewOnly = false
+        });
+        Assert.Equal(0, (await invRunDup.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("createdInvoices").GetInt32());
+
+        // 5. Record Payment with Idempotency-Key + check replay produces single receipt
+        var invoices = await _client.GetFromJsonAsync<JsonElement>("/api/v1/fees/invoices");
+        var firstInv = invoices[0];
+        var studentAId = firstInv.GetProperty("studentId").GetGuid();
+        var invoiceAId = firstInv.GetProperty("id").GetGuid();
+        var studentBId = invoices[1].GetProperty("studentId").GetGuid();
+
+        var idemKey = "pay-idem-001";
+        var payPayload = new
+        {
+            studentId = studentAId,
+            method = (int)PaymentMethod.Cash,
+            amount = 1500.00m,
+            idempotencyKey = idemKey,
+            allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.00m } }
+        };
+        var pay1 = await _client.PostAsJsonAsync("/api/v1/payments", payPayload);
+        pay1.EnsureSuccessStatusCode();
+        var pay1Json = await pay1.Content.ReadFromJsonAsync<JsonElement>();
+        var paymentId = pay1Json.GetProperty("paymentId").GetGuid();
+        var receiptId = pay1Json.GetProperty("receiptId").GetGuid();
+        var receiptNo = pay1Json.GetProperty("receiptNumber").GetString();
+
+        var pay2 = await _client.PostAsJsonAsync("/api/v1/payments", payPayload);
+        pay2.EnsureSuccessStatusCode();
+        var pay2Json = await pay2.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(receiptNo, pay2Json.GetProperty("receiptNumber").GetString());
+        Assert.True(pay2Json.GetProperty("replayed").GetBoolean());
+
+        // 6. Verify PDF receipt generation + reprint COPY audit + CR80 ID card
+        var pdf1 = await _client.GetAsync($"/api/v1/receipts/{receiptId}/pdf");
+        pdf1.EnsureSuccessStatusCode();
+        Assert.Equal("application/pdf", pdf1.Content.Headers.ContentType?.MediaType);
+        var pdf1Bytes = await pdf1.Content.ReadAsByteArrayAsync();
+        Assert.True(pdf1Bytes.Length > 1000);
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(pdf1Bytes[..4]));
+
+        var pdf2 = await _client.GetAsync($"/api/v1/receipts/{receiptId}/pdf");
+        pdf2.EnsureSuccessStatusCode();
+        Assert.Contains("COPY", pdf2.Content.Headers.ContentDisposition?.FileName ?? "");
+
+        var idCardPdf = await _client.GetAsync($"/api/v1/students/{studentAId}/id-card/pdf");
+        idCardPdf.EnsureSuccessStatusCode();
+        Assert.Equal("%PDF", Encoding.ASCII.GetString((await idCardPdf.Content.ReadAsByteArrayAsync())[..4]));
+
+        // 7. Reverse payment with mirror journal & verify Trial Balance still balanced
+        var revResp = await _client.PostAsJsonAsync($"/api/v1/payments/{paymentId}/reverse", new { reason = "Duplicate entry test" });
+        revResp.EnsureSuccessStatusCode();
+
+        var tb = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
+        Assert.True(tb.GetProperty("isBalanced").GetBoolean());
+        Assert.Equal(tb.GetProperty("totalDebit").GetDecimal(), tb.GetProperty("totalCredit").GetDecimal());
+
+        // 8. OWASP API Authorization Boundary Tests
+        // Create Guardian linked ONLY to Student A -> requesting Student B MUST return 403
+        var guardianToken = await CreateUserAndLoginAsync("Guardian A", "guardianA@kvps.test", "Password123", [RoleNames.Guardian]);
+        var auditorToken = await CreateUserAndLoginAsync("External Auditor", "auditor@kvps.test", "Password123", [RoleNames.Auditor]);
+        var teacherToken = await CreateUserAndLoginAsync("Teacher Unassigned", "teacher@kvps.test", "Password123", [RoleNames.Teacher]);
+
+        Guid guardianUserId;
+        Guid sectionId;
+        Guid enrolmentAId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            guardianUserId = (await db.Users.FirstAsync(u => u.Email == "guardianA@kvps.test")).Id;
+            var linkA = await db.StudentGuardians.Include(l => l.Guardian).FirstAsync(l => l.StudentId == studentAId);
+            linkA.Guardian!.UserId = guardianUserId;
+            var enrolA = await db.Enrolments.FirstAsync(e => e.StudentId == studentAId);
+            sectionId = enrolA.SectionId;
+            enrolmentAId = enrolA.Id;
+            await db.SaveChangesAsync();
+        }
+
+        // Guardian A can access Student A, NOT Student B
+        SetBearer(guardianToken);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync($"/api/v1/students/{studentAId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentBId}")).StatusCode);
+
+        // Auditor is strictly read-only
+        SetBearer(auditorToken);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/finance/trial-balance")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "X", body = "Y" })).StatusCode);
+
+        // Unassigned Teacher cannot write attendance for Section A
+        SetBearer(teacherToken);
+        var badAtt = await _client.PostAsJsonAsync("/api/v1/attendance/batch", new
+        {
+            academicYearId = yearId,
+            sectionId,
+            sessionDate = "2026-04-02",
+            sessionSlot = "Morning",
+            items = new[] { new { enrolmentId = enrolmentAId, studentId = studentAId, status = (int)AttendanceStatus.Present } }
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, badAtt.StatusCode);
+
+        // 9. QR Pairing single-use redemption + Offline Sync dedupe & conflict test
+        SetBearer(adminToken);
+        var pairGen = await _client.PostAsJsonAsync("/api/v1/pairing/tokens", new { endpoint = "https://127.0.0.1:54800", suggestedLabel = "Teacher Phone" });
+        pairGen.EnsureSuccessStatusCode();
+        var pairToken = (await pairGen.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+
+        _client.DefaultRequestHeaders.Authorization = null;
+        var redeem1 = await _client.PostAsJsonAsync("/api/v1/pairing/redeem", new { token = pairToken, deviceName = "Phone 1", platform = "Android", appVersion = "1.0.0" });
+        redeem1.EnsureSuccessStatusCode();
+        var deviceId = (await redeem1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deviceId").GetGuid();
+
+        // Reusing single-use QR token MUST fail
+        var redeem2 = await _client.PostAsJsonAsync("/api/v1/pairing/redeem", new { token = pairToken, deviceName = "Phone 2", platform = "iOS", appVersion = "1.0.0" });
+        Assert.Equal(HttpStatusCode.Unauthorized, redeem2.StatusCode);
+
+        SetBearer(adminToken);
+        var cmdId = Guid.NewGuid();
+        var syncPayload = new
+        {
+            deviceId,
+            commands = new[]
+            {
+                new
+                {
+                    clientCommandId = cmdId,
+                    commandType = "AttendanceBatch",
+                    baseVersion = 0L,
+                    payload = new
+                    {
+                        academicYearId = yearId,
+                        sectionId,
+                        sessionDate = "2026-04-03",
+                        items = new[] { new { enrolmentId = enrolmentAId, studentId = studentAId, status = (int)AttendanceStatus.Present } }
+                    }
+                }
+            }
+        };
+        var s1 = await _client.PostAsJsonAsync("/api/v1/sync/commands", syncPayload);
+        s1.EnsureSuccessStatusCode();
+        Assert.Equal("Accepted", (await s1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+
+        // Duplicate replay MUST return DuplicateAccepted
+        var s2 = await _client.PostAsJsonAsync("/api/v1/sync/commands", syncPayload);
+        Assert.Equal("DuplicateAccepted", (await s2.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+
+        // Stale baseVersion MUST return Conflict (never silent overwrite)
+        var staleSyncPayload = new
+        {
+            deviceId,
+            commands = new[]
+            {
+                new
+                {
+                    clientCommandId = Guid.NewGuid(),
+                    commandType = "AttendanceBatch",
+                    baseVersion = 999L,
+                    payload = new
+                    {
+                        academicYearId = yearId,
+                        sectionId,
+                        sessionDate = "2026-04-03",
+                        items = new[] { new { enrolmentId = enrolmentAId, studentId = studentAId, status = (int)AttendanceStatus.Absent } }
+                    }
+                }
+            }
+        };
+        var sConflict = await _client.PostAsJsonAsync("/api/v1/sync/commands", staleSyncPayload);
+        sConflict.EnsureSuccessStatusCode();
+        Assert.Equal("Conflict", (await sConflict.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+
+        // Stale scopeHash MUST trigger fullResyncRequired
+        var scopeChange = await _client.GetFromJsonAsync<JsonElement>("/api/v1/sync/changes?cursor=0&scopeHash=stale_role_hash");
+        Assert.True(scopeChange.GetProperty("fullResyncRequired").GetBoolean());
+
+        // 10. Exams: submit marks (including IsAbsent distinct from 0), Principal publish, and Report Card PDF
+        Guid gradeId;
+        Guid subject1Id;
+        Guid subject2Id;
+        Guid schemeId;
+        Guid enrolmentBId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var enrolA = await db.Enrolments.FirstAsync(e => e.Id == enrolmentAId);
+            gradeId = enrolA.GradeLevelId;
+            var enrolB = await db.Enrolments.FirstAsync(e => e.StudentId == studentBId);
+            enrolmentBId = enrolB.Id;
+            var subjects = await db.Subjects.Where(s => s.SchoolId == schoolId).Take(2).ToListAsync();
+            subject1Id = subjects[0].Id;
+            subject2Id = subjects[1].Id;
+            schemeId = (await db.GradingSchemes.FirstAsync(g => g.SchoolId == schoolId && g.IsDefault)).Id;
+        }
+
+        var examCreate = await _client.PostAsJsonAsync("/api/v1/exams", new
+        {
+            academicYearId = yearId,
+            gradeLevelId = gradeId,
+            gradingSchemeId = schemeId,
+            name = "Unit Test I",
+            examType = "TermExam",
+            startDate = "2026-05-01",
+            endDate = "2026-05-05",
+            subjects = new[]
+            {
+                new { subjectId = subject1Id, maxMarks = 100m, passMarks = 33m },
+                new { subjectId = subject2Id, maxMarks = 100m, passMarks = 33m }
+            }
+        });
+        examCreate.EnsureSuccessStatusCode();
+        var examJson = await examCreate.Content.ReadFromJsonAsync<JsonElement>();
+        var examId = examJson.GetProperty("id").GetGuid();
+        var examSub1Id = examJson.GetProperty("subjects")[0].GetProperty("id").GetGuid();
+        var examSub2Id = examJson.GetProperty("subjects")[1].GetProperty("id").GetGuid();
+
+        var marksSave = await _client.PostAsJsonAsync($"/api/v1/exams/{examId}/marks", new
+        {
+            sectionId,
+            entries = new object[]
+            {
+                new { examSubjectId = examSub1Id, enrolmentId = enrolmentAId, studentId = studentAId, marksObtained = (decimal?)88m, isAbsent = false, isExempt = false },
+                new { examSubjectId = examSub2Id, enrolmentId = enrolmentAId, studentId = studentAId, marksObtained = (decimal?)null, isAbsent = true, isExempt = false },
+                new { examSubjectId = examSub1Id, enrolmentId = enrolmentBId, studentId = studentBId, marksObtained = (decimal?)0m, isAbsent = false, isExempt = false }
+            }
+        });
+        marksSave.EnsureSuccessStatusCode();
+
+        var pubResp = await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { });
+        pubResp.EnsureSuccessStatusCode();
+        var revIds = (await pubResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("publishedRevisionIds");
+        Assert.True(revIds.GetArrayLength() >= 2);
+        var revId = revIds[0].GetGuid();
+
+        var rcPdf = await _client.GetAsync($"/api/v1/results/{revId}/report-card/pdf");
+        rcPdf.EnsureSuccessStatusCode();
+        Assert.Equal("application/pdf", rcPdf.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("%PDF", Encoding.ASCII.GetString((await rcPdf.Content.ReadAsByteArrayAsync())[..4]));
+
+        // 11. Async Report Export Job (CSV) processed by BackgroundJobDispatcher
+        var rptQueue = await _client.PostAsJsonAsync("/api/v1/reports/jobs", new { reportType = "StudentStrength", format = "csv" });
+        Assert.Equal(HttpStatusCode.Accepted, rptQueue.StatusCode);
+        var jobId = (await rptQueue.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("jobId").GetGuid();
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var dispatcher = new OmegaSchool.Worker.Jobs.BackgroundJobDispatcher(
+                scope.ServiceProvider.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<OmegaSchool.Worker.Jobs.BackgroundJobDispatcher>.Instance);
+            Assert.True(await dispatcher.ProcessNextQueuedJobAsync(CancellationToken.None));
+        }
+
+        var jobStatus = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/jobs/{jobId}");
+        Assert.Equal("Completed", jobStatus.GetProperty("status").GetString());
+        var csvText = await _client.GetStringAsync($"/api/v1/jobs/{jobId}/download");
+        Assert.Contains("AdmissionNumber", csvText);
+        Assert.Contains("ADM-2026-00001", csvText);
+
+        // 12. Encrypted Backup & Disposable PostgreSQL Restore Verification
+        var backupDir = Path.Combine(_dataDir, "backups");
+        var backupService = new BackupRestoreService(NullLogger<BackupRestoreService>.Instance);
+        var bkp = await backupService.CreateEncryptedBackupAsync(
+            _pg.GetConnectionString(),
+            Path.Combine(_dataDir, "files"),
+            backupDir,
+            "StrongSchoolRecoveryKey#2026",
+            schoolId);
+        Assert.True(File.Exists(bkp.BundlePath));
+        Assert.True(bkp.Manifest.IsLedgerBalanced);
+
+        // Wrong passphrase fails cleanly
+        var wrongPass = await backupService.VerifyBackupByDisposableRestoreAsync(bkp.BundlePath, "WrongPassphrase123", _pg.GetConnectionString());
+        Assert.False(wrongPass.Success);
+
+        // Correct passphrase restores cleanly into disposable PostgreSQL database and matches counts & ledger
+        var verified = await backupService.VerifyBackupByDisposableRestoreAsync(bkp.BundlePath, "StrongSchoolRecoveryKey#2026", _pg.GetConnectionString());
+        Assert.True(verified.Success, verified.Message);
+        Assert.True(verified.IsLedgerBalanced);
+    }
+}

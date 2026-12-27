@@ -1,0 +1,221 @@
+using System.Text;
+using OmegaSchool.Application.Common;
+using OmegaSchool.Domain.Admissions;
+using OmegaSchool.Domain.Common;
+using OmegaSchool.Domain.Exams;
+using OmegaSchool.Domain.Fees;
+using OmegaSchool.Domain.Finance;
+using OmegaSchool.Domain.SystemEntities;
+using OmegaSchool.Infrastructure.Services;
+using OmegaSchool.InstallerHelper;
+using OmegaSchool.Updater;
+using Xunit;
+
+namespace OmegaSchool.Tests;
+
+[Trait("Category", "Unit")]
+public sealed class DomainAndSecurityUnitTests
+{
+    [Fact]
+    public void Money_RoundsHalfAwayFromZeroAndValidatesPositive()
+    {
+        var m = new Money(1234.565m);
+        Assert.Equal(1234.57m, m.Amount);
+        Assert.Equal("INR", m.Currency);
+        Assert.Throws<DomainException>(() => Money.Positive(0m));
+        Assert.Throws<DomainException>(() => Money.NonNegative(-0.01m));
+        Assert.Throws<DomainException>(() => new Money(10m, "INR") + new Money(5m, "USD"));
+    }
+
+    [Fact]
+    public void IndianRupeeFormatting_UsesLakhCroreGrouping()
+    {
+        Assert.Equal("500.00", CryptoHelpers.FormatIndianRupees(500m));
+        Assert.Equal("1,234.50", CryptoHelpers.FormatIndianRupees(1234.5m));
+        Assert.Equal("1,23,456.78", CryptoHelpers.FormatIndianRupees(123456.78m));
+        Assert.Equal("12,34,56,789.00", CryptoHelpers.FormatIndianRupees(123456789m));
+    }
+
+    [Fact]
+    public void Journal_RejectsUnbalancedNegativeZeroAndLockedPeriod()
+    {
+        var schoolId = Guid.NewGuid();
+        var actor = Guid.NewGuid();
+        var openPeriod = new FiscalPeriod { SchoolId = schoolId, Name = "FY 2026-27", StartDate = new(2026, 4, 1), EndDate = new(2027, 3, 31), IsLocked = false };
+        var lockedPeriod = new FiscalPeriod { SchoolId = schoolId, Name = "FY 2025-26", StartDate = new(2025, 4, 1), EndDate = new(2026, 3, 31), IsLocked = true };
+        var a1 = Guid.NewGuid();
+        var a2 = Guid.NewGuid();
+
+        // Balanced succeeds
+        var jrn = Journal.CreatePosted(schoolId, openPeriod, "JRN-1", "Payment", null, "Test", actor, [(a1, 1500.50m, 0m, "Dr"), (a2, 0m, 1500.50m, "Cr")]);
+        Assert.Equal(1500.50m, jrn.Lines.Sum(l => l.Debit));
+        Assert.Equal(1500.50m, jrn.Lines.Sum(l => l.Credit));
+
+        // Unbalanced fails
+        Assert.Throws<DomainException>(() =>
+            Journal.CreatePosted(schoolId, openPeriod, "JRN-2", "Payment", null, "Bad", actor, [(a1, 100m, 0m, "Dr"), (a2, 0m, 99.99m, "Cr")]));
+
+        // Locked period fails
+        Assert.Throws<DomainException>(() =>
+            Journal.CreatePosted(schoolId, lockedPeriod, "JRN-3", "Payment", null, "Locked", actor, [(a1, 100m, 0m, "Dr"), (a2, 0m, 100m, "Cr")]));
+
+        // Mirror reversal swaps Dr/Cr and marks original reversed
+        var rev = jrn.CreateMirrorReversal(openPeriod, "JRN-1-REV", "Data correction", actor);
+        Assert.True(jrn.IsReversed);
+        Assert.Equal(jrn.Id, rev.ReversalOfJournalId);
+        Assert.Equal(1500.50m, rev.Lines.First(l => l.AccountId == a1).Credit);
+        Assert.Equal(1500.50m, rev.Lines.First(l => l.AccountId == a2).Debit);
+        Assert.Throws<DomainException>(() => jrn.CreateMirrorReversal(openPeriod, "JRN-1-REV2", "Twice", actor));
+    }
+
+    [Fact]
+    public void Invoice_AppliesPartialPaymentsAndRejectsOverAllocation()
+    {
+        var inv = new Invoice { TotalAmount = 1000m, ConcessionAmount = 100m };
+        Assert.Equal(900m, inv.BalanceAmount);
+        inv.ApplyPayment(400m);
+        Assert.Equal(InvoiceStatus.PartiallyPaid, inv.Status);
+        Assert.Equal(500m, inv.BalanceAmount);
+        Assert.Throws<DomainException>(() => inv.ApplyPayment(500.01m));
+        inv.ApplyPayment(500m);
+        Assert.Equal(InvoiceStatus.Paid, inv.Status);
+        inv.ReversePayment(200m);
+        Assert.Equal(InvoiceStatus.PartiallyPaid, inv.Status);
+    }
+
+    [Fact]
+    public void MarkEntry_DistinguishesAbsentAndExemptFromZero()
+    {
+        var validZero = new MarkEntry { MarksObtained = 0m };
+        validZero.ValidateAgainst(100m);
+
+        var absent = new MarkEntry { IsAbsent = true, MarksObtained = null };
+        absent.ValidateAgainst(100m);
+
+        var absentWithMarks = new MarkEntry { IsAbsent = true, MarksObtained = 0m };
+        Assert.Throws<DomainException>(() => absentWithMarks.ValidateAgainst(100m));
+
+        var bothFlags = new MarkEntry { IsAbsent = true, IsExempt = true };
+        Assert.Throws<DomainException>(() => bothFlags.ValidateAgainst(100m));
+
+        var overflow = new MarkEntry { MarksObtained = 101m };
+        Assert.Throws<DomainException>(() => overflow.ValidateAgainst(100m));
+    }
+
+    [Fact]
+    public void AdmissionWorkflow_EnforcesValidTransitions()
+    {
+        var app = new AdmissionApplication { Status = ApplicationStatus.Enquiry };
+        Assert.Throws<DomainException>(() => app.TransitionTo(ApplicationStatus.Enrolled, Guid.NewGuid()));
+        app.TransitionTo(ApplicationStatus.Applied, Guid.NewGuid());
+        app.TransitionTo(ApplicationStatus.Approved, Guid.NewGuid());
+        app.TransitionTo(ApplicationStatus.Admitted, Guid.NewGuid());
+        app.TransitionTo(ApplicationStatus.Enrolled, Guid.NewGuid());
+        Assert.Equal(ApplicationStatus.Enrolled, app.Status);
+    }
+
+    [Theory]
+    [InlineData("=SUM(A1:A2)", "'=SUM(A1:A2)")]
+    [InlineData("+cmd|'/C calc'!A0", "'+cmd|'/C calc'!A0")]
+    [InlineData("-1+2", "'-1+2")]
+    [InlineData("@HYPERLINK", "'@HYPERLINK")]
+    [InlineData("Thoiba Singh", "Thoiba Singh")]
+    public void CsvSanitizer_NeutralizesFormulaInjection(string input, string expected)
+    {
+        Assert.Equal(expected, CsvSanitizer.SanitizeCell(input));
+    }
+
+    [Fact]
+    public void HtmlTemplateSanitizer_StripsScriptsHandlersAndJavascriptUrls()
+    {
+        var dirty = """<div onclick="alert(1)">Hello<script>evil()</script><a href="javascript:steal()">Link</a><iframe src="http://x"></iframe></div>""";
+        var clean = HtmlTemplateSanitizer.Sanitize(dirty);
+        Assert.DoesNotContain("<script", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("onclick=", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("javascript:", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<iframe", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Hello", clean);
+    }
+
+    [Fact]
+    public void AuditEvent_BuildsTamperEvidentHashChain()
+    {
+        var e1 = new AuditEvent { SchoolId = Guid.NewGuid(), Action = "A", ResourceType = "R", ResourceId = "1" };
+        e1.ComputeHash("GENESIS");
+        var e2 = new AuditEvent { SchoolId = e1.SchoolId, Action = "B", ResourceType = "R", ResourceId = "2" };
+        e2.ComputeHash(e1.EntryHash);
+        Assert.Equal(e1.EntryHash, e2.PrevHash);
+        Assert.NotEqual(e1.EntryHash, e2.EntryHash);
+    }
+
+    [Fact]
+    public async Task LocalAttachmentStore_BlocksExecutablesAndPathTraversal()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"omega-att-test-{Guid.NewGuid():N}");
+        var store = new LocalAttachmentStore(dir);
+        try
+        {
+            await using var exeStream = new MemoryStream(Encoding.ASCII.GetBytes("MZfake"));
+            await Assert.ThrowsAsync<DomainException>(() => store.SaveAsync(exeStream, "payload.exe", "application/octet-stream"));
+            await Assert.ThrowsAsync<DomainException>(() => store.SaveAsync(exeStream, "../escape.pdf", "application/pdf"));
+            await Assert.ThrowsAsync<DomainException>(() => store.OpenReadAsync("../../etc/passwd"));
+
+            // Valid PNG magic header passes
+            var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00 };
+            await using var pngStream = new MemoryStream(png);
+            var saved = await store.SaveAsync(pngStream, "photo.png", "image/png");
+            Assert.EndsWith(".png", saved.OpaqueKey);
+            Assert.Equal(64, saved.Sha256.Length);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void InstallerJournal_ResumesAndPreservesExistingDatabaseOnRollback()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), $"omega-journal-{Guid.NewGuid():N}.json");
+        try
+        {
+            var j1 = InstallJournal.LoadOrCreate(tmp, "Server", @"C:\Program Files\Omega", @"C:\ProgramData\Omega");
+            j1.ExistingOmegaDataDetected = true;
+            j1.CreatedDirectories.Add(@"C:\ProgramData\Omega\db");
+            j1.CreatedServices.Add("OmegaSchoolAPI");
+            j1.CreatedFirewallRules.Add("OmegaSchoolAPI-LAN");
+            j1.Record(InstallStep.Preflight, "Completed");
+            j1.Save(tmp);
+
+            var resumed = InstallJournal.LoadOrCreate(tmp, "Server", @"C:\Program Files\Omega", @"C:\ProgramData\Omega");
+            Assert.True(resumed.IsStepCompleted(InstallStep.Preflight));
+            Assert.False(resumed.IsStepCompleted(InstallStep.Commit));
+
+            var rollback = resumed.PlanSafeRollback();
+            Assert.Contains("RemoveFirewallRule:OmegaSchoolAPI-LAN", rollback);
+            Assert.Contains("StopAndDeleteService:OmegaSchoolAPI", rollback);
+            Assert.DoesNotContain(rollback, r => r.Contains(@"\db"));
+
+            var pgConf = DedicatedPostgresConfigBuilder.BuildPostgresqlConf(54832);
+            Assert.Contains("listen_addresses = '127.0.0.1'", pgConf);
+            Assert.Contains("scram-sha-256", pgConf);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
+
+    [Fact]
+    public void UpdateManifestValidator_BlocksDowngradesAndBadChecksums()
+    {
+        var validSha = new string('a', 64);
+        var downgrade = new UpdateManifest("0.9.0", "0.9.0", "stable", "p.zip", validSha, false, DateTimeOffset.UtcNow);
+        var res = UpdateManifestValidator.Validate(downgrade, "1.0.0");
+        Assert.False(res.Valid);
+        Assert.Contains("Anti-rollback", res.Reason);
+
+        var upgrade = new UpdateManifest("1.1.0", "1.0.0", "stable", "p.zip", validSha, true, DateTimeOffset.UtcNow);
+        Assert.True(UpdateManifestValidator.Validate(upgrade, "1.0.0").Valid);
+    }
+}

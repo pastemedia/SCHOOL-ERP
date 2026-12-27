@@ -1,0 +1,161 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using OmegaSchool.Api.Endpoints;
+using OmegaSchool.Api.Hosting;
+using OmegaSchool.Api.Middleware;
+using OmegaSchool.Api.Security;
+using OmegaSchool.Application.Common;
+using OmegaSchool.Infrastructure.Identity;
+using OmegaSchool.Infrastructure.Persistence;
+using OmegaSchool.Infrastructure.Services;
+using OmegaSchool.Worker.Backups;
+using OmegaSchool.Worker.Jobs;
+using OpenTelemetry.Trace;
+using Serilog;
+
+var builder = WebApplication.CreateBuilder(args);
+
+if (OperatingSystem.IsWindows())
+{
+    builder.Host.UseWindowsService(options => options.ServiceName = "OmegaSchoolAPI");
+}
+
+// Structured redacted logging
+builder.Host.UseSerilog((ctx, lc) => lc
+    .ReadFrom.Configuration(ctx.Configuration)
+    .Enrich.FromLogContext()
+    .WriteTo.Console());
+
+// Data paths & DB
+var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
+    ?? builder.Configuration["Omega:DataDir"]
+    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP");
+Directory.CreateDirectory(dataDir);
+
+var connectionString = builder.Configuration.GetConnectionString("Default")
+    ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION")
+    ?? "Host=127.0.0.1;Port=5432;Database=omega_school;Username=postgres;Password=postgres";
+
+builder.Services.AddDbContext<OmegaSchoolDbContext>(o =>
+    o.UseNpgsql(connectionString, n => n.MigrationsHistoryTable("__ef_migrations_history", "system")));
+
+builder.Services.AddIdentityCore<AppUser>(opt =>
+    {
+        opt.Password.RequiredLength = 8;
+        opt.Password.RequireDigit = true;
+        opt.Password.RequireUppercase = true;
+        opt.Password.RequireLowercase = true;
+        opt.Password.RequireNonAlphanumeric = false;
+        opt.Lockout.MaxFailedAccessAttempts = 5;
+        opt.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
+    })
+    .AddRoles<AppRole>()
+    .AddEntityFrameworkStores<OmegaSchoolDbContext>()
+    .AddDefaultTokenProviders();
+
+var jwtService = new JwtTokenService(builder.Configuration);
+builder.Services.AddSingleton(jwtService);
+
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtService.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwtService.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = new SymmetricSecurityKey(jwtService.SigningKeyBytes),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30)
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = context =>
+            {
+                var accessToken = context.Request.Query["access_token"];
+                if (!string.IsNullOrEmpty(accessToken) && context.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                {
+                    context.Token = accessToken;
+                }
+                return Task.CompletedTask;
+            }
+        };
+    });
+
+builder.Services.AddAuthorization();
+builder.Services.ConfigureHttpJsonOptions(o =>
+    o.SerializerOptions.ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles);
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSignalR();
+builder.Services.AddOpenApi("v1");
+
+// Rate limiting on sensitive endpoints
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddFixedWindowLimiter("auth", o => { o.PermitLimit = 20; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+    options.AddFixedWindowLimiter("pairing", o => { o.PermitLimit = 10; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+    options.AddFixedWindowLimiter("reports", o => { o.PermitLimit = 15; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+});
+
+// Explicit CORS (configure allowed web portal origins via appsettings/env)
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? ["http://localhost:8080", "http://127.0.0.1:8080"];
+builder.Services.AddCors(opt => opt.AddPolicy("OmegaPortal", p =>
+    p.WithOrigins(allowedOrigins).AllowAnyHeader().AllowAnyMethod().AllowCredentials()));
+
+// Core services
+builder.Services.AddScoped<ICurrentUserContext, HttpCurrentUserContext>();
+builder.Services.AddScoped<IResourceAuthorizationService, ResourceAuthorizationService>();
+builder.Services.AddScoped<IAuditService, AuditService>();
+builder.Services.AddScoped<IChangeFeedWriter, ChangeFeedWriter>();
+builder.Services.AddScoped<INumberingService, NumberingService>();
+builder.Services.AddSingleton<ISecretProtector>(_ => new CrossPlatformSecretProtector(Path.Combine(dataDir, "config", ".secret.key")));
+builder.Services.AddSingleton<IAttachmentStore>(_ => new LocalAttachmentStore(Path.Combine(dataDir, "files")));
+builder.Services.AddSingleton<IPdfRenderer, ChromiumPdfRenderer>();
+builder.Services.AddSingleton<BackupRestoreService>();
+
+if (!builder.Configuration.GetValue<bool>("Omega:DisableBackgroundWorkers"))
+{
+    builder.Services.AddHostedService<BackgroundJobDispatcher>();
+    builder.Services.AddHostedService<LocalIpcServer>();
+}
+
+builder.Services.AddOpenTelemetry()
+    .WithTracing(t => t.AddAspNetCoreInstrumentation());
+
+var app = builder.Build();
+
+app.UseMiddleware<GlobalExceptionMiddleware>();
+app.UseCors("OmegaPortal");
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseMiddleware<IdempotencyMiddleware>();
+
+// Security headers
+app.Use(async (ctx, next) =>
+{
+    ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    ctx.Response.Headers["X-Frame-Options"] = "DENY";
+    ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
+    await next();
+});
+
+app.MapOpenApi("/openapi/{documentName}.json");
+app.MapHub<SchoolHub>("/hubs/school");
+
+app.MapAuthAndPairingEndpoints();
+app.MapSchoolAndAdmissionsEndpoints();
+app.MapStudentsGuardiansAttendanceEndpoints();
+app.MapFeesAndFinanceEndpoints();
+app.MapExamsDocsNoticesReportsSyncEndpoints();
+
+app.Run();
+
+public sealed class ApiAssemblyMarker { }

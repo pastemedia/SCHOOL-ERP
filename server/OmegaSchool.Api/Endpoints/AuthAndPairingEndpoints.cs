@@ -1,0 +1,522 @@
+using System.Net;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using OtpNet;
+using QRCoder;
+using OmegaSchool.Api.Middleware;
+using OmegaSchool.Api.Security;
+using OmegaSchool.Application.Common;
+using OmegaSchool.Domain.Common;
+using OmegaSchool.Domain.Identity;
+using OmegaSchool.Domain.School;
+using OmegaSchool.Infrastructure.Identity;
+using OmegaSchool.Infrastructure.Persistence;
+using OmegaSchool.Infrastructure.Persistence.Seeding;
+
+namespace OmegaSchool.Api.Endpoints;
+
+public sealed record BootstrapRequest(
+    string BootstrapToken,
+    string SchoolName,
+    string Board,
+    string City,
+    string State,
+    string AcademicYearCode,
+    DateOnly AcademicYearStart,
+    DateOnly AcademicYearEnd,
+    string DefaultLanguage,
+    string AdminFullName,
+    string AdminEmail,
+    string AdminPassword);
+
+public sealed record LoginRequest(string UserNameOrEmail, string Password, string? TotpCode = null, Guid? DeviceId = null);
+public sealed record RefreshRequest(string RefreshToken);
+public sealed record CreatePairingTokenRequest(string? Endpoint, string? SuggestedLabel, int ValidMinutes = 10);
+public sealed record RedeemPairingRequest(string Token, string DeviceName, string Platform, string AppVersion);
+
+public static class AuthAndPairingEndpoints
+{
+    public static void MapAuthAndPairingEndpoints(this WebApplication app)
+    {
+        var api = app.MapGroup("/api/v1");
+
+        // Health probes
+        api.MapGet("/health/live", () => Results.Ok(new { status = "live", timestampUtc = DateTimeOffset.UtcNow }));
+        api.MapGet("/health/ready", async (OmegaSchoolDbContext db) =>
+        {
+            var canConnect = await db.Database.CanConnectAsync();
+            var lastBackup = canConnect
+                ? await db.BackupRuns.OrderByDescending(b => b.CompletedAtUtc).Select(b => new { b.CompletedAtUtc, b.IsVerified, b.Status }).FirstOrDefaultAsync()
+                : null;
+            var bootstrapped = canConnect && await db.Schools.AnyAsync(s => s.IsBootstrapCompleted);
+            var status = canConnect ? 200 : 503;
+            return Results.Json(new
+            {
+                status = canConnect ? "ready" : "unhealthy",
+                database = canConnect ? "up" : "down",
+                bootstrapped,
+                lastBackup = lastBackup is null ? "none" : (lastBackup.IsVerified ? "verified" : lastBackup.Status),
+                timestampUtc = DateTimeOffset.UtcNow
+            }, statusCode: status);
+        });
+
+        // Loopback-only one-time bootstrap
+        api.MapPost("/bootstrap", async (
+            HttpContext http,
+            BootstrapRequest req,
+            OmegaSchoolDbContext db,
+            UserManager<AppUser> userManager,
+            RoleManager<AppRole> roleManager,
+            JwtTokenService jwt,
+            IConfiguration config,
+            IAuditService audit) =>
+        {
+            var ip = http.Connection.RemoteIpAddress;
+            var allowNonLoopback = config.GetValue<bool>("Omega:AllowNonLoopbackBootstrapForTests");
+            if (!allowNonLoopback && ip is not null && !IPAddress.IsLoopback(ip))
+            {
+                throw DomainException.Forbidden("Initial bootstrap is restricted to local loopback access only.");
+            }
+
+            if (await db.Schools.AnyAsync(s => s.IsBootstrapCompleted))
+            {
+                throw new DomainException(ErrorCodes.BootstrapLocked, "School server is already initialized and bootstrap is locked.", 409);
+            }
+
+            var expectedToken = Environment.GetEnvironmentVariable("OMEGA_BOOTSTRAP_TOKEN")
+                ?? config["Omega:BootstrapToken"];
+            if (string.IsNullOrWhiteSpace(expectedToken) || !string.Equals(req.BootstrapToken, expectedToken, StringComparison.Ordinal))
+            {
+                throw DomainException.Forbidden("Invalid or missing bootstrap token.");
+            }
+
+            await ReferenceDataSeeder.SeedRolesAsync(roleManager);
+
+            var schoolId = Guid.CreateVersion7();
+            var school = new SchoolProfile
+            {
+                Id = schoolId,
+                SchoolId = schoolId,
+                Name = req.SchoolName.Trim(),
+                Board = string.IsNullOrWhiteSpace(req.Board) ? "BSEM" : req.Board.Trim(),
+                City = string.IsNullOrWhiteSpace(req.City) ? "Imphal" : req.City.Trim(),
+                State = string.IsNullOrWhiteSpace(req.State) ? "Manipur" : req.State.Trim(),
+                DefaultLanguage = string.IsNullOrWhiteSpace(req.DefaultLanguage) ? "en" : req.DefaultLanguage.Trim(),
+                IsBootstrapCompleted = true,
+                BootstrapCompletedAtUtc = DateTimeOffset.UtcNow
+            };
+            db.Schools.Add(school);
+
+            var admin = new AppUser
+            {
+                Id = Guid.CreateVersion7(),
+                SchoolId = schoolId,
+                UserName = req.AdminEmail.Trim(),
+                Email = req.AdminEmail.Trim(),
+                FullName = req.AdminFullName.Trim(),
+                EmailConfirmed = true,
+                IsActive = true
+            };
+
+            var createRes = await userManager.CreateAsync(admin, req.AdminPassword);
+            if (!createRes.Succeeded)
+            {
+                throw DomainException.Validation(string.Join("; ", createRes.Errors.Select(e => e.Description)));
+            }
+
+            await userManager.AddToRoleAsync(admin, RoleNames.SchoolAdmin);
+            await userManager.AddToRoleAsync(admin, RoleNames.Principal);
+
+            var year = new AcademicYear
+            {
+                SchoolId = schoolId,
+                Code = req.AcademicYearCode.Trim(),
+                Name = $"Academic Session {req.AcademicYearCode.Trim()}",
+                StartDate = req.AcademicYearStart,
+                EndDate = req.AcademicYearEnd,
+                IsCurrent = true,
+                CreatedBy = admin.Id,
+                UpdatedBy = admin.Id
+            };
+            db.AcademicYears.Add(year);
+            await db.SaveChangesAsync();
+
+            await ReferenceDataSeeder.SeedSchoolDefaultsAsync(db, schoolId, admin.Id);
+
+            var roles = await userManager.GetRolesAsync(admin);
+            var (accessToken, accessExp) = jwt.IssueAccessToken(admin.Id, schoolId, admin.UserName!, roles);
+            var rawRefresh = CryptoHelpers.GenerateSecureToken(48);
+            db.RefreshSessions.Add(new RefreshSession
+            {
+                SchoolId = schoolId,
+                UserId = admin.Id,
+                TokenHash = CryptoHelpers.Sha256Hex(rawRefresh),
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+                CreatedBy = admin.Id,
+                UpdatedBy = admin.Id
+            });
+            await db.SaveChangesAsync();
+
+            return Results.Ok(new
+            {
+                schoolId,
+                academicYearId = year.Id,
+                adminUserId = admin.Id,
+                accessToken,
+                accessTokenExpiresAtUtc = accessExp,
+                refreshToken = rawRefresh
+            });
+        }).AllowAnonymous();
+
+        // Login
+        api.MapPost("/auth/login", async (
+            LoginRequest req,
+            UserManager<AppUser> userManager,
+            OmegaSchoolDbContext db,
+            JwtTokenService jwt,
+            ICurrentUserContext current,
+            ISecretProtector protector) =>
+        {
+            var user = await userManager.FindByNameAsync(req.UserNameOrEmail)
+                       ?? await userManager.FindByEmailAsync(req.UserNameOrEmail);
+
+            if (user is null || !user.IsActive)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Invalid credentials." }, statusCode: 401);
+            }
+
+            if (user.AccessExpiresAtUtc is not null && user.AccessExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Account access window has expired." }, statusCode: 401);
+            }
+
+            if (await userManager.IsLockedOutAsync(user))
+            {
+                return Results.Json(new { code = ErrorCodes.RateLimited, message = "Account temporarily locked due to failed attempts." }, statusCode: 429);
+            }
+
+            if (!await userManager.CheckPasswordAsync(user, req.Password))
+            {
+                await userManager.AccessFailedAsync(user);
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Invalid credentials." }, statusCode: 401);
+            }
+
+            await userManager.ResetAccessFailedCountAsync(user);
+            var roles = await userManager.GetRolesAsync(user);
+
+            // Enforce TOTP MFA when enabled (or required for privileged remote access)
+            var isPrivileged = roles.Any(r => r is RoleNames.SchoolAdmin or RoleNames.Principal or RoleNames.Accountant);
+            if (user.MfaEnabled || (current.IsRemoteRequest && isPrivileged && !string.IsNullOrEmpty(user.TotpSecretProtected)))
+            {
+                if (string.IsNullOrWhiteSpace(req.TotpCode) || string.IsNullOrEmpty(user.TotpSecretProtected))
+                {
+                    return Results.Json(new { code = "MFA_REQUIRED", message = "Multi-factor authentication code is required." }, statusCode: 401);
+                }
+
+                var secretBase32 = protector.Unprotect(user.TotpSecretProtected);
+                var totp = new Totp(Base32Encoding.ToBytes(secretBase32));
+                if (!totp.VerifyTotp(req.TotpCode.Trim(), out _, VerificationWindow.RfcSpecifiedNetworkDelay))
+                {
+                    return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Invalid MFA verification code." }, statusCode: 401);
+                }
+            }
+
+            if (req.DeviceId is not null)
+            {
+                var dev = await db.PairedDevices.FirstOrDefaultAsync(d => d.Id == req.DeviceId && d.SchoolId == user.SchoolId);
+                if (dev is null || !dev.IsActive)
+                {
+                    return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Device has been revoked. Please re-pair." }, statusCode: 401);
+                }
+                dev.UserId = user.Id;
+                dev.LastSeenAtUtc = DateTimeOffset.UtcNow;
+            }
+
+            user.LastLoginAtUtc = DateTimeOffset.UtcNow;
+            await userManager.UpdateAsync(user);
+
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, req.DeviceId);
+            var rawRefresh = CryptoHelpers.GenerateSecureToken(48);
+            db.RefreshSessions.Add(new RefreshSession
+            {
+                SchoolId = user.SchoolId,
+                UserId = user.Id,
+                DeviceId = req.DeviceId,
+                TokenHash = CryptoHelpers.Sha256Hex(rawRefresh),
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+                CreatedBy = user.Id,
+                UpdatedBy = user.Id
+            });
+            await db.SaveChangesAsync();
+
+            return Results.Ok(new
+            {
+                userId = user.Id,
+                schoolId = user.SchoolId,
+                fullName = user.FullName,
+                roles,
+                accessToken,
+                accessTokenExpiresAtUtc = accessExp,
+                refreshToken = rawRefresh
+            });
+        }).AllowAnonymous().RequireRateLimiting("auth");
+
+        // Rotating refresh token with reuse detection
+        api.MapPost("/auth/refresh", async (
+            RefreshRequest req,
+            OmegaSchoolDbContext db,
+            UserManager<AppUser> userManager,
+            JwtTokenService jwt) =>
+        {
+            var hash = CryptoHelpers.Sha256Hex(req.RefreshToken);
+            var session = await db.RefreshSessions.FirstOrDefaultAsync(s => s.TokenHash == hash);
+            if (session is null)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Invalid refresh token." }, statusCode: 401);
+            }
+
+            // Token reuse detection: revoke entire token family
+            if (session.RevokedAtUtc is not null)
+            {
+                var family = await db.RefreshSessions
+                    .Where(s => s.FamilyId == session.FamilyId && s.RevokedAtUtc == null)
+                    .ToListAsync();
+                foreach (var s in family)
+                {
+                    s.RevokedAtUtc = DateTimeOffset.UtcNow;
+                    s.RevokedReason = "RefreshTokenReuseDetected";
+                }
+                await db.SaveChangesAsync();
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Refresh session revoked due to reuse." }, statusCode: 401);
+            }
+
+            if (session.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Refresh token expired." }, statusCode: 401);
+            }
+
+            if (session.DeviceId is not null)
+            {
+                var dev = await db.PairedDevices.AsNoTracking().FirstOrDefaultAsync(d => d.Id == session.DeviceId);
+                if (dev is null || !dev.IsActive)
+                {
+                    return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Paired device was revoked." }, statusCode: 401);
+                }
+            }
+
+            var user = await userManager.FindByIdAsync(session.UserId.ToString());
+            if (user is null || !user.IsActive)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "User inactive." }, statusCode: 401);
+            }
+
+            var rawNext = CryptoHelpers.GenerateSecureToken(48);
+            var next = new RefreshSession
+            {
+                SchoolId = session.SchoolId,
+                UserId = session.UserId,
+                FamilyId = session.FamilyId,
+                DeviceId = session.DeviceId,
+                TokenHash = CryptoHelpers.Sha256Hex(rawNext),
+                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+                CreatedBy = session.UserId,
+                UpdatedBy = session.UserId
+            };
+            session.RevokedAtUtc = DateTimeOffset.UtcNow;
+            session.RevokedReason = "Rotated";
+            session.ReplacedBySessionId = next.Id;
+            db.RefreshSessions.Add(next);
+            await db.SaveChangesAsync();
+
+            var roles = await userManager.GetRolesAsync(user);
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, session.DeviceId);
+            return Results.Ok(new
+            {
+                accessToken,
+                accessTokenExpiresAtUtc = accessExp,
+                refreshToken = rawNext
+            });
+        }).AllowAnonymous();
+
+        // Logout
+        api.MapPost("/auth/logout", async (
+            RefreshRequest req,
+            OmegaSchoolDbContext db) =>
+        {
+            var hash = CryptoHelpers.Sha256Hex(req.RefreshToken);
+            var session = await db.RefreshSessions.FirstOrDefaultAsync(s => s.TokenHash == hash);
+            if (session is not null && session.RevokedAtUtc is null)
+            {
+                session.RevokedAtUtc = DateTimeOffset.UtcNow;
+                session.RevokedReason = "Logout";
+                await db.SaveChangesAsync();
+            }
+            return Results.Ok(new { loggedOut = true });
+        }).RequireAuthorization();
+
+        // Me (identity + effective scopes)
+        api.MapGet("/me", async (
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db,
+            IResourceAuthorizationService authz) =>
+        {
+            var school = await db.Schools.AsNoTracking().FirstOrDefaultAsync(s => s.Id == current.SchoolId);
+            var studentIds = await authz.GetAuthorizedStudentIdsAsync();
+            var sectionIds = await authz.GetAssignedSectionIdsAsync();
+            return Results.Ok(new
+            {
+                userId = current.UserId,
+                userName = current.UserName,
+                schoolId = current.SchoolId,
+                schoolName = school?.Name ?? "",
+                board = school?.Board ?? "",
+                defaultLanguage = school?.DefaultLanguage ?? "en",
+                roles = current.Roles,
+                authorizedStudentCount = studentIds.Count,
+                assignedSectionIds = sectionIds,
+                scopeHash = authz.ComputeScopeHash(current.Roles, studentIds, sectionIds)
+            });
+        }).RequireAuthorization();
+
+        // Pairing QR token generation (admin only)
+        api.MapPost("/pairing/tokens", async (
+            CreatePairingTokenRequest req,
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db,
+            IConfiguration config,
+            IAuditService audit) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var rawToken = CryptoHelpers.GenerateSecureToken(24);
+            var endpoint = string.IsNullOrWhiteSpace(req.Endpoint)
+                ? (config["Omega:AdvertisedEndpoint"] ?? "https://127.0.0.1:54800")
+                : req.Endpoint.Trim();
+            var certPin = config["Omega:CertPinSha256"] ?? "local-dev-pin";
+            var expires = DateTimeOffset.UtcNow.AddMinutes(Math.Clamp(req.ValidMinutes, 1, 60));
+
+            var pairing = new PairingToken
+            {
+                SchoolId = current.SchoolId,
+                TokenHash = CryptoHelpers.Sha256Hex(rawToken),
+                Endpoint = endpoint,
+                CertPinSha256 = certPin,
+                SuggestedLabel = req.SuggestedLabel,
+                ExpiresAtUtc = expires,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.PairingTokens.Add(pairing);
+            await db.SaveChangesAsync();
+
+            var qrPayload = JsonSerializer.Serialize(new
+            {
+                v = 1,
+                instanceId = current.SchoolId,
+                endpoint,
+                certPinSha256 = certPin,
+                token = rawToken,
+                expiresAtUtc = expires
+            });
+
+            using var qrGen = new QRCodeGenerator();
+            using var qrData = qrGen.CreateQrCode(qrPayload, QRCodeGenerator.ECCLevel.M);
+            var pngQr = new PngByteQRCode(qrData).GetGraphic(6);
+
+            await audit.RecordAsync("PairingTokenCreated", "PairingToken", pairing.Id.ToString());
+            return Results.Ok(new
+            {
+                pairingTokenId = pairing.Id,
+                token = rawToken,
+                qrPayload,
+                qrPngBase64 = Convert.ToBase64String(pngQr),
+                expiresAtUtc = expires
+            });
+        }).RequireAuthorization();
+
+        // Single-use pairing token redemption
+        api.MapPost("/pairing/redeem", async (
+            RedeemPairingRequest req,
+            OmegaSchoolDbContext db) =>
+        {
+            var hash = CryptoHelpers.Sha256Hex(req.Token.Trim());
+            var token = await db.PairingTokens.FirstOrDefaultAsync(t => t.TokenHash == hash);
+            if (token is null || !token.IsRedeemable)
+            {
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Pairing token is invalid, expired, or already redeemed." }, statusCode: 401);
+            }
+
+            var device = new PairedDevice
+            {
+                SchoolId = token.SchoolId,
+                DeviceName = req.DeviceName.Trim(),
+                Platform = req.Platform.Trim(),
+                AppVersion = req.AppVersion.Trim(),
+                PairedAtUtc = DateTimeOffset.UtcNow,
+                LastSeenAtUtc = DateTimeOffset.UtcNow
+            };
+            token.RedeemedAtUtc = DateTimeOffset.UtcNow;
+            token.RedeemedDeviceId = device.Id;
+            db.PairedDevices.Add(device);
+            await db.SaveChangesAsync();
+
+            return Results.Ok(new
+            {
+                deviceId = device.Id,
+                schoolId = token.SchoolId,
+                endpoint = token.Endpoint,
+                certPinSha256 = token.CertPinSha256
+            });
+        }).AllowAnonymous().RequireRateLimiting("pairing");
+
+        // Revoke paired device
+        api.MapPost("/pairing/devices/{id:guid}/revoke", async (
+            Guid id,
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db,
+            IAuditService audit) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var dev = await db.PairedDevices.FirstOrDefaultAsync(d => d.Id == id && d.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("PairedDevice", id);
+            dev.RevokedAtUtc = DateTimeOffset.UtcNow;
+            dev.RevokedReason = "RevokedByAdmin";
+
+            var sessions = await db.RefreshSessions
+                .Where(s => s.DeviceId == id && s.RevokedAtUtc == null)
+                .ToListAsync();
+            foreach (var s in sessions)
+            {
+                s.RevokedAtUtc = DateTimeOffset.UtcNow;
+                s.RevokedReason = "DeviceRevoked";
+            }
+
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("DeviceRevoked", "PairedDevice", id.ToString());
+            return Results.Ok(new { revoked = true, deviceId = id });
+        }).RequireAuthorization();
+
+        api.MapGet("/pairing/devices", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+            {
+                throw DomainException.Forbidden();
+            }
+            var devices = await db.PairedDevices.AsNoTracking()
+                .Where(d => d.SchoolId == current.SchoolId)
+                .OrderByDescending(d => d.PairedAtUtc)
+                .ToListAsync();
+            return Results.Ok(devices);
+        }).RequireAuthorization();
+    }
+}
