@@ -330,6 +330,24 @@ public sealed class SecurityHardeningIntegrationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Conflict, resp3.StatusCode);
         }
 
+        // 6b. Live encrypted backup & audit event listing
+        var shortBkp = await _client.PostAsJsonAsync("/api/v1/backups/run", new { recoveryPassphrase = "short" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, shortBkp.StatusCode);
+
+        var runBkp = await _client.PostAsJsonAsync("/api/v1/backups/run", new { recoveryPassphrase = "OmegaRecoveryPass2026!" });
+        Assert.Equal(HttpStatusCode.Created, runBkp.StatusCode);
+        var bkpJson = await runBkp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(bkpJson.GetProperty("sizeBytes").GetInt64() > 0);
+        Assert.Equal(64, bkpJson.GetProperty("bundleSha256").GetString()!.Length);
+        Assert.True(bkpJson.GetProperty("isVerified").GetBoolean());
+
+        var bkpList = await _client.GetFromJsonAsync<JsonElement>("/api/v1/backups");
+        Assert.True(bkpList.GetArrayLength() >= 1);
+
+        var auditListText = await _client.GetStringAsync("/api/v1/audit-events?limit=25");
+        Assert.Contains("BackupCreated", auditListText);
+        Assert.Contains("MfaEnabled", auditListText);
+
         // 7. Audit hash-chain verification & tamper detection
         var chainOkResp = await _client.GetAsync("/api/v1/audit-events/verify-chain");
         Assert.Equal(HttpStatusCode.OK, chainOkResp.StatusCode);

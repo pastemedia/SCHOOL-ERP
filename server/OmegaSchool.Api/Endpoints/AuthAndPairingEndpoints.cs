@@ -12,9 +12,11 @@ using OmegaSchool.Application.Common;
 using OmegaSchool.Domain.Common;
 using OmegaSchool.Domain.Identity;
 using OmegaSchool.Domain.School;
+using OmegaSchool.Domain.SystemEntities;
 using OmegaSchool.Infrastructure.Identity;
 using OmegaSchool.Infrastructure.Persistence;
 using OmegaSchool.Infrastructure.Persistence.Seeding;
+using OmegaSchool.Worker.Backups;
 
 namespace OmegaSchool.Api.Endpoints;
 
@@ -35,6 +37,7 @@ public sealed record BootstrapRequest(
 public sealed record LoginRequest(string UserNameOrEmail, string Password, string? TotpCode = null, Guid? DeviceId = null);
 public sealed record RefreshRequest(string RefreshToken);
 public sealed record VerifyMfaRequest(string TotpCode);
+public sealed record RunBackupRequest(string RecoveryPassphrase);
 public sealed record CreatePairingTokenRequest(string? Endpoint, string? SuggestedLabel, int ValidMinutes = 10);
 public sealed record RedeemPairingRequest(string Token, string DeviceName, string Platform, string AppVersion);
 
@@ -467,6 +470,158 @@ public static class AuthAndPairingEndpoints
                 brokenEventId,
                 message
             });
+        }).RequireAuthorization();
+
+        // Recent audit events listing (Admin, Principal, Auditor)
+        api.MapGet("/audit-events", async (
+            int? limit,
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var take = Math.Clamp(limit ?? 50, 1, 200);
+            var items = await db.AuditEvents.AsNoTracking()
+                .Where(a => a.SchoolId == current.SchoolId)
+                .OrderByDescending(a => a.OccurredAtUtc)
+                .ThenByDescending(a => a.Id)
+                .Take(take)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.ActorName,
+                    a.Action,
+                    a.ResourceType,
+                    a.ResourceId,
+                    a.Outcome,
+                    a.Reason,
+                    a.OccurredAtUtc,
+                    a.EntryHash
+                })
+                .ToListAsync();
+            return Results.Ok(items);
+        }).RequireAuthorization();
+
+        // Backup history listing (Admin, Principal, Auditor)
+        api.MapGet("/backups", async (
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var rows = await db.BackupRuns.AsNoTracking()
+                .Where(b => b.SchoolId == current.SchoolId)
+                .OrderByDescending(b => b.StartedAtUtc)
+                .Take(100)
+                .ToListAsync();
+
+            var result = rows.Select(b => new
+            {
+                b.Id,
+                b.BackupType,
+                b.Status,
+                b.SizeBytes,
+                b.BundleSha256,
+                b.IsVerified,
+                b.StartedAtUtc,
+                b.CompletedAtUtc,
+                b.VerifiedAtUtc,
+                b.SummaryMessage,
+                fileName = string.IsNullOrEmpty(b.DestinationPath) ? "" : Path.GetFileName(b.DestinationPath)
+            });
+            return Results.Ok(result);
+        }).RequireAuthorization();
+
+        // Trigger encrypted portable backup (Admin, Principal; passphrase is never logged or persisted)
+        api.MapPost("/backups/run", async (
+            RunBackupRequest req,
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db,
+            BackupRestoreService backupService,
+            IConfiguration config,
+            IAuditService audit,
+            CancellationToken ct) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            if (string.IsNullOrWhiteSpace(req.RecoveryPassphrase) || req.RecoveryPassphrase.Length < 10)
+            {
+                throw DomainException.Validation("Recovery passphrase must be at least 10 characters.");
+            }
+
+            var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
+                ?? config["Omega:DataDir"]
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP");
+            var connStr = config.GetConnectionString("Default")
+                ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION")
+                ?? throw new DomainException("CONFIG_ERROR", "Database connection string is not configured.", 500);
+
+            var run = new BackupRun
+            {
+                SchoolId = current.SchoolId,
+                BackupType = "PortableEncrypted",
+                Status = "Running",
+                StartedAtUtc = DateTimeOffset.UtcNow,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.BackupRuns.Add(run);
+            await db.SaveChangesAsync(ct);
+
+            try
+            {
+                var res = await backupService.CreateEncryptedBackupAsync(
+                    connStr,
+                    Path.Combine(dataDir, "files"),
+                    Path.Combine(dataDir, "backups"),
+                    req.RecoveryPassphrase,
+                    current.SchoolId,
+                    ct);
+
+                var now = DateTimeOffset.UtcNow;
+                run.Status = "Completed";
+                run.DestinationPath = res.BundlePath;
+                run.SizeBytes = res.SizeBytes;
+                run.BundleSha256 = res.BundleSha256;
+                run.CompletedAtUtc = now;
+                run.IsVerified = res.Manifest.IsLedgerBalanced;
+                run.VerifiedAtUtc = res.Manifest.IsLedgerBalanced ? now : null;
+                run.SummaryMessage = $"Backup created ({res.Manifest.AttachmentCount} attachments, ledger balanced: {res.Manifest.IsLedgerBalanced}).";
+                run.UpdatedAtUtc = now;
+                await db.SaveChangesAsync(ct);
+
+                await audit.RecordAsync("BackupCreated", "BackupRun", run.Id.ToString(),
+                    detailsRedacted: new { run.SizeBytes, run.BundleSha256 });
+
+                return Results.Created($"/api/v1/backups/{run.Id}", new
+                {
+                    run.Id,
+                    run.Status,
+                    run.SizeBytes,
+                    run.BundleSha256,
+                    run.IsVerified,
+                    fileName = Path.GetFileName(run.DestinationPath),
+                    run.CompletedAtUtc,
+                    run.SummaryMessage
+                });
+            }
+            catch (Exception ex)
+            {
+                run.Status = "Failed";
+                run.CompletedAtUtc = DateTimeOffset.UtcNow;
+                run.SummaryMessage = ex.Message;
+                await db.SaveChangesAsync(CancellationToken.None);
+                throw;
+            }
         }).RequireAuthorization();
 
         // Me (identity + effective scopes)
