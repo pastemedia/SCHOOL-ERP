@@ -1148,4 +1148,87 @@ class OmegaApiClient {
         final res = await _dio.get<List<dynamic>>('/api/v1/students/$studentId/receipts');
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
+
+  // ---- Attachments ----
+  Future<Uint8List> downloadAttachment(String id) => _downloadBytes('/api/v1/attachments/$id');
+
+  // ---- Service-Scoped & Ad-Hoc Billing ----
+  Future<Map<String, dynamic>> runHostelInvoiceRun(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/hostel-invoice-runs', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> runTransportInvoiceRun(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/transport-invoice-runs', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createAdHocInvoice(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/invoices/ad-hoc', data: body);
+        return res.data ?? {};
+      });
+
+  // ---- Question Papers ----
+  Future<List<Map<String, dynamic>>> getQuestionPapers({
+    String? examId,
+    String? gradeLevelId,
+    String? subjectId,
+  }) =>
+      _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/question-papers', queryParameters: {
+          if (examId != null) 'examId': examId,
+          if (gradeLevelId != null) 'gradeLevelId': gradeLevelId,
+          if (subjectId != null) 'subjectId': subjectId,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createQuestionPaper(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/question-papers', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> approveQuestionPaper(String id, {bool releaseToStudents = false}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/question-papers/$id/approve',
+          data: {'releaseToStudents': releaseToStudents},
+        );
+        return res.data ?? {};
+      });
+
+  Future<Uint8List> downloadQuestionPaperPdf(String id) => _downloadBytes('/api/v1/question-papers/$id/pdf');
+
+  // ---- Continuous Assessments & Quizzes ----
+  Future<List<Map<String, dynamic>>> getAssessments({String? sectionId, String? subjectId}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/assessments', queryParameters: {
+          if (sectionId != null) 'sectionId': sectionId,
+          if (subjectId != null) 'subjectId': subjectId,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createAssessment(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/assessments', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> publishAssessment(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/assessments/$id/publish');
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> submitAssessment(String id, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/assessments/$id/submit', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getAssessmentAttempts(String id) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/assessments/$id/attempts');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> gradeAssessmentAttempt(String attemptId, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/assessments/attempts/$attemptId/grade', data: body);
+        return res.data ?? {};
+      });
 }

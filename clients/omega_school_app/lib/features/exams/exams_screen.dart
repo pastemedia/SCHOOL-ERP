@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
@@ -72,6 +74,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   int _marksReloadNonce = 0;
   bool _published = false;
   List<String> _publishedRevisionIds = [];
+  List<Map<String, dynamic>> _questionPapers = const [];
   String? _statusMsg;
 
   @override
@@ -121,11 +124,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         if (cid != null) {
           results = await client.getStudentResults(cid);
         }
+        List<Map<String, dynamic>> papers = const [];
+        try {
+          papers = await client.getQuestionPapers();
+        } catch (_) {}
         if (!mounted) return;
         setState(() {
           _linkedChildren = children;
           _selectedChildId = cid;
           _childResults = results;
+          _questionPapers = papers;
           _statusMsg = null;
         });
       } catch (e) {
@@ -140,6 +148,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       final schemes = await client.getGradingSchemes();
       final years = await client.getAcademicYears();
       final grades = await client.getGradeLevels();
+      List<Map<String, dynamic>> papers = const [];
+      try {
+        papers = await client.getQuestionPapers();
+      } catch (_) {}
       if (!mounted) return;
       final examId = exams.any((e) => e['id'].toString() == _selectedExamId)
           ? _selectedExamId
@@ -156,6 +168,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         _schemes = schemes;
         _years = years;
         _grades = grades;
+        _questionPapers = papers;
         _selectedExamId = examId;
         _selectedSectionId = secId;
         _selectedExamSubjectId = examSubs.isNotEmpty ? examSubs.first['id'].toString() : null;
@@ -164,6 +177,134 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       if (secId != null) await _loadSectionRoster(secId);
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+    }
+  }
+
+  Future<void> _createQuestionPaperDialog() async {
+    final titleCtrl = TextEditingController();
+    final setCtrl = TextEditingController(text: 'Set A');
+    final durationCtrl = TextEditingController(text: '180');
+    final marksCtrl = TextEditingController(text: '100');
+    final instrCtrl = TextEditingController(text: 'Answer all questions clearly.');
+    final q1Ctrl = TextEditingController(text: 'Define photosynthesis and write its chemical equation.');
+    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+    String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
+    String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
+    String? examId = _exams.any((e) => e['id'].toString() == _selectedExamId) ? _selectedExamId : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('New Question Paper'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                const SizedBox(height: 8),
+                if (_grades.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: gradeId,
+                    decoration: const InputDecoration(labelText: 'Class / Grade'),
+                    items: _grades.map((g) => DropdownMenuItem(value: g['id'].toString(), child: Text('${g['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => gradeId = v),
+                  ),
+                if (_subjects.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: subjectId,
+                    decoration: const InputDecoration(labelText: 'Subject'),
+                    items: _subjects.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => subjectId = v),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: setCtrl, decoration: const InputDecoration(labelText: 'Set'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: durationCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Mins'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: marksCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Marks'))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(controller: instrCtrl, decoration: const InputDecoration(labelText: 'Instructions')),
+                const SizedBox(height: 8),
+                TextField(controller: q1Ctrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Question 1 Prompt')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create Draft')),
+          ],
+        ),
+      ),
+    );
+    final title = titleCtrl.text.trim();
+    final setLabel = setCtrl.text.trim();
+    final duration = int.tryParse(durationCtrl.text.trim()) ?? 180;
+    final maxMarks = double.tryParse(marksCtrl.text.trim()) ?? 100;
+    final instr = instrCtrl.text.trim();
+    final q1 = q1Ctrl.text.trim();
+    titleCtrl.dispose();
+    setCtrl.dispose();
+    durationCtrl.dispose();
+    marksCtrl.dispose();
+    instrCtrl.dispose();
+    q1Ctrl.dispose();
+    if (ok != true || !mounted || title.isEmpty) return;
+    if (!_isLive) {
+      setState(() {
+        _questionPapers = [
+          {'id': 'demo-qp', 'paperCode': 'QP-DEMO-01', 'title': title, 'setLabel': setLabel, 'durationMinutes': duration, 'maxMarks': maxMarks, 'status': 'Draft', 'isReleasedToStudents': false},
+          ..._questionPapers,
+        ];
+        _statusMsg = 'Created draft question paper "$title" (demo).';
+      });
+      return;
+    }
+    if (yearId == null || gradeId == null || subjectId == null) {
+      setState(() => _statusMsg = 'Configure academic year, grade, and subject first.');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createQuestionPaper({
+        'academicYearId': yearId,
+        'gradeLevelId': gradeId,
+        'subjectId': subjectId,
+        if (examId != null) 'examId': examId,
+        'title': title,
+        'setLabel': setLabel.isEmpty ? 'Set A' : setLabel,
+        'durationMinutes': duration,
+        'maxMarks': maxMarks,
+        'instructions': instr,
+        'questionsJson': jsonEncode([
+          {'number': 1, 'prompt': q1, 'marks': maxMarks},
+        ]),
+      });
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Created draft question paper "$title".');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create question paper failed: $e');
+    }
+  }
+
+  Future<void> _downloadQuestionPaperPdf(String paperId, String code) async {
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Downloaded $code.pdf (demo).');
+      return;
+    }
+    try {
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadQuestionPaperPdf(paperId);
+      final savedPath = await saveExportBytes(fileName: '$code.pdf', bytes: bytes);
+      if (mounted) setState(() => _statusMsg = 'Saved $code.pdf (${bytes.length} bytes) → $savedPath.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Question paper PDF failed: $e');
     }
   }
 
@@ -551,6 +692,24 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                 ),
               );
             }),
+          const SizedBox(height: 16),
+          Text('Released Question Papers', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          if (_questionPapers.isEmpty)
+            const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('No released question papers available yet.')))
+          else
+            ..._questionPapers.map((qp) => Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
+                    title: Text('${qp['title']} (${qp['setLabel'] ?? 'Set A'})'),
+                    subtitle: Text('${qp['paperCode']} • ${qp['durationMinutes']} mins • ${qp['maxMarks']} marks'),
+                    trailing: OutlinedButton.icon(
+                      onPressed: () => _downloadQuestionPaperPdf(qp['id'].toString(), qp['paperCode']?.toString() ?? 'paper'),
+                      icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                      label: const Text('PDF'),
+                    ),
+                  ),
+                )),
         ],
       );
     }
@@ -738,6 +897,64 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                           ))
                       .toList(),
                 ),
+        ),
+        const SizedBox(height: 16),
+        Card(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ListTile(
+                title: const Text('Question Papers', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('Confidential until approved and explicitly released to students/guardians.'),
+                trailing: OutlinedButton.icon(
+                  onPressed: _createQuestionPaperDialog,
+                  icon: const Icon(Icons.add, size: 16),
+                  label: const Text('New Paper'),
+                ),
+              ),
+              if (_questionPapers.isEmpty)
+                const Padding(padding: EdgeInsets.all(14), child: Text('No question papers created yet.'))
+              else
+                ..._questionPapers.map((qp) {
+                  final approved = qp['status'] == 'Approved';
+                  final released = qp['isReleasedToStudents'] == true;
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
+                    title: Text('${qp['title']} (${qp['setLabel'] ?? 'Set A'})'),
+                    subtitle: Text('${qp['paperCode']} • ${qp['durationMinutes']}m • ${qp['maxMarks']} marks • ${released ? 'Released' : (approved ? 'Approved (Internal)' : 'Draft')}'),
+                    trailing: Wrap(
+                      spacing: 6,
+                      children: [
+                        if (canPublish && !released)
+                          OutlinedButton(
+                            onPressed: () async {
+                              if (!_isLive) {
+                                setState(() {
+                                  qp['status'] = 'Approved';
+                                  qp['isReleasedToStudents'] = true;
+                                });
+                                return;
+                              }
+                              await ref.read(appSessionProvider.notifier).client!.approveQuestionPaper(
+                                    qp['id'].toString(),
+                                    releaseToStudents: true,
+                                  );
+                              await _loadAll();
+                            },
+                            child: Text(approved ? 'Release' : 'Approve & Release'),
+                          ),
+                        IconButton(
+                          tooltip: 'Download Question Paper PDF',
+                          onPressed: () => _downloadQuestionPaperPdf(qp['id'].toString(), qp['paperCode']?.toString() ?? 'paper'),
+                          icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+          ),
         ),
       ],
     );

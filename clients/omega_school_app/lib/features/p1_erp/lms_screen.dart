@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
@@ -17,8 +19,21 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     {'id': 'lm-1', 'title': 'Algebra Homework 1', 'dueDate': '2026-04-20', 'maxScore': 20, 'description': 'Solve Ex. 3.1'},
     {'id': 'lm-2', 'title': 'Meitei Mayek Reading Exercise', 'dueDate': '2026-04-22', 'maxScore': 25, 'description': 'Read page 12 aloud'},
   ];
+  List<Map<String, dynamic>> _assessments = [
+    {
+      'id': 'demo-quiz-1',
+      'title': 'Unit 1 Algebra Quiz (Demo)',
+      'assessmentType': 'Quiz',
+      'dueDate': '2026-04-24',
+      'maxScore': 10,
+      'weightagePercent': 10,
+      'isPublished': true,
+      'questionsJson': '[{"number":1,"prompt":"2x = 10 implies x = ?","options":["3","5","10","20"],"marks":10}]',
+    },
+  ];
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _subjects = [];
+  List<Map<String, dynamic>> _years = [];
   List<StudentSummary> _linkedStudents = const [
     StudentSummary(id: 'demo-s1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
   ];
@@ -47,6 +62,14 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
       final list = await client.getLmsAssignments();
       final sections = await client.getSections();
       final subjects = await client.getSubjects();
+      List<Map<String, dynamic>> years = const [];
+      List<Map<String, dynamic>> assessments = const [];
+      try {
+        assessments = await client.getAssessments();
+      } catch (_) {}
+      try {
+        years = await client.getAcademicYears();
+      } catch (_) {}
       List<StudentSummary> students = const [];
       if (_isParentOrStudent(session)) {
         try {
@@ -56,8 +79,10 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
       if (!mounted) return;
       setState(() {
         _assignments = list;
+        _assessments = assessments;
         _sections = sections;
         _subjects = subjects;
+        _years = years;
         if (students.isNotEmpty) _linkedStudents = students;
       });
     } catch (e) {
@@ -371,42 +396,353 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final canCreate = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Wrap(
-          spacing: 10,
-          runSpacing: 8,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text('Homework & Assignments', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-            if (canCreate)
-              FilledButton.icon(
-                onPressed: _createAssignmentDialog,
-                icon: const Icon(Icons.add),
-                label: const Text('New Assignment'),
-              ),
+  Future<void> _createAssessmentDialog() async {
+    final titleCtrl = TextEditingController();
+    final maxCtrl = TextEditingController(text: '10');
+    final wtCtrl = TextEditingController(text: '10');
+    final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
+    final qPromptCtrl = TextEditingController(text: 'What is 5 + 7?');
+    final optACtrl = TextEditingController(text: '10');
+    final optBCtrl = TextEditingController(text: '12');
+    final optCCtrl = TextEditingController(text: '14');
+    final optDCtrl = TextEditingController(text: '15');
+    int correctIdx = 1;
+    String type = 'Quiz';
+    String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+    String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
+    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('New Assessment / Quiz'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: type,
+                  decoration: const InputDecoration(labelText: 'Type'),
+                  items: const ['Quiz', 'ClassTest', 'Oral', 'Practical', 'Project', 'CCE']
+                      .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                      .toList(),
+                  onChanged: (v) => setModal(() => type = v ?? 'Quiz'),
+                ),
+                if (_sections.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: sectionId,
+                    decoration: const InputDecoration(labelText: 'Section'),
+                    items: _sections.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => sectionId = v),
+                  ),
+                ],
+                if (_subjects.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: subjectId,
+                    decoration: const InputDecoration(labelText: 'Subject'),
+                    items: _subjects.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => subjectId = v),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: TextField(controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score'))),
+                    const SizedBox(width: 8),
+                    Expanded(child: TextField(controller: wtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Weight %'))),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                const SizedBox(height: 10),
+                TextField(controller: qPromptCtrl, decoration: const InputDecoration(labelText: 'MCQ Question 1')),
+                const SizedBox(height: 6),
+                Row(children: [
+                  Expanded(child: TextField(controller: optACtrl, decoration: const InputDecoration(labelText: 'Option A'))),
+                  const SizedBox(width: 6),
+                  Expanded(child: TextField(controller: optBCtrl, decoration: const InputDecoration(labelText: 'Option B'))),
+                ]),
+                Row(children: [
+                  Expanded(child: TextField(controller: optCCtrl, decoration: const InputDecoration(labelText: 'Option C'))),
+                  const SizedBox(width: 6),
+                  Expanded(child: TextField(controller: optDCtrl, decoration: const InputDecoration(labelText: 'Option D'))),
+                ]),
+                const SizedBox(height: 6),
+                DropdownButtonFormField<int>(
+                  initialValue: correctIdx,
+                  decoration: const InputDecoration(labelText: 'Correct Answer'),
+                  items: const [
+                    DropdownMenuItem(value: 0, child: Text('Option A')),
+                    DropdownMenuItem(value: 1, child: Text('Option B')),
+                    DropdownMenuItem(value: 2, child: Text('Option C')),
+                    DropdownMenuItem(value: 3, child: Text('Option D')),
+                  ],
+                  onChanged: (v) => setModal(() => correctIdx = v ?? 0),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save Draft')),
           ],
         ),
-        if (_statusMsg != null) ...[
-          const SizedBox(height: 8),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+      ),
+    );
+    final title = titleCtrl.text.trim();
+    final maxScore = double.tryParse(maxCtrl.text.trim()) ?? 10;
+    final wt = double.tryParse(wtCtrl.text.trim()) ?? 10;
+    final due = dueCtrl.text.trim();
+    final prompt = qPromptCtrl.text.trim();
+    final opts = [optACtrl.text.trim(), optBCtrl.text.trim(), optCCtrl.text.trim(), optDCtrl.text.trim()];
+    titleCtrl.dispose();
+    maxCtrl.dispose();
+    wtCtrl.dispose();
+    dueCtrl.dispose();
+    qPromptCtrl.dispose();
+    optACtrl.dispose();
+    optBCtrl.dispose();
+    optCCtrl.dispose();
+    optDCtrl.dispose();
+    if (ok != true || !mounted || title.isEmpty) return;
+    if (!_isLive) {
+      setState(() {
+        _assessments = [
+          {
+            'id': 'demo-quiz-new',
+            'title': title,
+            'assessmentType': type,
+            'dueDate': due,
+            'maxScore': maxScore,
+            'weightagePercent': wt,
+            'isPublished': false,
+            'questionsJson': jsonEncode([{'number': 1, 'prompt': prompt, 'options': opts, 'marks': maxScore}]),
+          },
+          ..._assessments,
+        ];
+        _statusMsg = 'Created assessment "$title" (demo).';
+      });
+      return;
+    }
+    if (yearId == null || sectionId == null || subjectId == null) {
+      setState(() => _statusMsg = 'Configure academic year, section, and subject first.');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createAssessment({
+        'academicYearId': yearId,
+        'sectionId': sectionId,
+        'subjectId': subjectId,
+        'title': title,
+        'assessmentType': type,
+        'maxScore': maxScore,
+        'weightagePercent': wt,
+        'dueDate': due,
+        'questions': [
+          {'number': 1, 'prompt': prompt, 'options': opts, 'correctOptionIndex': correctIdx, 'marks': maxScore},
         ],
-        const SizedBox(height: 12),
-        ..._assignments.map((a) => Card(
-              child: ListTile(
-                onTap: () => _openSubmissionsDialog(a),
-                leading: const Icon(Icons.assignment_turned_in_outlined, color: OmegaTheme.primaryNavy),
-                title: Text('${a['title']}'),
-                subtitle: Text('Due: ${a['dueDate'] ?? '-'} • Max Score: ${a['maxScore'] ?? '-'} • Tap to view submissions'),
-                trailing: const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Open'),
+      });
+      await _load();
+      if (mounted) setState(() => _statusMsg = 'Created assessment "$title".');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create assessment failed: $e');
+    }
+  }
+
+  Future<void> _takeQuizDialog(Map<String, dynamic> assessment) async {
+    List<dynamic> questions = const [];
+    try {
+      questions = jsonDecode(assessment['questionsJson']?.toString() ?? '[]') as List<dynamic>;
+    } catch (_) {}
+    final selected = <int, int>{};
+    String? studentId = _linkedStudents.isNotEmpty ? _linkedStudents.first.id : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('${assessment['title']}'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_linkedStudents.length > 1) ...[
+                    DropdownButtonFormField<String>(
+                      initialValue: studentId,
+                      decoration: const InputDecoration(labelText: 'Student'),
+                      items: _linkedStudents.map((s) => DropdownMenuItem(value: s.id, child: Text(s.fullName))).toList(),
+                      onChanged: (v) => setModal(() => studentId = v),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  ...questions.map((raw) {
+                    final q = (raw as Map).cast<String, dynamic>();
+                    final num = (q['number'] as int?) ?? 1;
+                    final opts = (q['options'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Q$num. ${q['prompt']} (${q['marks'] ?? 1} marks)', style: const TextStyle(fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: List.generate(opts.length, (i) => ChoiceChip(
+                                  label: Text(opts[i]),
+                                  selected: selected[num] == i,
+                                  onSelected: (_) => setModal(() => selected[num] = i),
+                                )),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
               ),
-            )),
-      ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit Quiz')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted || studentId == null) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Submitted quiz "${assessment['title']}" (demo).');
+      return;
+    }
+    try {
+      final answers = selected.entries
+          .map((e) => {'number': e.key, 'selectedOptionIndex': e.value, 'textAnswer': null})
+          .toList();
+      final res = await ref.read(appSessionProvider.notifier).client!.submitAssessment(
+            assessment['id'].toString(),
+            {'studentId': studentId, 'answers': answers},
+          );
+      if (mounted) {
+        setState(() => _statusMsg = 'Quiz submitted! Auto-score: ${res['autoScore'] ?? 'Pending'} / ${assessment['maxScore']} (${res['status']}).');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Submit quiz failed: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = ref.watch(appSessionProvider);
+    final canCreate = session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+    final isParentOrStudent = _isParentOrStudent(session);
+
+    return DefaultTabController(
+      length: 2,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Homework, Assessments & Quizzes', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                if (canCreate)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      OutlinedButton.icon(onPressed: _createAssessmentDialog, icon: const Icon(Icons.quiz_outlined, size: 16), label: const Text('New Quiz')),
+                      FilledButton.icon(onPressed: _createAssignmentDialog, icon: const Icon(Icons.add), label: const Text('New Assignment')),
+                    ],
+                  ),
+              ],
+            ),
+            if (_statusMsg != null) ...[
+              const SizedBox(height: 8),
+              Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+            ],
+            const SizedBox(height: 8),
+            const TabBar(
+              tabs: [
+                Tab(text: 'Homework'),
+                Tab(text: 'Assessments & Quizzes'),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  ListView(
+                    children: _assignments.map((a) => Card(
+                          child: ListTile(
+                            onTap: () => _openSubmissionsDialog(a),
+                            leading: const Icon(Icons.assignment_turned_in_outlined, color: OmegaTheme.primaryNavy),
+                            title: Text('${a['title']}'),
+                            subtitle: Text('Due: ${a['dueDate'] ?? '-'} • Max Score: ${a['maxScore'] ?? '-'} • Tap to view submissions'),
+                            trailing: const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Open'),
+                          ),
+                        )).toList(),
+                  ),
+                  ListView(
+                    children: _assessments.isEmpty
+                        ? const [Padding(padding: EdgeInsets.all(16), child: Text('No assessments or quizzes yet.'))]
+                        : _assessments.map((a) {
+                            final published = a['isPublished'] == true;
+                            return Card(
+                              child: ListTile(
+                                leading: const Icon(Icons.quiz_outlined, color: OmegaTheme.primaryNavy),
+                                title: Text('${a['title']}'),
+                                subtitle: Text('${a['assessmentType']} • Max: ${a['maxScore']} • Weight: ${a['weightagePercent']}% • Due: ${a['dueDate']}'),
+                                trailing: Wrap(
+                                  spacing: 6,
+                                  children: [
+                                    if (canCreate && !published)
+                                      FilledButton(
+                                        onPressed: () async {
+                                          if (!_isLive) {
+                                            setState(() => a['isPublished'] = true);
+                                            return;
+                                          }
+                                          await ref.read(appSessionProvider.notifier).client!.publishAssessment(a['id'].toString());
+                                          await _load();
+                                        },
+                                        child: const Text('Publish'),
+                                      ),
+                                    if (isParentOrStudent && published)
+                                      FilledButton(
+                                        onPressed: () => _takeQuizDialog(a),
+                                        child: const Text('Take Quiz'),
+                                      ),
+                                    StatusIndicatorBadge(
+                                      level: published ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
+                                      label: published ? 'Published' : 'Draft',
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                          }).toList(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

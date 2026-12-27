@@ -462,6 +462,163 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  Future<void> _runServiceInvoicesDialog({required bool isHostel}) async {
+    final label = isHostel ? 'Hostel Boarders' : 'Bus / Van Riders';
+    final periodCtrl = TextEditingController(
+      text: '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-${isHostel ? 'HST' : 'TRN'}',
+    );
+    final dueCtrl = TextEditingController(
+      text: DateTime.now().add(const Duration(days: 15)).toIso8601String().substring(0, 10),
+    );
+    String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('Bill Active $label'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_academicYears.isNotEmpty)
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: yearId,
+                  decoration: const InputDecoration(labelText: 'Academic Year'),
+                  items: _academicYears.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
+                  onChanged: (v) => setModal(() => yearId = v),
+                ),
+              const SizedBox(height: 8),
+              TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (e.g. 2026-04-HST)')),
+              const SizedBox(height: 8),
+              TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Generate Invoices')),
+          ],
+        ),
+      ),
+    );
+    final period = periodCtrl.text.trim();
+    final due = dueCtrl.text.trim();
+    periodCtrl.dispose();
+    dueCtrl.dispose();
+    if (ok != true || !mounted || period.isEmpty) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Generated $label invoices for $period (demo).');
+      return;
+    }
+    if (yearId == null) {
+      setState(() => _statusMsg = 'No academic year configured.');
+      return;
+    }
+    try {
+      final client = ref.read(appSessionProvider.notifier).client!;
+      final payload = {'academicYearId': yearId, 'billingPeriod': period, 'dueDate': due, 'previewOnly': false};
+      final res = isHostel ? await client.runHostelInvoiceRun(payload) : await client.runTransportInvoiceRun(payload);
+      await _loadAll();
+      if (mounted) {
+        setState(() => _statusMsg = '$label run: ${res['createdInvoices']} invoice(s), posted ${formatInr((res['totalPosted'] as num?) ?? 0)}.');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = '$label invoice run failed: $e');
+    }
+  }
+
+  Future<void> _createAdHocInvoiceDialog() async {
+    final periodCtrl = TextEditingController(
+      text: '${DateTime.now().year}-ADHOC-${DateTime.now().millisecondsSinceEpoch % 10000}',
+    );
+    final amountCtrl = TextEditingController(text: '500');
+    final dueCtrl = TextEditingController(
+      text: DateTime.now().add(const Duration(days: 15)).toIso8601String().substring(0, 10),
+    );
+    final descCtrl = TextEditingController();
+    String? studentId = _selectedStudentId ?? (_students.isNotEmpty ? _students.first.id : null);
+    String? headId = _feeHeads.isNotEmpty ? _feeHeads.first['id'].toString() : null;
+    String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('New Ad-Hoc Student Invoice'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_students.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: studentId,
+                    decoration: const InputDecoration(labelText: 'Student'),
+                    items: _students.map((s) => DropdownMenuItem(value: s.id, child: Text('${s.admissionNumber} • ${s.fullName}', overflow: TextOverflow.ellipsis))).toList(),
+                    onChanged: (v) => setModal(() => studentId = v),
+                  ),
+                if (_feeHeads.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: headId,
+                    decoration: const InputDecoration(labelText: 'Fee Head'),
+                    items: _feeHeads.map((h) => DropdownMenuItem(value: h['id'].toString(), child: Text('${h['code']} • ${h['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => headId = v),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period')),
+                const SizedBox(height: 8),
+                TextField(controller: amountCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Amount (INR)')),
+                const SizedBox(height: 8),
+                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                const SizedBox(height: 8),
+                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description (optional)')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Issue Invoice')),
+          ],
+        ),
+      ),
+    );
+    final period = periodCtrl.text.trim();
+    final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+    final due = dueCtrl.text.trim();
+    final desc = descCtrl.text.trim();
+    periodCtrl.dispose();
+    amountCtrl.dispose();
+    dueCtrl.dispose();
+    descCtrl.dispose();
+    if (ok != true || !mounted || studentId == null || headId == null || amount <= 0) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Issued ad-hoc invoice ${formatInr(amount)} (demo).');
+      return;
+    }
+    if (yearId == null) {
+      setState(() => _statusMsg = 'No academic year configured.');
+      return;
+    }
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.createAdHocInvoice({
+        'studentId': studentId,
+        'academicYearId': yearId,
+        'feeHeadId': headId,
+        'billingPeriod': period,
+        'amount': amount,
+        'dueDate': due,
+        if (desc.isNotEmpty) 'description': desc,
+      });
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Issued ad-hoc invoice ${res['invoiceNumber']} for ${formatInr(amount)}.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Ad-hoc invoice failed: $e');
+    }
+  }
+
   Future<void> _closeCashSessionDialog(String sessionId) async {
     final countedCtrl = TextEditingController(text: '0');
     final notesCtrl = TextEditingController();
@@ -795,6 +952,45 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                   title: Text('${h['code']} • ${h['name']}'),
                                 )),
                           ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Service-Scoped & Ad-Hoc Billing', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Bills only actively allocated hostel boarders or transport riders at their assigned room/route rate.',
+                                style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  OutlinedButton.icon(
+                                    onPressed: () => _runServiceInvoicesDialog(isHostel: true),
+                                    icon: const Icon(Icons.hotel_outlined, size: 16),
+                                    label: const Text('Bill Hostel Boarders'),
+                                  ),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _runServiceInvoicesDialog(isHostel: false),
+                                    icon: const Icon(Icons.directions_bus_outlined, size: 16),
+                                    label: const Text('Bill Bus / Van Riders'),
+                                  ),
+                                  FilledButton.icon(
+                                    onPressed: _createAdHocInvoiceDialog,
+                                    icon: const Icon(Icons.post_add_outlined, size: 16),
+                                    label: const Text('Ad-Hoc Student Invoice'),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       const SizedBox(height: 12),

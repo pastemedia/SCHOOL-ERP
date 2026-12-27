@@ -414,4 +414,77 @@ void main() {
     expect(refreshCalls, 1);
     expect(targetCalls, 2);
   });
+
+  test('calls Milestone 11 attachment, service billing, question paper, and assessment endpoints', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/attachments/att-1' || opts.path == '/api/v1/question-papers/qp-1/pdf') {
+        return ResponseBody.fromBytes(
+          utf8.encode('%PDF-1.4'),
+          200,
+          headers: {'content-type': ['application/pdf']},
+        );
+      }
+      if (opts.path == '/api/v1/question-papers' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'qp-1', 'paperCode': 'QP-2026-00001', 'title': 'Math Mid-Term'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/assessments' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'asm-1', 'title': 'Unit 1 Quiz', 'isPublished': true}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/assessments/asm-1/attempts') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'at-1', 'autoScore': 10, 'finalScore': 10}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'ok': true, 'path': opts.path, 'createdInvoices': 1, 'status': 'Approved'}),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+    client.setTokens('tok', 'ref');
+
+    final attBytes = await client.downloadAttachment('att-1');
+    expect(attBytes, isNotEmpty);
+
+    final hst = await client.runHostelInvoiceRun({'academicYearId': 'ay1', 'billingPeriod': '2026-04-HST'});
+    expect(hst['createdInvoices'], 1);
+
+    final trn = await client.runTransportInvoiceRun({'academicYearId': 'ay1', 'billingPeriod': '2026-04-TRN'});
+    expect(trn['createdInvoices'], 1);
+
+    final adhoc = await client.createAdHocInvoice({'studentId': 's1', 'amount': 500});
+    expect(adhoc['ok'], isTrue);
+
+    final papers = await client.getQuestionPapers();
+    expect(papers.single['paperCode'], 'QP-2026-00001');
+    final createdPaper = await client.createQuestionPaper({'title': 'Math'});
+    expect(createdPaper['ok'], isTrue);
+    final approvedPaper = await client.approveQuestionPaper('qp-1', releaseToStudents: true);
+    expect(approvedPaper['status'], 'Approved');
+    final qpPdf = await client.downloadQuestionPaperPdf('qp-1');
+    expect(qpPdf, isNotEmpty);
+
+    final assessments = await client.getAssessments();
+    expect(assessments.single['title'], 'Unit 1 Quiz');
+    await client.createAssessment({'title': 'Quiz 2'});
+    await client.publishAssessment('asm-1');
+    await client.submitAssessment('asm-1', {'studentId': 's1', 'answers': []});
+    final attempts = await client.getAssessmentAttempts('asm-1');
+    expect(attempts.single['autoScore'], 10);
+    await client.gradeAssessmentAttempt('at-1', {'finalScore': 9.5});
+  });
 }
