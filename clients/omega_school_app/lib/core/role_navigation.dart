@@ -50,6 +50,7 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
       OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
       OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
       OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
+      OmegaNavItem(label: l10n.t('smartboards'), icon: Icons.co_present_outlined, route: '/smartboards'),
       OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
       OmegaNavItem(label: l10n.t('myStaffPortal'), icon: Icons.badge_outlined, route: '/staff-self-service'),
     ];
@@ -94,6 +95,7 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     const OmegaNavItem(label: 'School office', icon: Icons.apartment_outlined, route: '/office'),
     OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.domain_outlined, route: '/campus'),
     OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
+      OmegaNavItem(label: l10n.t('smartboards'), icon: Icons.co_present_outlined, route: '/smartboards'),
     OmegaNavItem(label: l10n.t('documents'), icon: Icons.badge_outlined, route: '/documents'),
     OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
     OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),

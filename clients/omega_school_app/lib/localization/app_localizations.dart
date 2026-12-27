@@ -61,6 +61,7 @@ class AppLocalizations {
       'hrPayroll': 'HR & Payroll',
       'campusOps': 'Campus Ops',
       'homework': 'Homework',
+      'smartboards': 'Smartboards',
       'myStaffPortal': 'My Leave & Pay',
     },
     'hi': {
@@ -90,6 +91,7 @@ class AppLocalizations {
       'hrPayroll': 'स्टाफ एवं वेतन',
       'campusOps': 'परिसर सेवाएँ',
       'homework': 'गृहकार्य',
+      'smartboards': 'स्मार्टबोर्ड',
       'myStaffPortal': 'मेरा अवकाश व वेतन',
     },
     'mni': {
@@ -119,6 +121,7 @@ class AppLocalizations {
       'hrPayroll': 'স্টাফ অমসুং পে-রোল',
       'campusOps': 'কেম্পস ওপস',
       'homework': 'হোমৱার্ক',
+      'smartboards': 'স্মার্টবোর্ড',
       'myStaffPortal': 'ঐগী ছুটি অমসুং তোলোব',
     },
     'mni_Mtei': {
@@ -148,6 +151,7 @@ class AppLocalizations {
       'hrPayroll': 'ꯁ꯭ꯇꯥꯐ ꯑꯃꯁꯨꯡ ꯄꯦꯔꯣꯜ',
       'campusOps': 'ꯀꯦꯝꯄꯁ ꯑꯣꯞꯁ',
       'homework': 'ꯍꯣꯝꯋꯥꯔ꯭ꯛ',
+      'smartboards': 'ꯁ꯭ꯃꯥꯔꯠꯕꯣꯔ꯭ꯗ',
       'myStaffPortal': 'ꯑꯩꯒꯤ ꯂꯤꯚ ꯑꯃꯁꯨꯡ ꯄꯦ',
     },
   };

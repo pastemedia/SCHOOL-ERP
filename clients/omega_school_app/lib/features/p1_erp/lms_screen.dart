@@ -1,4 +1,5 @@
 import 'package:url_launcher/url_launcher.dart';
+import '../smartboards/smartboards.dart';
 import 'transcript.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/files/file_saver.dart';
@@ -817,6 +818,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         subtitle:Text("${l['competency']} • ${l['plannedDate']??'Self-paced'}${author?' • ${l['completions']} completed':''}"),
         expandedCrossAxisAlignment:CrossAxisAlignment.start,
         children:[
+          if(author && l['locked']!=true && ref.read(appSessionProvider).hasAnyRole(['Teacher','Principal','SchoolAdmin']))
+            OutlinedButton.icon(icon:const Icon(Icons.co_present_outlined),label:const Text('Present on smartboard'),
+              onPressed:()=>openBoard(context,title:l['title'].toString(),lesson:l['content']?.toString()??'')),
           SelectableText(l['content']?.toString()??''),
           if((l['resourceUrl']??'').toString().isNotEmpty)
             FilledButton.tonalIcon(icon:const Icon(Icons.open_in_new), label:Text(l['competency']=='Live class'?'Join live class':'Open resource'),

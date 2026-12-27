@@ -1,3 +1,4 @@
+import 'package:omega_school_app/features/smartboards/smartboards.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -224,6 +225,9 @@ void main() {
     expect(adminRoutes, contains('/hr-payroll'));
     expect(adminRoutes, contains('/campus'));
     expect(adminRoutes, contains('/lms'));
+    for (final role in ['Teacher','Principal','SchoolAdmin','Guardian','Student','Auditor']) {
+      expect(buildRoleNavItems([role], l10n).any((e)=>e.route=='/smartboards'), ['Teacher','Principal','SchoolAdmin'].contains(role));
+    }
     expect(adminRoutes, contains('/server'));
     expect(adminRoutes, contains('/fees'));
   });
@@ -281,6 +285,7 @@ void main() {
       'Office': const OfficeScreen(),
       'CampusOps': const CampusOpsScreen(),
       'Lms': const LmsScreen(),
+      'Smartboards': const Smartboards(),
       'Documents': const DocumentsScreen(),
       'Notices': const NoticesScreen(),
       'Reports': const ReportsScreen(),

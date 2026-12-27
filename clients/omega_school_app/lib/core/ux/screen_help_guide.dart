@@ -111,6 +111,15 @@ ScreenGuide guideForRoute(String route) {
           'Active hostel and transport assignments power accurate monthly fee runs.',
         ],
       ),
+    '/smartboards' => const ScreenGuide(
+        title: 'Smartboards',
+        summary: 'Teach on a connected screen using a pen, touch or mouse.',
+        steps: [
+          'Open a blank board or choose Present on smartboard inside a course lesson.',
+          'Use Ctrl+Z to undo, Ctrl+Y to redo and Ctrl+S to export the current page.',
+          'Export each page before closing. Boards stay in memory only.',
+        ],
+      ),
     '/lms' => const ScreenGuide(
         title: 'Homework & Assessments',
         summary: 'Assign homework, run auto-graded MCQ quizzes, and grade submissions.',
@@ -187,6 +196,7 @@ List<String> keywordsForRoute(String route) {
     '/hr-payroll' => ['staff', 'employee', 'salary', 'payroll', 'payslip', 'leave', 'hr'],
     '/staff-self-service' => ['my leave', 'my payslip', 'salary slip', 'teacher portal'],
     '/campus' || '/campus-transport' => ['library', 'book', 'loan', 'bus', 'van', 'route', 'vehicle', 'inventory', 'stock', 'hostel', 'room', 'bed'],
+    '/smartboards' => ['whiteboard', 'draw', 'present', 'classroom'],
     '/lms' => ['homework', 'assignment', 'quiz', 'assessment', 'mcq', 'test', 'submission'],
     '/documents' => ['template', 'html', 'print', 'pdf', 'receipt format'],
     '/notices' => ['notice', 'announcement', 'circular', 'message', 'acknowledge'],
