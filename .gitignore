@@ -1,0 +1,66 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+coverage/
+*.trx
+*.coverage
+publish/
+out/
+
+# Flutter / Dart
+.dart_tool/
+.packages
+.pub/
+build/
+**/android/.gradle/
+**/android/captures/
+**/android/local.properties
+**/android/key.properties
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/ephemeral/
+**/linux/flutter/ephemeral/
+**/macos/Flutter/ephemeral/
+**/windows/flutter/ephemeral/
+coverage/
+
+# Installer staged external binaries (fetched via scripts/fetch-offline-bundle.ps1)
+deployment/installer/staged/
+deployment/installer/Output/
+*.exe
+*.msi
+*.dll
+*.zip
+!deployment/installer/bundle-manifest.json
+
+# Secrets & local runtime data
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+*.jks
+*.keystore
+*.db
+*.sqlite
+*.sqlite3
+*.backup
+*.dump
+OmegaBackups/
+omega-data/
+
+# IDE & OS
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,74 @@
+name: CI Windows Packaging
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  windows-build:
+    name: Windows Binaries & Inno Setup Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Publish self-contained win-x64 backend & deployment tools
+        shell: pwsh
+        run: |
+          dotnet restore OmegaSchool.sln
+          dotnet publish server/OmegaSchool.Api -c Release -r win-x64 --self-contained true -o deployment/installer/staged/api
+          dotnet publish server/OmegaSchool.Worker -c Release -r win-x64 --self-contained true -o deployment/installer/staged/worker
+          dotnet publish deployment/installer/OmegaSchool.InstallerHelper -c Release -r win-x64 --self-contained true -o deployment/installer/staged/helper
+          dotnet publish deployment/service_manager/OmegaSchool.ServerManager -c Release -r win-x64 --self-contained true -o deployment/installer/staged/manager
+          dotnet publish deployment/updater/OmegaSchool.Updater -c Release -r win-x64 --self-contained true -o deployment/installer/staged/updater
+          dotnet publish deployment/recovery/OmegaSchool.Recovery -c Release -r win-x64 --self-contained true -o deployment/installer/staged/recovery
+          Copy-Item -Recurse -Force packages/report_templates deployment/installer/staged/report_templates
+          Copy-Item -Force THIRD_PARTY_NOTICES.md deployment/installer/staged/THIRD_PARTY_NOTICES.md
+          Copy-Item -Force LICENSE deployment/installer/staged/LICENSE
+
+      - name: Build Flutter Windows Client
+        working-directory: clients/omega_school_app
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
+          Copy-Item -Recurse -Force build/windows/x64/runner/Release ../../deployment/installer/staged/client
+
+      - name: Install Inno Setup & compile staging installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAllowMinimalStaging=1 deployment/installer/OmegaSchoolERP.iss
+
+      - name: Generate SHA-256 manifest
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem deployment/installer/Output -File
+          $manifest = foreach ($f in $files) {
+            [pscustomobject]@{
+              file = $f.Name
+              sizeBytes = $f.Length
+              sha256 = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 3 | Set-Content deployment/installer/Output/checksums.json
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-school-erp-windows-x64
+          path: deployment/installer/Output/*

@@ -1,0 +1,84 @@
+name: CI Linux
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  backend:
+    name: Backend Build & Tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install postgresql-client and Chrome fallback deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Restore
+        run: dotnet restore OmegaSchool.sln
+
+      - name: Build Release
+        run: dotnet build OmegaSchool.sln -c Release --no-restore
+
+      - name: Run Unit Tests
+        run: dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Unit" --logger "trx;LogFileName=unit.trx"
+
+      - name: Run Integration Tests (Testcontainers PostgreSQL)
+        run: dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Integration" --logger "trx;LogFileName=integration.trx"
+
+      - name: Cross-compile win-x64 self-contained smoke check
+        run: |
+          dotnet publish server/OmegaSchool.Api -c Release -r win-x64 --self-contained true -o out/win-x64/api
+          dotnet publish deployment/installer/OmegaSchool.InstallerHelper -c Release -r win-x64 --self-contained true -o out/win-x64/installer-helper
+          dotnet publish deployment/service_manager/OmegaSchool.ServerManager -c Release -r win-x64 --self-contained true -o out/win-x64/server-manager
+          dotnet publish deployment/updater/OmegaSchool.Updater -c Release -r win-x64 --self-contained true -o out/win-x64/updater
+          dotnet publish deployment/recovery/OmegaSchool.Recovery -c Release -r win-x64 --self-contained true -o out/win-x64/recovery
+
+  flutter:
+    name: Flutter Analyze, Test & Builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Design system checks
+        working-directory: packages/design_system
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Typed Dart API client checks
+        working-directory: packages/generated_dart_client
+        run: |
+          dart pub get
+          dart analyze
+
+      - name: App dependencies & checks
+        working-directory: clients/omega_school_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build web --release
+          flutter build apk --debug
