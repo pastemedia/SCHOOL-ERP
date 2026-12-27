@@ -348,12 +348,149 @@ public sealed class SecurityHardeningIntegrationTests : IAsyncLifetime
         Assert.Contains("BackupCreated", auditListText);
         Assert.Contains("MfaEnabled", auditListText);
 
+        // 6c. Milestone 10 security audit regressions
+        var adminJobResp = await _client.PostAsJsonAsync("/api/v1/reports/jobs", new { reportType = "FeeDues", format = "csv" });
+        Assert.Equal(HttpStatusCode.Accepted, adminJobResp.StatusCode);
+        var adminJobId = (await adminJobResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("jobId").GetGuid();
+
+        var openCashResp = await _client.PostAsJsonAsync("/api/v1/finance/cash-sessions/open", new { openingCash = 100m });
+        Assert.Equal(HttpStatusCode.Created, openCashResp.StatusCode);
+        var cashSessionId = (await openCashResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var createGuardianResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Audit Guardian",
+            email = "auditguardian@omega.test",
+            password = "Password123",
+            roles = new[] { "Guardian" }
+        });
+        createGuardianResp.EnsureSuccessStatusCode();
+
+        using var guardianClient = _factory.CreateClient();
+        var gLogin = await guardianClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            userNameOrEmail = "auditguardian@omega.test",
+            password = "Password123"
+        });
+        Assert.Equal(HttpStatusCode.OK, gLogin.StatusCode);
+        var gToken = (await gLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+        guardianClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", gToken);
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync($"/api/v1/jobs/{adminJobId}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync($"/api/v1/jobs/{adminJobId}/download")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.PostAsJsonAsync($"/api/v1/finance/cash-sessions/{cashSessionId}/close", new { countedCash = 100m, notes = "hijack" })).StatusCode);
+        using (var gUpload = BuildUploadContent("g.png", "image/png", validPng))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.PostAsync("/api/v1/attachments", gUpload)).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync("/api/v1/numbering-sequences")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync("/api/v1/templates")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync("/api/v1/teacher-assignments")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync("/api/v1/inventory/items")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync("/api/v1/hostel/buildings")).StatusCode);
+
+        // Acknowledge non-existent notice returns 404
+        var missingAck = await _client.PostAsJsonAsync($"/api/v1/notices/{Guid.NewGuid()}/acknowledge", new { });
+        Assert.Equal(HttpStatusCode.NotFound, missingAck.StatusCode);
+
+        // Sync commands respect non-default sessionSlot and reject locked sessions
+        Guid secYearId, secGradeId, secId, schoolId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            schoolId = (await db.Schools.FirstAsync()).Id;
+            var ay = await db.AcademicYears.FirstAsync(x => x.SchoolId == schoolId);
+            secYearId = ay.Id;
+            var grade = new OmegaSchool.Domain.School.GradeLevel { SchoolId = schoolId, Code = "G1", Name = "Grade 1", SortOrder = 1 };
+            db.GradeLevels.Add(grade);
+            await db.SaveChangesAsync();
+            secGradeId = grade.Id;
+            var section = new OmegaSchool.Domain.School.Section { SchoolId = schoolId, AcademicYearId = secYearId, GradeLevelId = secGradeId, Name = "A" };
+            db.Sections.Add(section);
+            await db.SaveChangesAsync();
+            secId = section.Id;
+        }
+
+        var syncAfternoon = await _client.PostAsJsonAsync("/api/v1/sync/commands", new
+        {
+            deviceId = Guid.NewGuid(),
+            commands = new[]
+            {
+                new
+                {
+                    clientCommandId = Guid.NewGuid(),
+                    commandType = "AttendanceBatch",
+                    baseVersion = 0,
+                    payload = new
+                    {
+                        sectionId = secId,
+                        sessionDate = "2026-04-20",
+                        academicYearId = secYearId,
+                        sessionSlot = "Afternoon",
+                        items = Array.Empty<object>()
+                    }
+                }
+            }
+        });
+        syncAfternoon.EnsureSuccessStatusCode();
+        var afternoonJson = await syncAfternoon.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Accepted", afternoonJson.GetProperty("results")[0].GetProperty("status").GetString());
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var afternoonSession = await db.AttendanceSessions.FirstAsync(s => s.SectionId == secId && s.SessionSlot == "Afternoon");
+            afternoonSession.IsLocked = true;
+            await db.SaveChangesAsync();
+        }
+
+        var syncLocked = await _client.PostAsJsonAsync("/api/v1/sync/commands", new
+        {
+            deviceId = Guid.NewGuid(),
+            commands = new[]
+            {
+                new
+                {
+                    clientCommandId = Guid.NewGuid(),
+                    commandType = "AttendanceBatch",
+                    baseVersion = 0,
+                    payload = new
+                    {
+                        sectionId = secId,
+                        sessionDate = "2026-04-20",
+                        academicYearId = secYearId,
+                        sessionSlot = "Afternoon",
+                        items = Array.Empty<object>()
+                    }
+                }
+            }
+        });
+        syncLocked.EnsureSuccessStatusCode();
+        var lockedResult = (await syncLocked.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0];
+        Assert.Equal("Conflict", lockedResult.GetProperty("status").GetString());
+        Assert.Equal("SessionLocked", lockedResult.GetProperty("reason").GetString());
+
+        // TLS cert pin matches full DER SHA-256 lowercase hex
+        var (tlsCert, tlsPin) = OmegaSchool.Api.Middleware.LanTlsCertificateManager.LoadOrCreateServerCert(Path.Combine(_dataDir, "tls-test"));
+        using (tlsCert)
+        {
+            Assert.Equal(64, tlsPin.Length);
+            Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(tlsCert.RawData)), tlsPin);
+        }
+
+        // Concurrent audit writes preserve an intact hash chain
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async i =>
+        {
+            var r = await _client.PostAsJsonAsync("/api/v1/reports/jobs", new { reportType = "FeeDues", format = "csv" });
+            Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        }));
+
         // 7. Audit hash-chain verification & tamper detection
         var chainOkResp = await _client.GetAsync("/api/v1/audit-events/verify-chain");
         Assert.Equal(HttpStatusCode.OK, chainOkResp.StatusCode);
         var chainOkJson = await chainOkResp.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(chainOkJson.GetProperty("valid").GetBoolean(), chainOkJson.GetProperty("message").GetString());
-        Assert.True(chainOkJson.GetProperty("totalEvents").GetInt32() >= 2);
+        Assert.True(chainOkJson.GetProperty("totalEvents").GetInt32() >= 10);
 
         Guid tamperedId;
         using (var scope = _factory.Services.CreateScope())

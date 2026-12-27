@@ -175,7 +175,22 @@ public static class SchoolAndAdmissionsEndpoints
         });
 
         api.MapGet("/teacher-assignments", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.TeacherAssignments.AsNoTracking().Where(t => t.SchoolId == current.SchoolId && t.IsActive).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.AdmissionClerk,
+                RoleNames.Teacher,
+                RoleNames.Accountant,
+                RoleNames.Cashier,
+                RoleNames.Librarian,
+                RoleNames.TransportClerk,
+                RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+            return Results.Ok(await db.TeacherAssignments.AsNoTracking().Where(t => t.SchoolId == current.SchoolId && t.IsActive).ToListAsync());
+        });
 
         api.MapPost("/teacher-assignments", async (CreateTeacherAssignmentRequest req, ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
@@ -198,7 +213,18 @@ public static class SchoolAndAdmissionsEndpoints
         });
 
         api.MapGet("/numbering-sequences", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.NumberingSequences.AsNoTracking().Where(n => n.SchoolId == current.SchoolId).OrderBy(n => n.SequenceKey).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.Accountant,
+                RoleNames.AdmissionClerk,
+                RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+            return Results.Ok(await db.NumberingSequences.AsNoTracking().Where(n => n.SchoolId == current.SchoolId).OrderBy(n => n.SequenceKey).ToListAsync());
+        });
 
         // Users & Roles
         api.MapGet("/users", async (ICurrentUserContext current, OmegaSchoolDbContext db, UserManager<AppUser> userManager) =>

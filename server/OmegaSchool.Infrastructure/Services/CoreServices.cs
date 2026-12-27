@@ -1,7 +1,9 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using OmegaSchool.Application.Common;
 using OmegaSchool.Domain.Common;
@@ -139,12 +141,23 @@ public sealed class LocalAttachmentStore : IAttachmentStore
         }
 
         using var ms = new MemoryStream();
-        await stream.CopyToAsync(ms, ct);
-        var bytes = ms.ToArray();
-        if (bytes.Length == 0 || bytes.Length > MaxBytes)
+        var buffer = new byte[81920];
+        long totalRead = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct)) > 0)
+        {
+            totalRead += read;
+            if (totalRead > MaxBytes)
+            {
+                throw DomainException.Validation($"Attachment size must be between 1 byte and {MaxBytes / (1024 * 1024)} MB.");
+            }
+            ms.Write(buffer, 0, read);
+        }
+        if (totalRead == 0)
         {
             throw DomainException.Validation($"Attachment size must be between 1 byte and {MaxBytes / (1024 * 1024)} MB.");
         }
+        var bytes = ms.ToArray();
 
         // Magic-byte validation for binaries
         if (!ValidateMagicBytes(ext, bytes))
@@ -237,7 +250,8 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
             var chromePath = ResolveChromeExecutable();
             if (chromePath is not null)
             {
-                return await RenderWithHeadlessChromeCliAsync(chromePath, renderedHtml, ct);
+                var pagedHtml = InjectPageCss(renderedHtml, pageSize, landscape, customWidthMm, customHeightMm);
+                return await RenderWithHeadlessChromeCliAsync(chromePath, pagedHtml, ct);
             }
 
             _logger.LogWarning("Chromium executable not found; using Playwright runtime fallback.");
@@ -270,6 +284,20 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
         {
             RenderSemaphore.Release();
         }
+    }
+
+    private static string InjectPageCss(string html, string pageSize, bool landscape, string? customWidthMm, string? customHeightMm)
+    {
+        var sizeSpec = (!string.IsNullOrWhiteSpace(customWidthMm) && !string.IsNullOrWhiteSpace(customHeightMm))
+            ? $"{customWidthMm}mm {customHeightMm}mm"
+            : $"{(string.IsNullOrWhiteSpace(pageSize) ? "A4" : pageSize)}{(landscape ? " landscape" : string.Empty)}";
+        var styleTag = $"<style>@page {{ size: {sizeSpec}; }}</style>";
+        var headClose = html.IndexOf("</head>", StringComparison.OrdinalIgnoreCase);
+        if (headClose >= 0)
+        {
+            return html.Insert(headClose, styleTag);
+        }
+        return styleTag + html;
     }
 
     private static string? ResolveChromeExecutable()
@@ -316,7 +344,7 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
             psi.ArgumentList.Add("--disable-background-networking");
             psi.ArgumentList.Add("--disable-sync");
             psi.ArgumentList.Add("--no-pdf-header-footer");
-            psi.ArgumentList.Add("--host-resolver-rules=MAP * 127.0.0.1");
+            psi.ArgumentList.Add("--host-resolver-rules=MAP * ~NOTFOUND");
             psi.ArgumentList.Add($"--print-to-pdf={pdfFile}");
             psi.ArgumentList.Add(new Uri(htmlFile).AbsoluteUri);
 
@@ -353,6 +381,7 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
 
 public sealed class AuditService : IAuditService
 {
+    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> SchoolLocks = new();
     private readonly OmegaSchoolDbContext _db;
     private readonly ICurrentUserContext _current;
 
@@ -372,33 +401,42 @@ public sealed class AuditService : IAuditService
         CancellationToken ct = default)
     {
         var schoolId = _current.SchoolId;
-        var prevHash = await _db.AuditEvents
-            .Where(a => a.SchoolId == schoolId)
-            .OrderByDescending(a => a.OccurredAtUtc)
-            .ThenByDescending(a => a.Id)
-            .Select(a => a.EntryHash)
-            .FirstOrDefaultAsync(ct) ?? "GENESIS";
-
-        var now = DateTimeOffset.UtcNow;
-        var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
-
-        var evt = new AuditEvent
+        var gate = SchoolLocks.GetOrAdd(schoolId, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            SchoolId = schoolId,
-            ActorUserId = _current.IsAuthenticated ? _current.UserId : null,
-            ActorName = _current.IsAuthenticated ? _current.UserName : "system",
-            Action = action,
-            ResourceType = resourceType,
-            ResourceId = resourceId,
-            Outcome = outcome,
-            Reason = reason,
-            TraceId = _current.TraceId,
-            DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
-            OccurredAtUtc = normalizedUtc
-        };
-        evt.ComputeHash(prevHash);
-        _db.AuditEvents.Add(evt);
-        await _db.SaveChangesAsync(ct);
+            var prevHash = await _db.AuditEvents
+                .Where(a => a.SchoolId == schoolId)
+                .OrderByDescending(a => a.OccurredAtUtc)
+                .ThenByDescending(a => a.Id)
+                .Select(a => a.EntryHash)
+                .FirstOrDefaultAsync(ct) ?? "GENESIS";
+
+            var now = DateTimeOffset.UtcNow;
+            var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
+
+            var evt = new AuditEvent
+            {
+                SchoolId = schoolId,
+                ActorUserId = _current.IsAuthenticated ? _current.UserId : null,
+                ActorName = _current.IsAuthenticated ? _current.UserName : "system",
+                Action = action,
+                ResourceType = resourceType,
+                ResourceId = resourceId,
+                Outcome = outcome,
+                Reason = reason,
+                TraceId = _current.TraceId,
+                DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
+                OccurredAtUtc = normalizedUtc
+            };
+            evt.ComputeHash(prevHash);
+            _db.AuditEvents.Add(evt);
+            await _db.SaveChangesAsync(ct);
+        }
+        finally
+        {
+            gate.Release();
+        }
     }
 }
 
@@ -443,6 +481,7 @@ public sealed class ChangeFeedWriter : IChangeFeedWriter
 
 public sealed class NumberingService : INumberingService
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> SequenceLocks = new(StringComparer.Ordinal);
     private readonly OmegaSchoolDbContext _db;
 
     public NumberingService(OmegaSchoolDbContext db)
@@ -452,25 +491,110 @@ public sealed class NumberingService : INumberingService
 
     public async Task<string> NextAsync(Guid schoolId, string sequenceKey, int? year = null, CancellationToken ct = default)
     {
-        var seq = await _db.NumberingSequences
-            .FirstOrDefaultAsync(s => s.SchoolId == schoolId && s.SequenceKey == sequenceKey, ct);
-        if (seq is null)
+        var gate = SequenceLocks.GetOrAdd($"{schoolId:N}:{sequenceKey}", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
         {
-            seq = new Domain.School.NumberingSequence
+            var effectiveYear = year ?? DateTime.UtcNow.Year;
+            if (_db.Database.IsNpgsql())
             {
-                SchoolId = schoolId,
-                SequenceKey = sequenceKey,
-                Prefix = $"{sequenceKey.ToUpperInvariant()}-",
-                PaddingLength = 5,
-                IncludeYear = true,
-                NextValue = 1
-            };
-            _db.NumberingSequences.Add(seq);
-        }
+                var conn = _db.Database.GetDbConnection();
+                var openedHere = conn.State != System.Data.ConnectionState.Open;
+                if (openedHere)
+                {
+                    await conn.OpenAsync(ct);
+                }
+                try
+                {
+                    var dbTx = _db.Database.CurrentTransaction?.GetDbTransaction();
+                    var nowUtc = DateTimeOffset.UtcNow;
 
-        var value = seq.FormatNext(year ?? DateTime.UtcNow.Year);
-        await _db.SaveChangesAsync(ct);
-        return value;
+                    await using (var insertCmd = conn.CreateCommand())
+                    {
+                        insertCmd.Transaction = dbTx;
+                        insertCmd.CommandText = """
+                            INSERT INTO school.numbering_sequences
+                                ("Id", "SchoolId", "SequenceKey", "Prefix", "PaddingLength", "NextValue", "IncludeYear", "RowVersion", "CreatedAtUtc", "UpdatedAtUtc")
+                            VALUES
+                                (@id, @schoolId, @seqKey, @prefix, 5, 1, TRUE, 0, @now, @now)
+                            ON CONFLICT ("SchoolId", "SequenceKey") DO NOTHING
+                            """;
+                        AddParam(insertCmd, "id", Guid.NewGuid());
+                        AddParam(insertCmd, "schoolId", schoolId);
+                        AddParam(insertCmd, "seqKey", sequenceKey);
+                        AddParam(insertCmd, "prefix", $"{sequenceKey.ToUpperInvariant()}-");
+                        AddParam(insertCmd, "now", nowUtc);
+                        await insertCmd.ExecuteNonQueryAsync(ct);
+                    }
+
+                    await using var updateCmd = conn.CreateCommand();
+                    updateCmd.Transaction = dbTx;
+                    updateCmd.CommandText = """
+                        UPDATE school.numbering_sequences
+                        SET "NextValue" = "NextValue" + 1,
+                            "RowVersion" = "RowVersion" + 1,
+                            "UpdatedAtUtc" = @now
+                        WHERE "SchoolId" = @schoolId AND "SequenceKey" = @seqKey
+                        RETURNING "NextValue" - 1, "Prefix", "Suffix", "PaddingLength", "IncludeYear"
+                        """;
+                    AddParam(updateCmd, "schoolId", schoolId);
+                    AddParam(updateCmd, "seqKey", sequenceKey);
+                    AddParam(updateCmd, "now", nowUtc);
+
+                    await using var reader = await updateCmd.ExecuteReaderAsync(ct);
+                    if (await reader.ReadAsync(ct))
+                    {
+                        var current = reader.GetInt64(0);
+                        var prefix = reader.GetString(1);
+                        var suffix = reader.IsDBNull(2) ? null : reader.GetString(2);
+                        var padding = reader.GetInt32(3);
+                        var includeYear = reader.GetBoolean(4);
+                        var padded = current.ToString().PadLeft(padding, '0');
+                        var yearPart = includeYear ? $"{effectiveYear}-" : string.Empty;
+                        return $"{prefix}{yearPart}{padded}{suffix}";
+                    }
+                }
+                finally
+                {
+                    if (openedHere)
+                    {
+                        await conn.CloseAsync();
+                    }
+                }
+            }
+
+            var seq = await _db.NumberingSequences
+                .FirstOrDefaultAsync(s => s.SchoolId == schoolId && s.SequenceKey == sequenceKey, ct);
+            if (seq is null)
+            {
+                seq = new Domain.School.NumberingSequence
+                {
+                    SchoolId = schoolId,
+                    SequenceKey = sequenceKey,
+                    Prefix = $"{sequenceKey.ToUpperInvariant()}-",
+                    PaddingLength = 5,
+                    IncludeYear = true,
+                    NextValue = 1
+                };
+                _db.NumberingSequences.Add(seq);
+            }
+
+            var value = seq.FormatNext(effectiveYear);
+            await _db.SaveChangesAsync(ct);
+            return value;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static void AddParam(System.Data.Common.DbCommand cmd, string name, object value)
+    {
+        var p = cmd.CreateParameter();
+        p.ParameterName = name;
+        p.Value = value;
+        cmd.Parameters.Add(p);
     }
 }
 

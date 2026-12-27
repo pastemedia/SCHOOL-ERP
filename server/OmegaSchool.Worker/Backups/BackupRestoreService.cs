@@ -232,8 +232,9 @@ public sealed class BackupRestoreService
                 await using var adminConn = new NpgsqlConnection(adminConnectionString);
                 await adminConn.OpenAsync(CancellationToken.None);
                 await using var dropTerm = new NpgsqlCommand(
-                    $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{tempDbName}' AND pid <> pg_backend_pid()",
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @datname AND pid <> pg_backend_pid()",
                     adminConn);
+                dropTerm.Parameters.AddWithValue("datname", tempDbName);
                 await dropTerm.ExecuteNonQueryAsync(CancellationToken.None);
                 await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{tempDbName}\"", adminConn);
                 await dropCmd.ExecuteNonQueryAsync(CancellationToken.None);

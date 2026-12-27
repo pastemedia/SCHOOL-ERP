@@ -250,6 +250,18 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.AdmissionClerk,
+                RoleNames.Teacher,
+                RoleNames.Accountant,
+                RoleNames.Cashier,
+                RoleNames.Librarian,
+                RoleNames.TransportClerk))
+            {
+                throw DomainException.Forbidden();
+            }
             if (!request.HasFormContentType) throw DomainException.Validation("Multipart form upload required.");
             var form = await request.ReadFormAsync();
             var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault()
@@ -273,10 +285,25 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             db.Attachments.Add(att);
             await db.SaveChangesAsync();
             return Results.Created($"/api/v1/attachments/{att.Id}", new { att.Id, att.ContentType, att.SizeBytes, att.Sha256 });
-        });
+        }).RequireRateLimiting("uploads");
 
         api.MapGet("/templates", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.DocumentTemplates.AsNoTracking().Include(t => t.Versions).Where(t => t.SchoolId == current.SchoolId).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.AdmissionClerk,
+                RoleNames.Teacher,
+                RoleNames.Accountant,
+                RoleNames.Cashier,
+                RoleNames.Librarian,
+                RoleNames.TransportClerk,
+                RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+            return Results.Ok(await db.DocumentTemplates.AsNoTracking().Include(t => t.Versions).Where(t => t.SchoolId == current.SchoolId).ToListAsync());
+        });
 
         // Receipt PDF (identical number, COPY watermark + audit log on reprint)
         api.MapGet("/receipts/{id:guid}/pdf", async (
@@ -532,8 +559,36 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.Created($"/api/v1/notices/{notice.Id}", notice);
         });
 
-        api.MapPost("/notices/{id:guid}/acknowledge", async (Guid id, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        api.MapPost("/notices/{id:guid}/acknowledge", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
+            var notice = await db.Notices.AsNoTracking().Include(n => n.Audiences)
+                .FirstOrDefaultAsync(n => n.Id == id && n.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Notice", id);
+
+            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childSectionStrs = (await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync())
+                    .Select(sid => sid.ToString().ToLowerInvariant())
+                    .ToHashSet();
+
+                var allowed = notice.Audiences.Count == 0
+                    || notice.Audiences.Any(a =>
+                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
+                            && a.TargetValue is not null
+                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant())));
+                if (!allowed)
+                {
+                    throw DomainException.Forbidden("Notice is not targeted to your section.");
+                }
+            }
+
             if (!await db.NoticeAcknowledgements.AnyAsync(a => a.NoticeId == id && a.UserId == current.UserId))
             {
                 db.NoticeAcknowledgements.Add(new NoticeAcknowledgement
@@ -601,6 +656,11 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         {
             var job = await db.BackgroundJobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == id && j.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("BackgroundJob", id);
+            if (job.RequestedByUserId != current.UserId
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
             return Results.Ok(new { job.Id, job.JobType, job.Status, job.Attempts, job.ResultFileName, job.ResultContentType, job.ErrorMessage, job.CompletedAtUtc });
         });
 
@@ -608,11 +668,25 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         {
             var job = await db.BackgroundJobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == id && j.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("BackgroundJob", id);
-            if (job.Status != "Completed" || string.IsNullOrEmpty(job.ResultPath) || !File.Exists(job.ResultPath))
+            if (job.RequestedByUserId != current.UserId
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+            if (job.Status != "Completed" || string.IsNullOrEmpty(job.ResultPath))
             {
                 throw DomainException.Validation("Report file is not ready for download.");
             }
-            return Results.File(await File.ReadAllBytesAsync(job.ResultPath), job.ResultContentType ?? "application/octet-stream", job.ResultFileName);
+            var exportsRoot = Path.GetFullPath(Path.Combine(
+                Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
+                ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP"),
+                "staging", "exports")) + Path.DirectorySeparatorChar;
+            var fullPath = Path.GetFullPath(job.ResultPath);
+            if (!fullPath.StartsWith(exportsRoot, StringComparison.Ordinal) || !File.Exists(fullPath))
+            {
+                throw DomainException.Validation("Report file is not ready for download.");
+            }
+            return Results.File(await File.ReadAllBytesAsync(fullPath), job.ResultContentType ?? "application/octet-stream", job.ResultFileName);
         });
 
         // SYNC: Scope-aware offline-first engine
@@ -623,12 +697,37 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             var scopeHash = authz.ComputeScopeHash(current.Roles, studentIds, sectionIds);
             var maxSeq = await db.ChangeFeedEntries.Where(c => c.SchoolId == current.SchoolId).MaxAsync(c => (long?)c.SequenceId) ?? 0L;
 
-            var notices = await db.Notices.AsNoTracking()
+            var rawNotices = await db.Notices.AsNoTracking().Include(n => n.Audiences)
                 .Where(n => n.SchoolId == current.SchoolId && n.IsActive)
                 .OrderByDescending(n => n.PublishedAtUtc)
+                .Take(100)
+                .ToListAsync();
+
+            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                var childSectionStrs = (await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync())
+                    .Select(sid => sid.ToString().ToLowerInvariant())
+                    .ToHashSet();
+
+                rawNotices = rawNotices.Where(n =>
+                    n.Audiences.Count == 0
+                    || n.Audiences.Any(a =>
+                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
+                            && a.TargetValue is not null
+                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant()))))
+                    .ToList();
+            }
+
+            var notices = rawNotices
                 .Take(50)
                 .Select(n => new { n.Id, n.Title, n.Body, n.Priority, n.PublishedAtUtc })
-                .ToListAsync();
+                .ToList();
 
             var students = await db.Students.AsNoTracking()
                 .Where(s => s.SchoolId == current.SchoolId && studentIds.Contains(s.Id))
@@ -688,9 +787,31 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                     await authz.EnsureCanAccessSectionAsync(sectionId, requireWrite: true);
                     var sessionDate = DateOnly.Parse(cmd.Payload.GetProperty("sessionDate").GetString()!);
                     var academicYearId = cmd.Payload.GetProperty("academicYearId").GetGuid();
+                    var sessionSlot = cmd.Payload.TryGetProperty("sessionSlot", out var slotProp)
+                        && slotProp.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrWhiteSpace(slotProp.GetString())
+                        ? slotProp.GetString()!.Trim()
+                        : "Morning";
 
                     var session = await db.AttendanceSessions.Include(s => s.Records)
-                        .FirstOrDefaultAsync(s => s.SectionId == sectionId && s.SessionDate == sessionDate && s.SessionSlot == "Morning");
+                        .FirstOrDefaultAsync(s => s.SchoolId == current.SchoolId && s.SectionId == sectionId && s.SessionDate == sessionDate && s.SessionSlot == sessionSlot);
+
+                    if (session is not null && session.IsLocked)
+                    {
+                        var lockedResp = JsonSerializer.Serialize(new { reason = "SessionLocked", serverVersion = session.RowVersion });
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Conflict", reason = "SessionLocked", serverVersion = session.RowVersion });
+                        db.ProcessedSyncCommands.Add(new ProcessedSyncCommand
+                        {
+                            SchoolId = current.SchoolId,
+                            ClientCommandId = cmd.ClientCommandId,
+                            UserId = current.UserId,
+                            DeviceId = req.DeviceId,
+                            CommandType = cmd.CommandType,
+                            Status = "Conflict",
+                            ResponseJson = lockedResp
+                        });
+                        continue;
+                    }
 
                     if (session is not null && cmd.BaseVersion > 0 && session.RowVersion != cmd.BaseVersion)
                     {
@@ -717,7 +838,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                             AcademicYearId = academicYearId,
                             SectionId = sectionId,
                             SessionDate = sessionDate,
-                            SessionSlot = "Morning",
+                            SessionSlot = sessionSlot,
                             SubmittedByUserId = current.UserId,
                             SubmittedAtUtc = DateTimeOffset.UtcNow,
                             CreatedBy = current.UserId,

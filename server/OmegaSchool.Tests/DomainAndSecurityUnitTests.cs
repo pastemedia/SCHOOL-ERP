@@ -128,12 +128,36 @@ public sealed class DomainAndSecurityUnitTests
     [Fact]
     public void HtmlTemplateSanitizer_StripsScriptsHandlersAndJavascriptUrls()
     {
-        var dirty = """<div onclick="alert(1)">Hello<script>evil()</script><a href="javascript:steal()">Link</a><iframe src="http://x"></iframe></div>""";
+        var dirty = """
+            <div onclick="alert(1)">Hello
+            <script>evil()</script>
+            <a href="javascript:steal()">Link</a>
+            <a href="vbscript:msgbox(1)">Vbs</a>
+            <iframe src="http://x"></iframe>
+            <svg onload="alert(2)"><circle/></svg>
+            <meta http-equiv="refresh" content="0;url=https://evil.test">
+            <base href="https://evil.test/">
+            <link rel="stylesheet" href="https://evil.test/x.css">
+            <img src="https://evil.test/tracker.png">
+            <img src="data:text/html,<script>alert(3)</script>">
+            <img src="data:image/png;base64,iVBORw0KGgo=">
+            <div style="background:url(https://evil.test/bg.png)"><table><tr><td>Safe</td></tr></table></div>
+            <script>unclosed()
+            """;
         var clean = HtmlTemplateSanitizer.Sanitize(dirty);
         Assert.DoesNotContain("<script", clean, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("onclick=", clean, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("javascript:", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("vbscript:", clean, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("<iframe", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<svg", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<meta", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<base", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<link", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("data:text/html", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("https://evil.test", clean, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("data:image/png;base64,iVBORw0KGgo=", clean);
+        Assert.Contains("<table><tr><td>Safe</td></tr></table>", clean);
         Assert.Contains("Hello", clean);
     }
 

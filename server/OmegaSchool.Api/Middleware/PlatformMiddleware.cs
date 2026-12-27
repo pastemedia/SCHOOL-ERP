@@ -110,9 +110,11 @@ public sealed class IdempotencyMiddleware
             return;
         }
 
-        // Skip idempotency cache on unauthenticated endpoints or multipart uploads
+        // Skip idempotency cache on unauthenticated endpoints, multipart uploads, or bodies > 1 MB
+        const int maxBufferedBytes = 1_048_576;
         if (!current.IsAuthenticated || current.SchoolId == Guid.Empty ||
-            (context.Request.ContentType?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) ?? false))
+            (context.Request.ContentType?.StartsWith("multipart/", StringComparison.OrdinalIgnoreCase) ?? false) ||
+            (context.Request.ContentLength is > maxBufferedBytes))
         {
             await _next(context);
             return;
@@ -121,12 +123,31 @@ public sealed class IdempotencyMiddleware
         var key = rawKey.ToString().Trim();
         var path = context.Request.Path.Value ?? "/";
 
-        context.Request.EnableBuffering();
+        context.Request.EnableBuffering(bufferThreshold: maxBufferedBytes, bufferLimit: maxBufferedBytes * 2);
         string bodyText;
-        using (var reader = new StreamReader(context.Request.Body, Encoding.UTF8, leaveOpen: true))
+        using (var ms = new MemoryStream())
         {
-            bodyText = await reader.ReadToEndAsync();
+            var chunk = new byte[16 * 1024];
+            var totalRead = 0;
+            int read;
+            var exceeded = false;
+            while ((read = await context.Request.Body.ReadAsync(chunk, context.RequestAborted)) > 0)
+            {
+                totalRead += read;
+                if (totalRead > maxBufferedBytes)
+                {
+                    exceeded = true;
+                    break;
+                }
+                ms.Write(chunk, 0, read);
+            }
             context.Request.Body.Position = 0;
+            if (exceeded)
+            {
+                await _next(context);
+                return;
+            }
+            bodyText = Encoding.UTF8.GetString(ms.ToArray());
         }
 
         var requestHash = CryptoHelpers.Sha256Hex($"{context.Request.Method}|{path}|{bodyText}");
@@ -186,14 +207,14 @@ public sealed class IdempotencyMiddleware
 
 public static class LanTlsCertificateManager
 {
-    public static (X509Certificate2 Cert, string SpkiSha256) LoadOrCreateServerCert(string configDir)
+    public static (X509Certificate2 Cert, string CertPinSha256) LoadOrCreateServerCert(string configDir)
     {
         Directory.CreateDirectory(configDir);
         var pfxPath = Path.Combine(configDir, "omega-lan-tls.pfx");
         if (File.Exists(pfxPath))
         {
             var existing = X509CertificateLoader.LoadPkcs12FromFile(pfxPath, password: null);
-            return (existing, ComputeSpkiPin(existing));
+            return (existing, ComputeCertPinSha256(existing));
         }
 
         using var rsa = RSA.Create(2048);
@@ -208,12 +229,11 @@ public static class LanTlsCertificateManager
         var cert = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(3));
         var exported = cert.Export(X509ContentType.Pfx);
         File.WriteAllBytes(pfxPath, exported);
-        return (X509CertificateLoader.LoadPkcs12(exported, password: null), ComputeSpkiPin(cert));
+        return (X509CertificateLoader.LoadPkcs12(exported, password: null), ComputeCertPinSha256(cert));
     }
 
-    public static string ComputeSpkiPin(X509Certificate2 cert)
+    public static string ComputeCertPinSha256(X509Certificate2 cert)
     {
-        var spki = cert.PublicKey.ExportSubjectPublicKeyInfo();
-        return Convert.ToBase64String(SHA256.HashData(spki));
+        return Convert.ToHexStringLower(cert.GetCertHash(HashAlgorithmName.SHA256));
     }
 }

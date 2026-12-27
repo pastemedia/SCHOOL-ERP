@@ -418,12 +418,17 @@ public static class AuthAndPairingEndpoints
         // Logout
         api.MapPost("/auth/logout", async (
             RefreshRequest req,
+            ICurrentUserContext current,
             OmegaSchoolDbContext db) =>
         {
             var hash = CryptoHelpers.Sha256Hex(req.RefreshToken);
             var session = await db.RefreshSessions.FirstOrDefaultAsync(s => s.TokenHash == hash);
             if (session is not null && session.RevokedAtUtc is null)
             {
+                if (session.UserId != current.UserId || session.SchoolId != current.SchoolId)
+                {
+                    throw DomainException.Forbidden("Cannot revoke another user's session.");
+                }
                 session.RevokedAtUtc = DateTimeOffset.UtcNow;
                 session.RevokedReason = "Logout";
                 await db.SaveChangesAsync();

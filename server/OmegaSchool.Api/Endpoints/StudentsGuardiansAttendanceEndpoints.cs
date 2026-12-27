@@ -250,7 +250,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             foreach (var sid in req.StudentIds.Distinct())
             {
                 var prior = await db.Enrolments.FirstOrDefaultAsync(e =>
-                    e.StudentId == sid && e.AcademicYearId == req.FromAcademicYearId && e.IsActive);
+                    e.SchoolId == current.SchoolId && e.StudentId == sid && e.AcademicYearId == req.FromAcademicYearId && e.IsActive);
                 if (prior is not null)
                 {
                     prior.IsActive = false;
@@ -297,7 +297,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             student.WithdrawalDate = req.WithdrawalDate;
             student.WithdrawalReason = req.Reason.Trim();
 
-            var active = await db.Enrolments.Where(e => e.StudentId == id && e.IsActive).ToListAsync();
+            var active = await db.Enrolments.Where(e => e.SchoolId == current.SchoolId && e.StudentId == id && e.IsActive).ToListAsync();
             foreach (var e in active)
             {
                 e.IsActive = false;

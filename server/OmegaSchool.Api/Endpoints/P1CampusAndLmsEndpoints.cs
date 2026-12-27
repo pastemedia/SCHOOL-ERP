@@ -187,7 +187,11 @@ public static class P1CampusAndLmsEndpoints
 
         // INV: Inventory items, immutable stock ledger, purchase requests
         api.MapGet("/inventory/items", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.InventoryItems.AsNoTracking().Where(i => i.SchoolId == current.SchoolId).OrderBy(i => i.Sku).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.InventoryItems.AsNoTracking().Where(i => i.SchoolId == current.SchoolId).OrderBy(i => i.Sku).ToListAsync());
+        });
 
         api.MapPost("/inventory/items", async (CreateInventoryItemRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
@@ -259,7 +263,11 @@ public static class P1CampusAndLmsEndpoints
 
         // HST: Hostel buildings, rooms, bed capacity allocations
         api.MapGet("/hostel/buildings", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.HostelBuildings.AsNoTracking().Include(b => b.Rooms).Where(b => b.SchoolId == current.SchoolId).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.HostelBuildings.AsNoTracking().Include(b => b.Rooms).Where(b => b.SchoolId == current.SchoolId).ToListAsync());
+        });
 
         api.MapPost("/hostel/buildings", async (CreateBuildingRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {

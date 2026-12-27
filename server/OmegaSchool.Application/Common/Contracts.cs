@@ -111,26 +111,50 @@ public static partial class HtmlTemplateSanitizer
     [GeneratedRegex(@"<script\b[^>]*>.*?</script>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ScriptTagRegex();
 
+    [GeneratedRegex(@"<script\b[^>]*>.*$", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex UnclosedScriptTagRegex();
+
     [GeneratedRegex(@"<iframe\b[^>]*>.*?</iframe>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex IframeTagRegex();
+
+    [GeneratedRegex(@"<svg\b[^>]*>.*?</svg>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex SvgTagRegex();
+
+    [GeneratedRegex(@"<object\b[^>]*>.*?</object>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex ObjectPairRegex();
+
+    [GeneratedRegex(@"<(object|embed|meta|base|link|svg)\b[^>]*>", RegexOptions.IgnoreCase)]
+    private static partial Regex DangerousVoidTagRegex();
 
     [GeneratedRegex(@"\s+on[a-z]+\s*=\s*(?:""[^""]*""|'[^']*'|[^\s>]+)", RegexOptions.IgnoreCase)]
     private static partial Regex InlineEventHandlerRegex();
 
-    [GeneratedRegex(@"javascript\s*:", RegexOptions.IgnoreCase)]
-    private static partial Regex JavascriptUriRegex();
+    [GeneratedRegex(@"(?:javascript|vbscript)\s*:", RegexOptions.IgnoreCase)]
+    private static partial Regex DangerousSchemeRegex();
 
-    [GeneratedRegex(@"<(object|embed)\b[^>]*>", RegexOptions.IgnoreCase)]
-    private static partial Regex ObjectEmbedRegex();
+    [GeneratedRegex(@"data\s*:(?!image/(?:png|jpeg|jpg|webp);base64,)", RegexOptions.IgnoreCase)]
+    private static partial Regex UnsafeDataUriRegex();
+
+    [GeneratedRegex(@"(\b(?:src|href|action|formaction|poster|background)\s*=\s*(?:""|')?)\s*https?://[^""'\s>]*", RegexOptions.IgnoreCase)]
+    private static partial Regex ExternalAttrUrlRegex();
+
+    [GeneratedRegex(@"url\(\s*(?:""|')?\s*https?://[^""'\)]*(?:""|')?\s*\)", RegexOptions.IgnoreCase)]
+    private static partial Regex ExternalCssUrlRegex();
 
     public static string Sanitize(string rawHtml)
     {
         if (string.IsNullOrEmpty(rawHtml)) return string.Empty;
         var clean = ScriptTagRegex().Replace(rawHtml, string.Empty);
+        clean = UnclosedScriptTagRegex().Replace(clean, string.Empty);
         clean = IframeTagRegex().Replace(clean, string.Empty);
-        clean = ObjectEmbedRegex().Replace(clean, string.Empty);
+        clean = SvgTagRegex().Replace(clean, string.Empty);
+        clean = ObjectPairRegex().Replace(clean, string.Empty);
+        clean = DangerousVoidTagRegex().Replace(clean, string.Empty);
         clean = InlineEventHandlerRegex().Replace(clean, string.Empty);
-        clean = JavascriptUriRegex().Replace(clean, "blocked:");
+        clean = DangerousSchemeRegex().Replace(clean, "blocked:");
+        clean = UnsafeDataUriRegex().Replace(clean, "blocked:");
+        clean = ExternalAttrUrlRegex().Replace(clean, "$1blocked:");
+        clean = ExternalCssUrlRegex().Replace(clean, "none");
         return clean;
     }
 }

@@ -73,11 +73,45 @@ public sealed class JwtTokenService
     private readonly string _issuer;
     private readonly string _audience;
 
-    public JwtTokenService(IConfiguration config)
+    public JwtTokenService(IConfiguration config, string? dataDir = null, bool isProduction = false)
     {
-        var secret = config["Jwt:SigningKey"]
-            ?? Environment.GetEnvironmentVariable("OMEGA_JWT_KEY")
-            ?? Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+        var configured = config["Jwt:SigningKey"] ?? Environment.GetEnvironmentVariable("OMEGA_JWT_KEY");
+        string secret;
+        if (!string.IsNullOrWhiteSpace(configured))
+        {
+            if (isProduction && configured.Length < 32)
+            {
+                throw new InvalidOperationException("Jwt:SigningKey / OMEGA_JWT_KEY must be at least 32 characters in Production.");
+            }
+            secret = configured;
+        }
+        else if (!string.IsNullOrWhiteSpace(dataDir))
+        {
+            var keyPath = Path.Combine(dataDir, "config", ".jwt.key");
+            if (File.Exists(keyPath))
+            {
+                secret = File.ReadAllText(keyPath).Trim();
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(keyPath)!);
+                secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+                File.WriteAllText(keyPath, secret);
+                try
+                {
+                    if (!OperatingSystem.IsWindows())
+                    {
+                        File.SetUnixFileMode(keyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    }
+                }
+                catch { /* ignore filesystem permission errors on mounts */ }
+            }
+        }
+        else
+        {
+            secret = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48));
+        }
+
         _signingKey = System.Text.Encoding.UTF8.GetBytes(secret.PadRight(48, '0'));
         _issuer = config["Jwt:Issuer"] ?? "OmegaSchoolERP";
         _audience = config["Jwt:Audience"] ?? "OmegaSchoolERP.Clients";

@@ -37,8 +37,15 @@ var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
 Directory.CreateDirectory(dataDir);
 
 var connectionString = builder.Configuration.GetConnectionString("Default")
-    ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION")
-    ?? "Host=127.0.0.1;Port=5432;Database=omega_school;Username=postgres;Password=postgres";
+    ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    if (builder.Environment.IsProduction())
+    {
+        throw new InvalidOperationException("ConnectionStrings:Default or OMEGA_DB_CONNECTION must be configured in Production.");
+    }
+    connectionString = "Host=127.0.0.1;Port=5432;Database=omega_school;Username=postgres;Password=postgres";
+}
 
 builder.Services.AddDbContext<OmegaSchoolDbContext>(o =>
     o.UseNpgsql(connectionString, n => n.MigrationsHistoryTable("__ef_migrations_history", "system")));
@@ -57,7 +64,7 @@ builder.Services.AddIdentityCore<AppUser>(opt =>
     .AddEntityFrameworkStores<OmegaSchoolDbContext>()
     .AddDefaultTokenProviders();
 
-var jwtService = new JwtTokenService(builder.Configuration);
+var jwtService = new JwtTokenService(builder.Configuration, dataDir, builder.Environment.IsProduction());
 builder.Services.AddSingleton(jwtService);
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -102,6 +109,7 @@ builder.Services.AddRateLimiter(options =>
     options.AddFixedWindowLimiter("auth", o => { o.PermitLimit = 20; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("pairing", o => { o.PermitLimit = 10; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("reports", o => { o.PermitLimit = 15; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+    options.AddFixedWindowLimiter("uploads", o => { o.PermitLimit = 30; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
 });
 
 // Explicit CORS (configure allowed web portal origins via appsettings/env)
@@ -147,7 +155,12 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
-app.MapOpenApi("/openapi/{documentName}.json");
+if (app.Environment.IsDevelopment()
+    || app.Environment.IsEnvironment("Testing")
+    || app.Configuration.GetValue<bool>("Omega:ExposeOpenApi"))
+{
+    app.MapOpenApi("/openapi/{documentName}.json");
+}
 app.MapHub<SchoolHub>("/hubs/school");
 
 app.MapAuthAndPairingEndpoints();

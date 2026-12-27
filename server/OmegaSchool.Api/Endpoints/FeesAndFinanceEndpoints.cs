@@ -524,8 +524,15 @@ public static class FeesAndFinanceEndpoints
         api.MapPost("/finance/cash-sessions/{id:guid}/close", async (Guid id, CloseCashSessionRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
+                throw DomainException.Forbidden();
             var session = await db.CashSessions.FirstOrDefaultAsync(c => c.Id == id && c.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("CashSession", id);
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)
+                && session.CashierUserId != current.UserId)
+            {
+                throw DomainException.Forbidden("Cashiers may only close their own cash session.");
+            }
             if (session.Status == "Closed") throw DomainException.Conflict("Cash session is already closed.");
 
             var payments = await db.Payments.Where(p => p.CashSessionId == id && !p.IsReversed).ToListAsync();

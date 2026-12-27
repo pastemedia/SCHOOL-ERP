@@ -157,4 +157,62 @@ public sealed class DeploymentToolsUnitTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void Updater_VerifySignature_AcceptsValid_And_RejectsTamperedWrongKeyOrMissing()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"omega-upd-sig-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            using var signingKey = RSA.Create(2048);
+            using var wrongKey = RSA.Create(2048);
+            var pubPem = signingKey.ExportSubjectPublicKeyInfoPem();
+            var wrongPubPem = wrongKey.ExportSubjectPublicKeyInfoPem();
+
+            var pubPath = Path.Combine(tempRoot, "pub.pem");
+            File.WriteAllText(pubPath, pubPem);
+
+            var payloadBytes = Encoding.UTF8.GetBytes("signed-omega-update-v1.2.0");
+            var payloadPath = Path.Combine(tempRoot, "omega-update.zip");
+            File.WriteAllBytes(payloadPath, payloadBytes);
+            var sha = Convert.ToHexStringLower(SHA256.HashData(payloadBytes));
+
+            var unsigned = new OmegaSchool.Updater.UpdateManifest(
+                Version: "1.2.0",
+                MinCompatibleClientVersion: "1.0.0",
+                Channel: "stable",
+                PayloadFileName: "omega-update.zip",
+                PayloadSha256: sha,
+                RequiresMigration: true,
+                PublishedAtUtc: DateTimeOffset.UtcNow);
+
+            // Missing signature rejected when public key is supplied
+            var (missingOk, _) = OmegaSchool.Updater.UpdateManifestValidator.Validate(unsigned, "1.0.0", payloadPath, pubPem);
+            Assert.False(missingOk);
+
+            var sig = OmegaSchool.Updater.UpdateManifestValidator.SignManifest(unsigned, signingKey);
+            var signed = unsigned with { SignatureBase64 = sig };
+
+            var manifestPath = Path.Combine(tempRoot, "signed-manifest.json");
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(signed));
+
+            // Valid signature passes CLI and API
+            Assert.Equal(0, OmegaSchool.Updater.Program.Main(
+                ["--manifest", manifestPath, "--current-version", "1.0.0", "--payload", payloadPath, "--public-key", pubPath]));
+
+            // Tampered version fails signature verification
+            var tampered = signed with { Version = "1.2.1" };
+            var (tamperedOk, _) = OmegaSchool.Updater.UpdateManifestValidator.Validate(tampered, "1.0.0", payloadPath, pubPem);
+            Assert.False(tamperedOk);
+
+            // Wrong public key fails verification
+            var (wrongKeyOk, _) = OmegaSchool.Updater.UpdateManifestValidator.Validate(signed, "1.0.0", payloadPath, wrongPubPem);
+            Assert.False(wrongKeyOk);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }
