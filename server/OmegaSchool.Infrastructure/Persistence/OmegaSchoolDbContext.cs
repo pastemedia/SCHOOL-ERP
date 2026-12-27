@@ -40,6 +40,14 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<AcademicYear> AcademicYears => Set<AcademicYear>();
     public DbSet<Term> Terms => Set<Term>();
     public DbSet<GradeLevel> GradeLevels => Set<GradeLevel>();
+    public DbSet<Course> Courses => Set<Course>();
+    public DbSet<Lesson> Lessons => Set<Lesson>();
+    public DbSet<LessonCompletion> LessonCompletions => Set<LessonCompletion>();
+    public DbSet<Campus> Campuses => Set<Campus>();
+    public DbSet<CampusVisit> CampusVisits => Set<CampusVisit>();
+    public DbSet<StudentCase> StudentCases => Set<StudentCase>();
+    public DbSet<StaffPresence> StaffPresences => Set<StaffPresence>();
+    public DbSet<CampusAsset> CampusAssets => Set<CampusAsset>();
     public DbSet<Section> Sections => Set<Section>();
     public DbSet<Subject> Subjects => Set<Subject>();
     public DbSet<TeacherAssignment> TeacherAssignments => Set<TeacherAssignment>();
@@ -657,6 +665,49 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
         // events schema (P1)
         b.Entity<SchoolEvent>().ToTable("school_events", "events");
 
+        b.Entity<Course>(e =>
+        {
+            e.ToTable("courses", "lms");
+            e.HasIndex(x => new { x.SchoolId, x.SectionId, x.SubjectId, x.Title }).IsUnique();
+        });
+        b.Entity<Lesson>(e =>
+        {
+            e.ToTable("lessons", "lms");
+            e.HasIndex(x => new { x.SchoolId, x.CourseId, x.Position }).IsUnique();
+        });
+        b.Entity<LessonCompletion>(e =>
+        {
+            e.ToTable("lesson_completions", "lms");
+            e.HasIndex(x => new { x.SchoolId, x.LessonId, x.StudentId }).IsUnique();
+        });
+        b.Entity<Campus>(e =>
+        {
+            e.ToTable("campuses", "school");
+            e.HasIndex(x => new { x.SchoolId, x.Name }).IsUnique();
+        });
+        b.Entity<CampusVisit>(e =>
+        {
+            e.ToTable("visits", "school");
+            e.HasIndex(x => new { x.SchoolId, x.CampusId, x.CreatedAtUtc });
+        });
+        b.Entity<StudentCase>(e =>
+        {
+            e.ToTable("student_cases", "school");
+            e.HasIndex(x => new { x.SchoolId, x.StudentId, x.Category });
+        });
+        b.Entity<StaffPresence>(e =>
+        {
+            e.ToTable("staff_presence", "staff");
+            e.HasIndex(x => new { x.SchoolId, x.EmployeeId, x.Day }).IsUnique();
+        });
+        b.Entity<CampusAsset>(e =>
+        {
+            e.ToTable("assets", "inventory");
+            e.HasIndex(x => new { x.SchoolId, x.AssetTag }).IsUnique();
+        });
+        b.Entity<LessonCompletion>().HasOne<Lesson>().WithMany().HasForeignKey(c => c.LessonId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<CampusVisit>().HasOne<Campus>().WithMany().HasForeignKey(c => c.CampusId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<CampusAsset>().HasOne<Campus>().WithMany().HasForeignKey(c => c.CampusId).OnDelete(DeleteBehavior.Restrict);
         // Configure optimistic concurrency token on all AuditableEntity types
         foreach (var entityType in b.Model.GetEntityTypes())
         {

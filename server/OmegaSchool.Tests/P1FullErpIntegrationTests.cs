@@ -645,6 +645,42 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var g1QpPdf = await _client.GetByteArrayAsync($"/api/v1/question-papers/{qpId}/pdf");
         Assert.Equal("%PDF-"u8.ToArray(), g1QpPdf[..5]);
 
+        SetBearer(adminToken);
+        var courseResponse = await _client.PostAsJsonAsync("/api/v1/lms/courses", new { sectionId = sectionAId, subjectId, title = "Foundations" });
+        courseResponse.EnsureSuccessStatusCode();
+        var courseId = (await courseResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var lessonsUrl = $"/api/v1/lms/courses/{courseId}/lessons";
+        async Task<Guid> AddLesson(string title)
+        {
+            var added = await _client.PostAsJsonAsync(lessonsUrl, new
+            {
+                title, content = "Lesson content", competency = "Arithmetic", requiresPrevious = true, resourceUrl = "https://example.org/material"
+            });
+            added.EnsureSuccessStatusCode();
+            return (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+        var firstLesson = await AddLesson("Numbers");
+        var nextLesson = await AddLesson("Addition");
+        var familyCourses = $"/api/v1/lms/courses?studentId={studentAId}";
+        SetBearer(g1Tok);
+        Assert.Empty((await _client.GetFromJsonAsync<JsonElement>(familyCourses)).EnumerateArray());
+        SetBearer(adminToken);
+        (await _client.PostAsync($"/api/v1/lms/courses/{courseId}/publish", null)).EnsureSuccessStatusCode();
+        SetBearer(g1Tok);
+        var lessonList = (await _client.GetFromJsonAsync<JsonElement>(familyCourses))[0].GetProperty("lessons");
+        Assert.True(lessonList[1].GetProperty("locked").GetBoolean());
+        Assert.DoesNotContain("Lesson content", lessonList[1].ToString());
+        Task<HttpResponseMessage> Complete(Guid lesson) => _client.PostAsync($"/api/v1/lms/lessons/{lesson}/complete/{studentAId}", null);
+        Assert.Equal(HttpStatusCode.Conflict, (await Complete(nextLesson)).StatusCode);
+        (await Complete(firstLesson)).EnsureSuccessStatusCode();
+        (await Complete(firstLesson)).EnsureSuccessStatusCode();
+        (await Complete(nextLesson)).EnsureSuccessStatusCode();
+        var progress = (await _client.GetFromJsonAsync<JsonElement>(familyCourses))[0].GetProperty("lessons");
+        Assert.Equal(1, progress[0].GetProperty("completions").GetInt32());
+        Assert.False(progress[1].GetProperty("locked").GetBoolean());
+        SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(familyCourses)).StatusCode);
+
         // 10e. Assessments & Quizzes lifecycle (answer key stripped, server-side auto-grade, teacher override)
         SetBearer(adminToken);
         var asmResp = await _client.PostAsJsonAsync("/api/v1/assessments", new

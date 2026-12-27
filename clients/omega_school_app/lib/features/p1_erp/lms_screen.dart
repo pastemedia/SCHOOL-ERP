@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:flutter/services.dart';
+import '../../core/workflow_form.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -82,6 +84,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         _subjects = subjects;
         _linkedStudents = students;
       });
+      await _loadCourses();
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
     }
@@ -611,6 +614,162 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     }
   }
 
+  List<RecordMap> _courses = [];
+  String? _courseStudent;
+  int _courseRequest = 0;
+
+  Future<void> _loadCourses([String? child]) async {
+    final api = ref.read(appSessionProvider.notifier).client;
+    if (!_isLive || api == null) return;
+    final family = _isParentOrStudent(ref.read(appSessionProvider));
+    final sid = family ? (child ?? _courseStudent ?? _linkedStudents.firstOrNull?.id) : null;
+    final ticket = ++_courseRequest;
+    setState(() { _courses = []; _courseStudent = sid; });
+    if (family && sid == null) return;
+    try {
+      final data = await api.getCourses(studentId:sid);
+      if (mounted && ticket == _courseRequest) setState(() => _courses = data);
+    } catch(e) {
+      if (mounted && ticket == _courseRequest) setState(() => _statusMsg = 'Courses unavailable: $e');
+    }
+  }
+
+  Future<void> _courseAction(String action,[RecordMap? row]) async {
+    final api = ref.read(appSessionProvider.notifier).client;
+    if (!_isLive || api == null) return;
+    final data = <String,dynamic>{};
+    final fields = <Widget>[];
+    final id = row?['id'].toString() ?? '';
+    late Future<RecordMap> Function() send;
+    final student = _courseStudent;
+    TextEditingController? planned;
+    switch(action) {
+      case 'New course':
+        fields.addAll([
+          requiredValue('Course title',(v) => data['title']=v),
+          recordChoice('Section',_sections,(r)=>r['name'].toString(),(v)=>data['sectionId']=v),
+          recordChoice('Subject',_subjects,(r)=>r['name'].toString(),(v)=>data['subjectId']=v),
+        ]);
+        send = () => api.createCourse(data);
+      case 'Add lesson':
+        planned = TextEditingController(text:DateTime.now().toIso8601String().substring(0,10));
+        data['requiresPrevious'] = true;
+        fields.addAll([
+          requiredValue('Lesson title',(v)=>data['title']=v),
+          requiredValue('Competency',(v)=>data['competency']=v),
+          ModuleDateField(controller:planned,label:'Planned date'),
+          TextFormField(minLines:3,maxLines:10,decoration:const InputDecoration(labelText:'Lesson and activities'),
+            validator:(v)=>(v??'').trim().isEmpty?'Enter the lesson':null,onSaved:(v)=>data['content']=v!.trim()),
+          TextFormField(keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'HTTPS resource (optional)'),
+            validator:(v){
+              if((v??'').trim().isEmpty) return null;
+              final uri = Uri.tryParse(v!.trim());
+              return uri != null && uri.scheme=='https' && uri.host.isNotEmpty && uri.userInfo.isEmpty ? null : 'Enter an HTTPS URL';
+            },onSaved:(v)=>data['resourceUrl']=v?.trim()),
+          if ((row!['lessons'] as List).isNotEmpty)
+            StatefulBuilder(builder:(ctx,update)=>SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Require previous lesson'),
+              value:data['requiresPrevious'] as bool,onChanged:(v)=>update(()=>data['requiresPrevious']=v))),
+        ]);
+        send = () => api.addLesson(id,data);
+      case 'Publish course':
+        fields.add(Text("Make ${row!['title']} available to the class and linked families?"));
+        send = () => api.publishCourse(id);
+      case 'Mark complete':
+        if (student == null) return;
+        fields.add(Text("Confirm completion of ${row!['title']} for ${_linkedStudents.firstWhere((s)=>s.id==student).fullName}?"));
+        send = () => api.completeLesson(id,student);
+      default: return;
+    }
+    try {
+      if(!await editWorkflow(context,action,Icons.menu_book_outlined,fields,action:action) || !mounted) return;
+      if(planned!=null) data['plannedDate']=planned.text.trim();
+      await send();
+      if(mounted) await _loadCourses();
+    } catch(e) {
+      if(mounted) setState(()=>_statusMsg='Could not save: $e');
+    } finally {planned?.dispose();}
+  }
+
+  Widget _courseList(bool author) => ListView(children:[
+    if(author && _isLive) Align(alignment:Alignment.centerLeft,child:FilledButton.icon(
+      icon:const Icon(Icons.add), label:const Text('New course'),onPressed:()=>_courseAction('New course'))),
+    if(!author && _linkedStudents.isNotEmpty)
+      DropdownButtonFormField<String>(isExpanded:true,initialValue:_courseStudent,
+        decoration:const InputDecoration(labelText:'Student'),
+        items:[for(final s in _linkedStudents) DropdownMenuItem(value:s.id,child:Text(s.fullName))],
+        onChanged:(id)=>_loadCourses(id)),
+    if(_courses.isEmpty) const Padding(padding:EdgeInsets.all(16),child:Text('No courses available.')),
+    for(final course in _courses) _courseCard(course,author),
+  ]);
+
+  Widget _courseCard(RecordMap course,bool author) {
+    final lessons = (course['lessons'] as List).cast<RecordMap>();
+    final completed = lessons.where((l)=>l['completions']>0).length;
+    return Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text(course['title'].toString(),style:Theme.of(context).textTheme.titleMedium),
+      Text(author ? "${lessons.length} lessons • ${course['published']==true?'Published':'Draft'}" : '$completed of ${lessons.length} lessons complete'),
+      if(!author && lessons.isNotEmpty) LinearProgressIndicator(value:completed/lessons.length),
+      for(final l in lessons) ExpansionTile(
+        tilePadding:EdgeInsets.zero,enabled:l['locked']!=true,
+        leading:Icon(l['locked']==true ? Icons.lock_outline : !author && l['completions']>0 ? Icons.check_circle_outline: Icons.auto_stories_outlined),
+        title:Text("${l['position']}. ${l['title']}"),
+        subtitle:Text("${l['competency']} • ${l['plannedDate']??'Self-paced'}${author?' • ${l['completions']} completed':''}"),
+        expandedCrossAxisAlignment:CrossAxisAlignment.start,
+        children:[
+          SelectableText(l['content']?.toString()??''),
+          if((l['resourceUrl']??'').toString().isNotEmpty)
+            OutlinedButton.icon(onPressed:()async{
+              await Clipboard.setData(ClipboardData(text:l['resourceUrl'].toString()));
+              if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Resource link copied')));
+            },icon:const Icon(Icons.copy),label:Text(l['resourceUrl'].toString())),
+          if(!author && l['completions']==0)
+            FilledButton(onPressed:()=>_courseAction('Mark complete',l),child:const Text('Mark complete')),
+        ]),
+      if(author) Wrap(spacing:8,children:[
+        OutlinedButton(onPressed:()=>_courseAction('Add lesson',course),child:const Text('Add lesson')),
+        if(course['published']!=true && lessons.isNotEmpty)
+          FilledButton(onPressed:()=>_courseAction('Publish course',course),child:const Text('Publish course')),
+      ]),
+    ])));
+  }
+
+  Future<void> _attempts(RecordMap assessment,bool teacher) async {
+    final api = ref.read(appSessionProvider.notifier).client!;
+    try {
+      final attempts = await api.getAssessmentAttempts(assessment['id'].toString());
+      if(!mounted) return;
+      final scores = attempts.map((a)=>a['finalScore']).whereType<num>().toList();
+      final average = scores.isEmpty ? 'Pending' : (scores.reduce((a,b)=>a+b)/scores.length).toStringAsFixed(2);
+      final chosen = await showModuleDialog<RecordMap>(context:context,builder:(ctx)=>ModuleDialog(
+        title:Text(assessment['title'].toString()),icon:Icons.analytics_outlined,
+        content:Column(mainAxisSize:MainAxisSize.min,children:[
+          Text('${attempts.length} submitted • ${scores.length} graded • Mean $average'),
+          for(final a in attempts) ModuleRecord(
+            title:Text("${a['studentName']} • ${a['finalScore']??'Pending'} / ${assessment['maxScore']}"),
+            subtitle:Text("${a['admissionNumber']} • ${a['feedback']??'No feedback'}"),
+            trailing:teacher ? OutlinedButton(onPressed:()=>Navigator.pop(ctx,a),child:const Text('Review')):null),
+        ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('Close'))]));
+      if(chosen==null || !mounted) return;
+      final data=<String,dynamic>{};
+      final answers=(jsonDecode(chosen['answersJson']) as List).cast<RecordMap>();
+      final questions=(jsonDecode(assessment['questionsJson']) as List).cast<RecordMap>();
+      if(!await editWorkflow(context,'Review ${chosen['studentName']}',Icons.grading,[
+        for(final q in questions) Builder(builder:(_){
+          final ans=answers.where((a)=>(a['Number']??a['number'])==(q['Number']??q['number'])).firstOrNull;
+          final idx=ans?['SelectedOptionIndex']??ans?['selectedOptionIndex'];
+          final choices=(q['Options']??q['options']??[]) as List;
+          return Text("${q['Prompt']??q['prompt']}\nAnswer: ${idx is int && idx>=0 && idx<choices.length?choices[idx]:'Unanswered'}");
+        }),
+        TextFormField(initialValue:chosen['finalScore']?.toString(),decoration:const InputDecoration(labelText:'Final score'),
+          keyboardType:const TextInputType.numberWithOptions(decimal:true),
+          validator:(v){final n=num.tryParse(v??'');return n==null||!n.isFinite||n<0||n>assessment['maxScore']?'Enter a score within the maximum':null;},
+          onSaved:(v)=>data['finalScore']=num.parse(v!)),
+        TextFormField(initialValue:chosen['feedback']?.toString(),decoration:const InputDecoration(labelText:'Feedback'),onSaved:(v)=>data['feedback']=v?.trim()),
+      ],action:'Save grade')) { return; }
+      await api.gradeAssessmentAttempt(chosen['id'].toString(),data);
+      if(mounted) setState(()=>_statusMsg='Grade saved.');
+    } catch(e) { if(mounted) setState(()=>_statusMsg='Review failed: $e'); }
+  }
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
@@ -618,7 +777,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final isParentOrStudent = _isParentOrStudent(session);
 
     return ModuleTabs(
-      length: 2,
+      length: 3,
       child: Padding(
         padding: moduleInsets(context),
         child: Column(
@@ -651,6 +810,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
               tabs: [
                 Tab(text: 'Homework'),
                 Tab(text: 'Assessments & Quizzes'),
+                Tab(text:'Courses'),
               ],
             ),
             const SizedBox(height: 10),
@@ -695,6 +855,8 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                         },
                                         child: const Text('Publish'),
                                       ),
+                                    if (_isLive && published)
+                                      OutlinedButton(onPressed:()=>_attempts(a,canCreate),child:Text(canCreate?'Attempts':'Feedback')),
                                     if (isParentOrStudent && published)
                                       FilledButton(
                                         onPressed: () => _takeQuizDialog(a),
@@ -710,6 +872,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                             );
                           }).toList(),
                   ),
+                  _courseList(canCreate),
                 ],
               ),
             ),

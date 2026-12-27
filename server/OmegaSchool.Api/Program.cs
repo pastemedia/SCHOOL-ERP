@@ -188,6 +188,7 @@ app.MapFeesAndFinanceEndpoints();
 app.MapExamsDocsNoticesReportsSyncEndpoints();
 app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
+app.MapCourses();
 
 app.Run();
 

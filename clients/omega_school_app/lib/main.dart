@@ -238,11 +238,11 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                 onSyncPressed: () async {
                   try {
                     final result = await ref.read(appSessionProvider.notifier).runLiveSync();
-                    if (!mounted) return;
+                    if (!context.mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
                       '${result.accepted} accepted • ${ref.read(appSessionProvider).conflictSyncCount} need review on the dashboard')));
                   } catch (_) {
-                    if (mounted) {
+                    if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Sync interrupted. Check your connection and retry.')));
                     }

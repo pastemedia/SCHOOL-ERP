@@ -443,6 +443,12 @@ public static class P1CampusAndLmsEndpoints
                     .ToListAsync();
                 q = q.Where(a => childSectionIds.Contains(a.SectionId));
             }
+            else if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                if (!current.IsInRole(RoleNames.Teacher)) throw DomainException.Forbidden();
+                q = q.Where(a => db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.IsActive &&
+                    t.TeacherUserId == current.UserId && t.SectionId == a.SectionId && (t.SubjectId == a.SubjectId || t.IsClassTeacher)));
+            }
             if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
             return Results.Ok(await q.OrderByDescending(a => a.DueDate).ToListAsync());
         });
@@ -450,6 +456,10 @@ public static class P1CampusAndLmsEndpoints
         api.MapPost("/lms/assignments", async (CreateAssignmentRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             await authz.EnsureCanEnterMarksAsync(req.SectionId, req.SubjectId);
+            if (string.IsNullOrWhiteSpace(req.Title) ||
+                !await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SectionId) ||
+                !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SubjectId && s.IsActive))
+                throw DomainException.Validation("Select an active subject, section and title.");
             var a = new Assignment
             {
                 SchoolId = current.SchoolId,
@@ -517,6 +527,10 @@ public static class P1CampusAndLmsEndpoints
             await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: false);
             var assignment = await db.Assignments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Assignment", id);
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Guardian, RoleNames.Student, RoleNames.Teacher)
+                || !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
+                    e.SectionId == assignment.SectionId && e.IsActive)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.ResponseText)) throw DomainException.Validation("Enter a response.");
             var sub = new AssignmentSubmission
             {
                 SchoolId = current.SchoolId,
