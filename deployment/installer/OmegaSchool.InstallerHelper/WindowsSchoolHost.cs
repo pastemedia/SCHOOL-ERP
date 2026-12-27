@@ -146,7 +146,7 @@ internal static class WindowsSchoolHost
         foreach (var (name, _) in services)
             Run(Tool("icacls"), data, "/grant", $@"NT SERVICE\{name}:(RX)");
         Run(Tool("icacls"), db, "/grant:r", @"NT SERVICE\OmegaSchoolDB:(OI)(CI)M");
-        foreach (var directory in new[] { "config", "files", "logs", "backups" })
+        foreach (var directory in new[] { "config", "files", "logs", "backups", Path.Combine("staging", "exports") })
         {
             var path = Directory.CreateDirectory(Path.Combine(data, directory)).FullName;
             Run(Tool("icacls"), path, "/grant:r", @"NT SERVICE\OmegaSchoolAPI:(OI)(CI)M");
@@ -185,8 +185,11 @@ internal static class WindowsSchoolHost
         handler.ServerCertificateCustomValidationCallback = (_, cert, _, _) => cert != null &&
             cert.GetCertHashString(HashAlgorithmName.SHA256).Equals(File.ReadAllText(pinPath).Trim(), StringComparison.OrdinalIgnoreCase);
         using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
+        using var apiService = new ServiceController(Api);
         for (var i = 0; i < 60; i++)
         {
+            apiService.Refresh();
+            if (apiService.Status == ServiceControllerStatus.Stopped) throw new IOException("School API stopped during startup. Check the Windows Application event log.");
             try
             {
                 using var result = client.GetAsync("https://127.0.0.1:54800/api/v1/health/ready").GetAwaiter().GetResult();
