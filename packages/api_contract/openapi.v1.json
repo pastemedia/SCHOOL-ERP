@@ -5561,6 +5561,13 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "fromSectionId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },

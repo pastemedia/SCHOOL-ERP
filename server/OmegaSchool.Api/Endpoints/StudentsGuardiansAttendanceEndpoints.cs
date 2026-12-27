@@ -30,7 +30,7 @@ public sealed record CreateStudentRequest(
     string? GuardianPhone = null);
 
 public sealed record TransferEnrolmentRequest(Guid TargetGradeLevelId, Guid TargetSectionId, DateOnly EffectiveDate, string Reason);
-public sealed record PromoteStudentsRequest(Guid FromAcademicYearId, Guid ToAcademicYearId, Guid ToGradeLevelId, Guid ToSectionId, Guid[] StudentIds);
+public sealed record PromoteStudentsRequest(Guid FromAcademicYearId, Guid ToAcademicYearId, Guid ToGradeLevelId, Guid ToSectionId, Guid[] StudentIds, Guid? FromSectionId = null);
 public sealed record WithdrawStudentRequest(DateOnly WithdrawalDate, string Reason);
 public sealed record CreateGuardianRequest(string FullName, string? Phone, string? Email, string? Occupation, string? Address, Guid? UserId = null);
 public sealed record LinkGuardianRequest(Guid StudentId, string Relationship, bool IsPrimary = false, bool IsEmergencyContact = false, bool CanViewAcademic = true, bool CanViewFinance = true);
@@ -147,6 +147,11 @@ public static class StudentsGuardiansAttendanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk))
                 throw DomainException.Forbidden();
 
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            await EnrolmentGuard.RequireSeatsAsync(db, current.SchoolId, req.AcademicYearId, req.GradeLevelId, req.SectionId);
+            if (string.IsNullOrWhiteSpace(req.FullName) || req.DateOfBirth > DateOnly.FromDateTime(DateTime.UtcNow))
+                throw DomainException.Validation("Enter a student name and valid birth date.");
             var admNo = await numbering.NextAsync(current.SchoolId, "admission");
             var student = new Student
             {
@@ -209,6 +214,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             await feed.AppendAsync("Student", student.Id, "Upsert", 1, new { student.Id, student.AdmissionNumber, student.FullName }, req.SectionId, student.Id);
             await db.SaveChangesAsync();
             await audit.RecordAsync("StudentCreated", "Student", student.Id.ToString());
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/students/{student.Id}", new { student.Id, student.AdmissionNumber, enrolmentId = enrolment.Id });
         });
 
@@ -225,8 +231,14 @@ public static class StudentsGuardiansAttendanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk))
                 throw DomainException.Forbidden();
 
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
             var oldEnrol = await db.Enrolments.FirstOrDefaultAsync(e => e.Id == id && e.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Enrolment", id);
+            if (!oldEnrol.IsActive || req.TargetSectionId == oldEnrol.SectionId ||
+                req.EffectiveDate < oldEnrol.StartDate || string.IsNullOrWhiteSpace(req.Reason))
+                throw DomainException.Validation("Use a current enrolment, different section, valid date and transfer reason.");
+            await EnrolmentGuard.RequireSeatsAsync(db, current.SchoolId, oldEnrol.AcademicYearId, req.TargetGradeLevelId, req.TargetSectionId);
             oldEnrol.IsActive = false;
             oldEnrol.EndDate = req.EffectiveDate;
             oldEnrol.EnrolmentStatus = "Transferred";
@@ -258,6 +270,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             });
             await db.SaveChangesAsync();
             await audit.RecordAsync("EnrolmentTransferred", "Enrolment", newEnrol.Id.ToString(), reason: req.Reason);
+            await transaction.CommitAsync();
             return Results.Ok(new { fromEnrolmentId = oldEnrol.Id, toEnrolmentId = newEnrol.Id });
         });
 
@@ -271,17 +284,28 @@ public static class StudentsGuardiansAttendanceEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
 
+            if (req.StudentIds is not { Length: > 0 }) throw DomainException.Validation("Select students to promote.");
+            var ids = req.StudentIds.Distinct().ToArray();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            var source = await db.AcademicYears.SingleOrDefaultAsync(y => y.SchoolId == current.SchoolId && y.Id == req.FromAcademicYearId);
+            if (source is null || !await db.AcademicYears.AnyAsync(y => y.SchoolId == current.SchoolId &&
+                y.Id == req.ToAcademicYearId && y.StartDate > source.EndDate))
+                throw DomainException.Validation("Choose a later academic year.");
+            await EnrolmentGuard.RequireSeatsAsync(db, current.SchoolId, req.ToAcademicYearId, req.ToGradeLevelId, req.ToSectionId, ids.Length);
+            var active = await db.Enrolments.Where(e => e.SchoolId == current.SchoolId && e.IsActive && ids.Contains(e.StudentId)).ToListAsync();
+            if (active.Count != ids.Length || active.Select(e => e.StudentId).Distinct().Count() != ids.Length ||
+                active.Any(e => e.AcademicYearId != req.FromAcademicYearId || (req.FromSectionId.HasValue && e.SectionId != req.FromSectionId)) ||
+                await db.Students.CountAsync(s => s.SchoolId == current.SchoolId && ids.Contains(s.Id) && s.Status == StudentStatus.Active) != ids.Length)
+                throw DomainException.Conflict("The roster changed. Refresh and select active students again.");
             var promoted = 0;
-            foreach (var sid in req.StudentIds.Distinct())
+            foreach (var prior in active)
             {
-                var prior = await db.Enrolments.FirstOrDefaultAsync(e =>
-                    e.SchoolId == current.SchoolId && e.StudentId == sid && e.AcademicYearId == req.FromAcademicYearId && e.IsActive);
-                if (prior is not null)
-                {
-                    prior.IsActive = false;
-                    prior.EnrolmentStatus = "Promoted";
-                    prior.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
-                }
+                var sid = prior.StudentId;
+                prior.IsActive = false;
+                prior.EnrolmentStatus = "Promoted";
+                prior.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
+                prior.UpdatedBy = current.UserId;
 
                 db.Enrolments.Add(new Enrolment
                 {
@@ -301,6 +325,7 @@ public static class StudentsGuardiansAttendanceEndpoints
 
             await db.SaveChangesAsync();
             await audit.RecordAsync("StudentsPromoted", "AcademicYear", req.ToAcademicYearId.ToString(), detailsRedacted: new { promoted });
+            await transaction.CommitAsync();
             return Results.Ok(new { promotedCount = promoted });
         });
 
@@ -316,8 +341,12 @@ public static class StudentsGuardiansAttendanceEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
 
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
             var student = await db.Students.FirstOrDefaultAsync(s => s.Id == id && s.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Student", id);
+            if (student.Status != StudentStatus.Active || string.IsNullOrWhiteSpace(req.Reason) || req.WithdrawalDate < student.AdmissionDate)
+                throw DomainException.Validation("Check the active student, withdrawal date and reason.");
             student.Status = StudentStatus.Withdrawn;
             student.WithdrawalDate = req.WithdrawalDate;
             student.WithdrawalReason = req.Reason.Trim();
@@ -333,6 +362,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             var tcNumber = await numbering.NextAsync(current.SchoolId, "tc");
             await db.SaveChangesAsync();
             await audit.RecordAsync("StudentWithdrawn", "Student", id.ToString(), reason: req.Reason);
+            await transaction.CommitAsync();
             return Results.Ok(new { student.Id, student.Status, tcNumber });
         });
 
@@ -1413,5 +1443,29 @@ public static class StudentsGuardiansAttendanceEndpoints
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
         return value;
+    }
+}
+
+// Serialize roster changes within a school so concurrent transfers, admissions and
+// promotions cannot reserve the last seat twice. The caller owns the transaction.
+internal static class EnrolmentGuard
+{
+    internal static Task LockAsync(OmegaSchoolDbContext db, Guid schoolId)
+    {
+        var key = $"roster:{schoolId}";
+        return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({key}))");
+    }
+
+    internal static async Task RequireSeatsAsync(OmegaSchoolDbContext db, Guid schoolId,
+        Guid year, Guid grade, Guid sectionId, int count = 1)
+    {
+        var section = await db.Sections.SingleOrDefaultAsync(s => s.SchoolId == schoolId && s.Id == sectionId &&
+            s.AcademicYearId == year && s.GradeLevelId == grade);
+        if (section is null || !await db.AcademicYears.AnyAsync(y => y.SchoolId == schoolId && y.Id == year && !y.IsArchived) ||
+            !await db.GradeLevels.AnyAsync(g => g.SchoolId == schoolId && g.Id == grade))
+            throw DomainException.Validation("Choose a section in the selected grade and open year.");
+        var occupied = await db.Enrolments.CountAsync(e => e.SchoolId == schoolId && e.SectionId == sectionId && e.IsActive);
+        if (section.Capacity - occupied < count)
+            throw DomainException.Conflict("Not enough seats in the selected section.");
     }
 }

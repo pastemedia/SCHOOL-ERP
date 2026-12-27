@@ -375,10 +375,14 @@ public static class SchoolAndAdmissionsEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
                 throw DomainException.Forbidden("Only Principal or SchoolAdmin can approve admissions.");
 
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
             var appEntity = await db.AdmissionApplications.Include(a => a.Applicant)
                 .FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("AdmissionApplication", id);
 
+            if (req.TargetSectionId is Guid selected)
+                await EnrolmentGuard.RequireSeatsAsync(db, current.SchoolId, appEntity.AcademicYearId, appEntity.TargetGradeLevelId, selected);
             appEntity.TransitionTo(ApplicationStatus.Approved, current.UserId, req.Notes);
             appEntity.TransitionTo(ApplicationStatus.Admitted, current.UserId, req.Notes);
             appEntity.AssignedAdmissionNumber ??= await numbering.NextAsync(current.SchoolId, "admission");
@@ -441,6 +445,7 @@ public static class SchoolAndAdmissionsEndpoints
 
             await db.SaveChangesAsync();
             await audit.RecordAsync("ApplicationApproved", "AdmissionApplication", appEntity.Id.ToString());
+            await transaction.CommitAsync();
             return Results.Ok(appEntity);
         });
 

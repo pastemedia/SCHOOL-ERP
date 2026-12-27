@@ -898,6 +898,30 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             var nepPdf = await _client.GetByteArrayAsync($"/api/v1/results/{revId}/report-card/pdf?format=nep2020");
             Assert.Equal("%PDF-"u8.ToArray(), nepPdf[..5]);
         }
+
+        var nextYear = await _client.PostAsJsonAsync("/api/v1/academic-years", new
+        {
+            code = "2027-28", name = "Next year", startDate = "2027-04-01", endDate = "2028-03-31"
+        });
+        nextYear.EnsureSuccessStatusCode();
+        var nextId = (await nextYear.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var nextSection = await _client.PostAsJsonAsync("/api/v1/sections", new
+        {
+            academicYearId = nextId, gradeLevelId = gradeId, name = "Promotion", capacity = 2
+        });
+        nextSection.EnsureSuccessStatusCode();
+        var nextSectionId = (await nextSection.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Task<HttpResponseMessage> Promote(params Guid[] ids) => _client.PostAsJsonAsync("/api/v1/enrolments/promote", new
+        {
+            fromAcademicYearId = yearId, toAcademicYearId = nextId, toGradeLevelId = gradeId,
+            toSectionId = nextSectionId, studentIds = ids
+        });
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId, Guid.NewGuid())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId, studentBId, Guid.NewGuid())).StatusCode);
+        var promoted = await Promote(studentAId, studentAId);
+        promoted.EnsureSuccessStatusCode();
+        Assert.Equal(1, (await promoted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("promotedCount").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId)).StatusCode);
     }
 }
 
