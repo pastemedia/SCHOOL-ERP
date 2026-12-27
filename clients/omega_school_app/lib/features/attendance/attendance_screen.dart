@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
@@ -42,6 +43,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     _RosterEntry(enrolmentId: 'e3', studentId: 's3', label: 'ADM-2026-00003 • Aarav Sharma (Demo) • आरव शर्मा', status: 'Absent'),
     _RosterEntry(enrolmentId: 'e4', studentId: 's4', label: 'ADM-2026-00004 • Chingkheinganbi Chanu (Demo)', status: 'Late'),
   ];
+  List<StudentSummary> _linkedChildren = const [
+    StudentSummary(id: 'demo-c1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
+  ];
+  String? _selectedChildId = 'demo-c1';
+  Map<String, dynamic> _childAttSummary = const {'total': 25, 'present': 23, 'absent': 1, 'late': 1, 'excused': 0, 'attendancePercentage': 96.0};
+  List<Map<String, dynamic>> _childAttRecords = const [
+    {'sessionDate': '2026-04-12', 'sessionSlot': 'Morning', 'status': 'Present'},
+    {'sessionDate': '2026-04-11', 'sessionSlot': 'Morning', 'status': 'Late'},
+  ];
   String? _statusMsg;
   bool _loading = false;
 
@@ -65,9 +75,53 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  bool _isParentOrStudent(AppSessionState session) =>
+      session.hasAnyRole(['Guardian', 'Student']) &&
+      !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher', 'Auditor']);
+
+  Future<void> _loadChildAttendance(String studentId) async {
+    if (!_isLive) {
+      setState(() => _selectedChildId = studentId);
+      return;
+    }
+    setState(() => _loading = true);
+    try {
+      final data = await ref.read(appSessionProvider.notifier).client!.getStudentAttendance(studentId);
+      if (!mounted) return;
+      setState(() {
+        _selectedChildId = studentId;
+        _childAttSummary = (data['summary'] as Map<String, dynamic>?) ?? const {};
+        _childAttRecords = (data['records'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+        _statusMsg = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Failed to load child attendance: $e');
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
   Future<void> _initLoad() async {
     if (!_isLive) return;
+    final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
+    if (_isParentOrStudent(session)) {
+      try {
+        final children = await client.getStudents(pageSize: 50);
+        final cid = children.any((c) => c.id == _selectedChildId)
+            ? _selectedChildId
+            : (children.isNotEmpty ? children.first.id : null);
+        if (!mounted) return;
+        setState(() {
+          _linkedChildren = children;
+          _selectedChildId = cid;
+        });
+        if (cid != null) await _loadChildAttendance(cid);
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Failed to load linked children: $e');
+      }
+      return;
+    }
     try {
       final sections = await client.getSections();
       if (!mounted) return;
@@ -319,6 +373,90 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final session = ref.watch(appSessionProvider);
+    if (_isParentOrStudent(session)) {
+      final safeChildId = _linkedChildren.any((c) => c.id == _selectedChildId)
+          ? _selectedChildId
+          : (_linkedChildren.isNotEmpty ? _linkedChildren.first.id : null);
+      final pct = _childAttSummary['attendancePercentage'] ?? 0;
+      final present = _childAttSummary['present'] ?? 0;
+      final absent = _childAttSummary['absent'] ?? 0;
+      final late = _childAttSummary['late'] ?? 0;
+      final excused = _childAttSummary['excused'] ?? 0;
+
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Child Attendance History', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              OutlinedButton.icon(
+                onPressed: (_loading || safeChildId == null) ? null : () => _loadChildAttendance(safeChildId),
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Refresh'),
+              ),
+            ],
+          ),
+          if (_linkedChildren.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: 340,
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: safeChildId,
+                decoration: const InputDecoration(labelText: 'Child'),
+                items: _linkedChildren
+                    .map((c) => DropdownMenuItem(value: c.id, child: Text('${c.admissionNumber} • ${c.fullName}', overflow: TextOverflow.ellipsis)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) _loadChildAttendance(v);
+                },
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Attendance: $pct%'),
+              StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Present: $present'),
+              StatusIndicatorBadge(level: (absent as num) > 0 ? OmegaHealthLevel.failed : OmegaHealthLevel.normal, label: 'Absent: $absent'),
+              StatusIndicatorBadge(level: (late as num) > 0 ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal, label: 'Late: $late'),
+              StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Excused: $excused'),
+            ],
+          ),
+          if (_statusMsg != null) ...[
+            const SizedBox(height: 10),
+            Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          ],
+          const SizedBox(height: 12),
+          Card(
+            child: _childAttRecords.isEmpty
+                ? const Padding(padding: EdgeInsets.all(16), child: Text('No attendance records posted yet.'))
+                : Column(
+                    children: _childAttRecords.map((rec) {
+                      final st = rec['status']?.toString() ?? 'Present';
+                      final level = st == 'Absent'
+                          ? OmegaHealthLevel.failed
+                          : (st == 'Late' ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal);
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.event_available_outlined, color: OmegaTheme.primaryNavy),
+                        title: Text('${rec['sessionDate']} • ${rec['sessionSlot'] ?? 'Morning'}'),
+                        subtitle: rec['remarks'] != null && rec['remarks'].toString().isNotEmpty ? Text('${rec['remarks']}') : null,
+                        trailing: StatusIndicatorBadge(level: level, label: st),
+                      );
+                    }).toList(),
+                  ),
+          ),
+        ],
+      );
+    }
+
     final cache = ref.watch(localCacheProvider);
     final canCorrectLocked = session.hasAnyRole(['SchoolAdmin', 'Principal']);
     final safeSectionId = _sections.any((s) => s['id'].toString() == _selectedSectionId)

@@ -133,6 +133,7 @@ class NoticeDto {
   final String body;
   final String priority;
   final String publishedAtUtc;
+  final bool isAcknowledgedByMe;
 
   const NoticeDto({
     required this.id,
@@ -140,6 +141,7 @@ class NoticeDto {
     required this.body,
     required this.priority,
     required this.publishedAtUtc,
+    this.isAcknowledgedByMe = false,
   });
 
   factory NoticeDto.fromJson(Map<String, dynamic> json) => NoticeDto(
@@ -148,6 +150,7 @@ class NoticeDto {
         body: json['body']?.toString() ?? '',
         priority: json['priority']?.toString() ?? 'Normal',
         publishedAtUtc: json['publishedAtUtc']?.toString() ?? '',
+        isAcknowledgedByMe: json['isAcknowledgedByMe'] == true,
       );
 }
 
@@ -1090,5 +1093,24 @@ class OmegaApiClient {
   Future<Map<String, dynamic>> vacateHostelAllocation(String id) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/allocations/$id/vacate');
         return res.data ?? {};
+      });
+
+  // ---- Parent & Student Portal ----
+  Future<Map<String, dynamic>> getParentOverview() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/parent/overview');
+        return res.data ?? {'children': const []};
+      });
+
+  Future<Map<String, dynamic>> getStudentAttendance(String studentId, {int? year, int? month}) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/students/$studentId/attendance', queryParameters: {
+          if (year != null) 'year': year,
+          if (month != null) 'month': month,
+        });
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getStudentReceipts(String studentId) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/students/$studentId/receipts');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 }

@@ -289,6 +289,52 @@ class OmegaShellScaffold extends StatelessWidget {
               ],
             )
           : body,
+      drawer: (!isDesktop && navItems.length > 5)
+          ? Drawer(
+              child: SafeArea(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      color: const Color(0xFFE6F0F8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            schoolName,
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: OmegaTheme.primaryNavy),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            academicYear,
+                            style: const TextStyle(fontSize: 12, color: OmegaTheme.primaryNavy),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: ListView.builder(
+                        itemCount: navItems.length,
+                        itemBuilder: (ctx, i) {
+                          final item = navItems[i];
+                          return ListTile(
+                            leading: Icon(item.icon, color: i == selectedIndex ? OmegaTheme.primaryNavy : null),
+                            title: Text(item.label, style: TextStyle(fontWeight: i == selectedIndex ? FontWeight.w700 : FontWeight.w400)),
+                            selected: i == selectedIndex,
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              onDestinationSelected(i);
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       bottomNavigationBar: isDesktop
           ? null
           : NavigationBar(

@@ -30,6 +30,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     ),
   ];
   List<Map<String, dynamic>> _sections = [];
+  final Set<String> _ackedIds = {};
   String? _statusMsg;
 
   @override
@@ -159,24 +160,34 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
         ],
         const SizedBox(height: 12),
-        ..._notices.map((n) => Card(
-              child: ListTile(
-                leading: Icon(Icons.campaign_outlined, color: n.priority == 'High' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy),
-                title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                subtitle: Text('${n.body}\n${n.publishedAtUtc}'),
-                isThreeLine: true,
-                trailing: TextButton(
-                  onPressed: () async {
-                    final notifier = ref.read(appSessionProvider.notifier);
-                    if (!ref.read(appSessionProvider).isDemoMode && notifier.client != null) {
-                      await notifier.client!.acknowledgeNotice(n.id);
-                    }
-                    if (mounted) setState(() => _statusMsg = 'Acknowledged "${n.title}".');
-                  },
-                  child: const Text('Ack'),
+        ..._notices.map((n) {
+              final isAcked = n.isAcknowledgedByMe || _ackedIds.contains(n.id);
+              return Card(
+                child: ListTile(
+                  leading: Icon(Icons.campaign_outlined, color: n.priority == 'High' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy),
+                  title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${n.body}\n${n.publishedAtUtc}'),
+                  isThreeLine: true,
+                  trailing: isAcked
+                      ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Acknowledged')
+                      : TextButton(
+                          onPressed: () async {
+                            final notifier = ref.read(appSessionProvider.notifier);
+                            if (!ref.read(appSessionProvider).isDemoMode && notifier.client != null) {
+                              await notifier.client!.acknowledgeNotice(n.id);
+                            }
+                            if (mounted) {
+                              setState(() {
+                                _ackedIds.add(n.id);
+                                _statusMsg = 'Acknowledged "${n.title}".';
+                              });
+                            }
+                          },
+                          child: const Text('Ack'),
+                        ),
                 ),
-              ),
-            )),
+              );
+            }),
       ],
     );
   }

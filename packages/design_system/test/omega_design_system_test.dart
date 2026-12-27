@@ -37,4 +37,45 @@ void main() {
     );
     expect(find.textContaining('3 pending'), findsOneWidget);
   });
+
+  testWidgets('OmegaShellScaffold provides mobile Drawer when navItems exceed 5', (tester) async {
+    tester.view.physicalSize = const Size(420, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    int tapped = -1;
+    final items = const [
+      OmegaNavItem(label: 'Portal', icon: Icons.family_restroom, route: '/parent'),
+      OmegaNavItem(label: 'Attendance', icon: Icons.fact_check, route: '/attendance'),
+      OmegaNavItem(label: 'Fees', icon: Icons.payments, route: '/fees'),
+      OmegaNavItem(label: 'Exams', icon: Icons.assignment, route: '/exams'),
+      OmegaNavItem(label: 'Homework', icon: Icons.book, route: '/lms'),
+      OmegaNavItem(label: 'Timetable', icon: Icons.schedule, route: '/timetable'),
+      OmegaNavItem(label: 'Notices', icon: Icons.campaign, route: '/notices'),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OmegaShellScaffold(
+          schoolName: 'Test School',
+          academicYear: '2026-27',
+          navItems: items,
+          selectedIndex: 0,
+          onDestinationSelected: (i) => tapped = i,
+          body: const Center(child: Text('Body')),
+        ),
+      ),
+    );
+
+    final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
+    scaffoldState.openDrawer();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Timetable'), findsOneWidget);
+    expect(find.text('Notices'), findsOneWidget);
+
+    await tester.tap(find.text('Notices'));
+    await tester.pumpAndSettle();
+    expect(tapped, 6);
+  });
 }

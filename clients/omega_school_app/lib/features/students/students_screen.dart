@@ -23,6 +23,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   List<Map<String, dynamic>> _years = [];
   List<Map<String, dynamic>> _grades = [];
   List<Map<String, dynamic>> _sections = [];
+  List<Map<String, dynamic>> _users = [];
   String? _statusMsg;
 
   @override
@@ -45,15 +46,23 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   Future<void> _initLoad() async {
     if (!_isLive) return;
     final client = ref.read(appSessionProvider.notifier).client!;
+    final canManage = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
     try {
       final years = await client.getAcademicYears();
       final grades = await client.getGradeLevels();
       final sections = await client.getSections();
+      List<Map<String, dynamic>> users = [];
+      if (canManage) {
+        try {
+          users = await client.getUsers();
+        } catch (_) {}
+      }
       if (mounted) {
         setState(() {
           _years = years;
           _grades = grades;
           _sections = sections;
+          _users = users;
         });
       }
     } catch (_) {}
@@ -223,6 +232,8 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final guardianNameCtrl = TextEditingController();
     final guardianPhoneCtrl = TextEditingController();
     String relationship = 'Parent';
+    String? selectedUserId;
+    bool canViewFinance = true;
     String? transferSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     final enrolments = (detail['enrolments'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final links = (detail['guardianLinks'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
@@ -267,6 +278,32 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                       items: ['Parent', 'Mother', 'Father', 'Guardian'].map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
                       onChanged: (v) => setModal(() => relationship = v ?? 'Parent'),
                     ),
+                    if (_users.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String?>(
+                        isExpanded: true,
+                        initialValue: selectedUserId,
+                        decoration: const InputDecoration(labelText: 'Portal Login Account (optional)'),
+                        items: [
+                          const DropdownMenuItem<String?>(value: null, child: Text('None (contact only)')),
+                          ..._users.map((u) {
+                            final roles = (u['roles'] as List<dynamic>? ?? []).map((e) => e.toString()).join(', ');
+                            return DropdownMenuItem<String?>(
+                              value: u['id'].toString(),
+                              child: Text('${u['fullName']} • ${u['email']}${roles.isNotEmpty ? ' [$roles]' : ''}', overflow: TextOverflow.ellipsis),
+                            );
+                          }),
+                        ],
+                        onChanged: (v) => setModal(() => selectedUserId = v),
+                      ),
+                    ],
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: const Text('Can View Finance (Invoices & Receipts)'),
+                      value: canViewFinance,
+                      onChanged: (v) => setModal(() => canViewFinance = v ?? true),
+                    ),
                     const SizedBox(height: 6),
                     Align(
                       alignment: Alignment.centerLeft,
@@ -276,12 +313,18 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                           if (gName.isEmpty) return;
                           if (_isLive) {
                             final client = ref.read(appSessionProvider.notifier).client!;
-                            final g = await client.createGuardian({'fullName': gName, 'phone': guardianPhoneCtrl.text.trim()});
+                            final g = await client.createGuardian({
+                              'fullName': gName,
+                              'phone': guardianPhoneCtrl.text.trim(),
+                              if (selectedUserId != null) 'userId': selectedUserId,
+                            });
                             await client.linkGuardian(g['id'].toString(), {
                               'studentId': s.id,
                               'relationship': relationship,
                               'isPrimary': links.isEmpty,
                               'isEmergencyContact': true,
+                              'canViewAcademic': true,
+                              'canViewFinance': canViewFinance,
                             });
                           }
                           if (ctx.mounted) Navigator.pop(ctx);

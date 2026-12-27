@@ -280,11 +280,24 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     }
   }
 
+  String _sectionName(String? sectionId) {
+    if (sectionId == null || sectionId.isEmpty) return '-';
+    final match = _sections.where((s) => s['id']?.toString() == sectionId).firstOrNull;
+    return match?['name']?.toString() ?? '-';
+  }
+
+  String _subjectName(String? subjectId) {
+    if (subjectId == null || subjectId.isEmpty) return 'Class Period';
+    final match = _subjects.where((s) => s['id']?.toString() == subjectId).firstOrNull;
+    return match?['name']?.toString() ?? 'Class Period';
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
     final isAdmin = session.hasAnyRole(['SchoolAdmin', 'Principal']);
     final isTeacherOnly = session.hasAnyRole(['Teacher']) && !isAdmin;
+    final isParentOrStudent = session.hasAnyRole(['Guardian', 'Student']) && !isAdmin && !session.hasAnyRole(['Teacher', 'Auditor']);
 
     return DefaultTabController(
       length: 2,
@@ -301,7 +314,9 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                 Text('Timetable & School Calendar', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
                 StatusIndicatorBadge(
                   level: OmegaHealthLevel.normal,
-                  label: isTeacherOnly ? 'My Teaching Schedule' : 'Clash Detection Active',
+                  label: isParentOrStudent
+                      ? 'Child Class Schedule'
+                      : (isTeacherOnly ? 'My Teaching Schedule' : 'Clash Detection Active'),
                 ),
               ],
             ),
@@ -330,11 +345,13 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                       ],
                       ..._slots.map((s) {
                         final day = _dayNames[s['dayOfWeek']] ?? 'Day ${s['dayOfWeek'] ?? s['day']}';
+                        final subject = _subjectName(s['subjectId']?.toString());
+                        final section = _sectionName(s['sectionId']?.toString());
                         return Card(
                           child: ListTile(
                             leading: const Icon(Icons.schedule, color: OmegaTheme.primaryNavy),
-                            title: Text('$day • Period ${s['periodNumber'] ?? '-'} (${s['startTime']}–${s['endTime']})'),
-                            subtitle: Text('Room: ${s['roomNumber'] ?? '-'}'),
+                            title: Text('$day • P${s['periodNumber'] ?? '-'} • $subject (${s['startTime']}–${s['endTime']})'),
+                            subtitle: Text('Section: $section • Room: ${s['roomNumber'] ?? '-'}'),
                           ),
                         );
                       }),

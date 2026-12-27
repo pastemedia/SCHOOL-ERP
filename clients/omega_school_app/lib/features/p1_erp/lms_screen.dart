@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
@@ -18,6 +19,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   ];
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _subjects = [];
+  List<StudentSummary> _linkedStudents = const [
+    StudentSummary(id: 'demo-s1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
+  ];
   String? _statusMsg;
 
   @override
@@ -31,18 +35,30 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  bool _isParentOrStudent(AppSessionState session) =>
+      session.hasAnyRole(['Guardian', 'Student']) &&
+      !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher', 'Auditor']);
+
   Future<void> _load() async {
     if (!_isLive) return;
+    final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
       final list = await client.getLmsAssignments();
       final sections = await client.getSections();
       final subjects = await client.getSubjects();
+      List<StudentSummary> students = const [];
+      if (_isParentOrStudent(session)) {
+        try {
+          students = await client.getStudents(pageSize: 50);
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _assignments = list;
         _sections = sections;
         _subjects = subjects;
+        if (students.isNotEmpty) _linkedStudents = students;
       });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
@@ -135,7 +151,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   Future<void> _openSubmissionsDialog(Map<String, dynamic> assignment) async {
     final assignId = assignment['id']?.toString() ?? '';
     final maxScore = (assignment['maxScore'] as num?)?.toDouble() ?? 100;
-    final canGrade = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+    final session = ref.read(appSessionProvider);
+    final canGrade = session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+    final isParentOrStudent = _isParentOrStudent(session);
 
     List<Map<String, dynamic>> submissions;
     if (!_isLive) {
@@ -167,12 +185,104 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
           title: Text('Submissions • ${assignment['title']}'),
           content: SizedBox(
             width: 520,
-            child: submissions.isEmpty
-                ? const Text('No student submissions received yet.')
-                : SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: submissions.map((s) {
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (isParentOrStudent) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          String? studentId = _linkedStudents.isNotEmpty ? _linkedStudents.first.id : null;
+                          final respCtrl = TextEditingController();
+                          String? err;
+                          final submit = await showDialog<bool>(
+                            context: ctx,
+                            builder: (sCtx) => StatefulBuilder(
+                              builder: (sCtx, setSubModal) => AlertDialog(
+                                title: Text('Submit Homework • ${assignment['title']}'),
+                                content: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (_linkedStudents.length > 1) ...[
+                                      DropdownButtonFormField<String>(
+                                        isExpanded: true,
+                                        initialValue: studentId,
+                                        decoration: const InputDecoration(labelText: 'Child'),
+                                        items: _linkedStudents
+                                            .map((st) => DropdownMenuItem(value: st.id, child: Text('${st.admissionNumber} • ${st.fullName}')))
+                                            .toList(),
+                                        onChanged: (v) => setSubModal(() => studentId = v),
+                                      ),
+                                      const SizedBox(height: 8),
+                                    ],
+                                    TextField(
+                                      controller: respCtrl,
+                                      maxLines: 4,
+                                      decoration: InputDecoration(labelText: 'Answer / Submission Notes *', errorText: err),
+                                    ),
+                                  ],
+                                ),
+                                actions: [
+                                  TextButton(onPressed: () => Navigator.pop(sCtx, false), child: const Text('Cancel')),
+                                  FilledButton(
+                                    onPressed: () {
+                                      if (respCtrl.text.trim().isEmpty) {
+                                        setSubModal(() => err = 'Please enter your response.');
+                                        return;
+                                      }
+                                      Navigator.pop(sCtx, true);
+                                    },
+                                    child: const Text('Submit'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                          final responseText = respCtrl.text.trim();
+                          respCtrl.dispose();
+                          if (submit != true || studentId == null || !ctx.mounted) return;
+                          if (!_isLive) {
+                            setModal(() {
+                              submissions = [
+                                {
+                                  'id': 'sub-demo-${submissions.length + 1}',
+                                  'studentName': _linkedStudents.first.fullName,
+                                  'admissionNumber': _linkedStudents.first.admissionNumber,
+                                  'responseText': responseText,
+                                  'status': 'Submitted',
+                                  'score': null,
+                                  'feedback': '',
+                                },
+                                ...submissions,
+                              ];
+                            });
+                            return;
+                          }
+                          try {
+                            await ref.read(appSessionProvider.notifier).client!.submitLmsAssignment(assignId, {
+                              'studentId': studentId,
+                              'responseText': responseText,
+                            });
+                            final updated = await ref.read(appSessionProvider.notifier).client!.getLmsSubmissions(assignId);
+                            setModal(() => submissions = updated);
+                            if (mounted) setState(() => _statusMsg = 'Submitted homework for "${assignment['title']}".');
+                          } catch (e) {
+                            if (mounted) setState(() => _statusMsg = 'Submission failed: $e');
+                          }
+                        },
+                        icon: const Icon(Icons.upload_outlined, size: 16),
+                        label: const Text('Submit Homework'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (submissions.isEmpty)
+                    const Text('No student submissions received yet.')
+                  else
+                    ...submissions.map((s) {
                         final isGraded = s['status']?.toString() == 'Graded';
                         return Card(
                           margin: const EdgeInsets.only(bottom: 8),
@@ -250,9 +360,10 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                   ),
                           ),
                         );
-                      }).toList(),
-                    ),
-                  ),
+                      }),
+                ],
+              ),
+            ),
           ),
           actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
         ),

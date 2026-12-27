@@ -59,6 +59,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   List<Map<String, dynamic>> _concessions = [];
   List<Map<String, dynamic>> _cashSessions = [];
   List<Map<String, dynamic>> _fiscalPeriods = [];
+  List<Map<String, dynamic>> _receipts = const [
+    {'id': 'rcp-demo-1', 'receiptNumber': 'RCP-2026-00001', 'amount': 1500, 'method': 'UPI', 'issuedAtUtc': '2026-04-05', 'isVoided': false},
+  ];
 
   static const _methodToInt = {'Cash': 0, 'UPI': 1, 'BankTransfer': 2};
 
@@ -80,11 +83,44 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  bool _isParentOrStudent(AppSessionState session) =>
+      session.hasAnyRole(['Guardian', 'Student']) &&
+      !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant', 'Cashier', 'Auditor']);
+
   Future<void> _loadAll() async {
     if (!_isLive) return;
+    final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
       final students = await client.getStudents(pageSize: 100);
+      final selectedSt = students.any((s) => s.id == _selectedStudentId)
+          ? _selectedStudentId
+          : (students.isNotEmpty ? students.first.id : null);
+
+      if (_isParentOrStudent(session)) {
+        List<InvoiceSummary> invs = [];
+        List<Map<String, dynamic>> receipts = [];
+        String? policyMsg;
+        if (selectedSt != null) {
+          try {
+            invs = await client.getInvoices(studentId: selectedSt);
+            receipts = await client.getStudentReceipts(selectedSt);
+          } catch (_) {
+            policyMsg = 'Fee details are restricted for this linked child by school policy.';
+          }
+        }
+        if (!mounted) return;
+        setState(() {
+          _students = students;
+          _selectedStudentId = selectedSt;
+          _invoices = invs;
+          _receipts = receipts;
+          _selectedInvoiceId = invs.isNotEmpty ? invs.first.id : null;
+          _statusMsg = policyMsg;
+        });
+        return;
+      }
+
       final heads = await client.getFeeHeads();
       final plans = await client.getFeePlans();
       final years = await client.getAcademicYears();
@@ -95,9 +131,6 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       try {
         tb = await client.getTrialBalance();
       } catch (_) {}
-      final selectedSt = students.any((s) => s.id == _selectedStudentId)
-          ? _selectedStudentId
-          : (students.isNotEmpty ? students.first.id : null);
       List<InvoiceSummary> invs = [];
       if (selectedSt != null) {
         invs = await client.getInvoices(studentId: selectedSt);
@@ -125,19 +158,48 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   }
 
   Future<void> _loadStudentInvoices(String studentId) async {
-    if (!_isLive) return;
+    if (!_isLive) {
+      setState(() => _selectedStudentId = studentId);
+      return;
+    }
+    final isParent = _isParentOrStudent(ref.read(appSessionProvider));
     try {
-      final invs = await ref.read(appSessionProvider.notifier).client!.getInvoices(studentId: studentId);
+      final client = ref.read(appSessionProvider.notifier).client!;
+      final invs = await client.getInvoices(studentId: studentId);
+      final receipts = isParent ? await client.getStudentReceipts(studentId) : _receipts;
       final openInv = invs.where((i) => i.balanceAmount > 0).firstOrNull ?? (invs.isNotEmpty ? invs.first : null);
       if (!mounted) return;
       setState(() {
         _selectedStudentId = studentId;
         _invoices = invs;
+        if (isParent) _receipts = receipts;
         _selectedInvoiceId = openInv?.id;
         _amountCtrl.text = openInv != null ? openInv.balanceAmount.toStringAsFixed(2) : '0';
+        _statusMsg = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Failed to load invoices: $e');
+      if (mounted) {
+        setState(() {
+          _selectedStudentId = studentId;
+          _invoices = const [];
+          if (isParent) _receipts = const [];
+          _statusMsg = isParent ? 'Fee details are restricted for this linked child.' : 'Failed to load invoices: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _downloadReceiptById(String receiptId, String receiptNo) async {
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Receipt $receiptNo PDF prepared (demo).');
+      return;
+    }
+    try {
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReceiptPdf(receiptId);
+      final saved = await saveExportBytes(fileName: '$receiptNo.pdf', bytes: bytes);
+      if (mounted) setState(() => _statusMsg = saved);
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Receipt download failed: $e');
     }
   }
 
@@ -441,11 +503,112 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final totalDebit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['debit'] as num?) ?? 0));
-    final totalCredit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['credit'] as num?) ?? 0));
+    final session = ref.watch(appSessionProvider);
     final safeStudentId = _students.any((s) => s.id == _selectedStudentId)
         ? _selectedStudentId
         : (_students.isNotEmpty ? _students.first.id : null);
+
+    if (_isParentOrStudent(session)) {
+      return DefaultTabController(
+        length: 2,
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text('Child Fees & Receipts', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                  OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+                ],
+              ),
+              if (_students.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: 340,
+                  child: DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: safeStudentId,
+                    decoration: const InputDecoration(labelText: 'Child'),
+                    items: _students
+                        .map((s) => DropdownMenuItem(value: s.id, child: Text('${s.admissionNumber} • ${s.fullName}', overflow: TextOverflow.ellipsis)))
+                        .toList(),
+                    onChanged: (v) {
+                      if (v != null) _loadStudentInvoices(v);
+                    },
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              const TabBar(
+                isScrollable: true,
+                tabAlignment: TabAlignment.start,
+                tabs: [Tab(text: 'Invoices'), Tab(text: 'Receipts')],
+              ),
+              if (_statusMsg != null) ...[
+                const SizedBox(height: 8),
+                Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+              ],
+              const SizedBox(height: 12),
+              Expanded(
+                child: TabBarView(
+                  children: [
+                    ListView(
+                      children: _invoices.isEmpty
+                          ? [const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No invoices found for this child.')))]
+                          : _invoices
+                              .map((inv) => Card(
+                                    child: ListTile(
+                                      leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
+                                      title: Text('${inv.invoiceNumber} • ${inv.billingPeriod}'),
+                                      subtitle: Text(
+                                        'Total ${formatInr(inv.totalAmount)} • Concession ${formatInr(inv.concessionAmount)} • Paid ${formatInr(inv.paidAmount)}',
+                                      ),
+                                      trailing: Column(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                        children: [
+                                          InrMoneyText(amount: inv.balanceAmount, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                          Text(inv.status, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                        ],
+                                      ),
+                                    ),
+                                  ))
+                              .toList(),
+                    ),
+                    ListView(
+                      children: _receipts.isEmpty
+                          ? [const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No payment receipts issued yet.')))]
+                          : _receipts
+                              .map((rc) => Card(
+                                    child: ListTile(
+                                      leading: const Icon(Icons.receipt_long_outlined, color: OmegaTheme.secondaryTeal),
+                                      title: Text('${rc['receiptNumber']} • ${formatInr((rc['amount'] as num?) ?? 0)}'),
+                                      subtitle: Text('${rc['method'] ?? ''} • ${rc['issuedAtUtc']?.toString().substring(0, (rc['issuedAtUtc'].toString().length).clamp(0, 10)) ?? ''}'),
+                                      trailing: OutlinedButton.icon(
+                                        onPressed: () => _downloadReceiptById(rc['id'].toString(), rc['receiptNumber'].toString()),
+                                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                                        label: const Text('PDF'),
+                                      ),
+                                    ),
+                                  ))
+                              .toList(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final totalDebit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['debit'] as num?) ?? 0));
+    final totalCredit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['credit'] as num?) ?? 0));
     final safeInvoiceId = _invoices.any((i) => i.id == _selectedInvoiceId)
         ? _selectedInvoiceId
         : (_invoices.isNotEmpty ? _invoices.first.id : null);

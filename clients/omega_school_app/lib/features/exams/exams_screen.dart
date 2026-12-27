@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/files/file_saver.dart';
@@ -40,6 +41,22 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   List<Map<String, dynamic>> _schemes = [];
   List<Map<String, dynamic>> _years = [];
   List<Map<String, dynamic>> _grades = [];
+  List<StudentSummary> _linkedChildren = const [
+    StudentSummary(id: 'demo-c1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
+  ];
+  String? _selectedChildId = 'demo-c1';
+  List<Map<String, dynamic>> _childResults = const [
+    {
+      'id': 'demo-rev-1',
+      'revisionNumber': 1,
+      'totalObtained': 170,
+      'totalMaxMarks': 200,
+      'percentage': 85.0,
+      'grade': 'A2',
+      'passed': true,
+      'publishedAtUtc': '2026-05-10',
+    },
+  ];
 
   String? _selectedExamId = 'demo-exam';
   String? _selectedSectionId = 'demo-sec';
@@ -68,9 +85,54 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  bool _isParentOrStudent(AppSessionState session) =>
+      session.hasAnyRole(['Guardian', 'Student']) &&
+      !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher', 'Auditor']);
+
+  Future<void> _loadChildResults(String studentId) async {
+    if (!_isLive) {
+      setState(() => _selectedChildId = studentId);
+      return;
+    }
+    try {
+      final results = await ref.read(appSessionProvider.notifier).client!.getStudentResults(studentId);
+      if (!mounted) return;
+      setState(() {
+        _selectedChildId = studentId;
+        _childResults = results;
+        _statusMsg = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Failed to load published results: $e');
+    }
+  }
+
   Future<void> _loadAll() async {
     if (!_isLive) return;
+    final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
+    if (_isParentOrStudent(session)) {
+      try {
+        final children = await client.getStudents(pageSize: 50);
+        final cid = children.any((c) => c.id == _selectedChildId)
+            ? _selectedChildId
+            : (children.isNotEmpty ? children.first.id : null);
+        List<Map<String, dynamic>> results = [];
+        if (cid != null) {
+          results = await client.getStudentResults(cid);
+        }
+        if (!mounted) return;
+        setState(() {
+          _linkedChildren = children;
+          _selectedChildId = cid;
+          _childResults = results;
+          _statusMsg = null;
+        });
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+      }
+      return;
+    }
     try {
       final exams = await client.getExams();
       final sections = await client.getSections();
@@ -392,9 +454,107 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     return sub != null ? '${sub['code']} • ${sub['name']}' : 'Subject';
   }
 
+  Future<void> _downloadRevisionPdf(String revId) async {
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Report Card A4 PDF generated for $revId (demo).');
+      return;
+    }
+    try {
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId);
+      final saved = await saveExportBytes(fileName: 'ReportCard-$revId.pdf', bytes: bytes);
+      if (mounted) setState(() => _statusMsg = saved);
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Report card PDF failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
+    if (_isParentOrStudent(session)) {
+      final safeChildId = _linkedChildren.any((c) => c.id == _selectedChildId)
+          ? _selectedChildId
+          : (_linkedChildren.isNotEmpty ? _linkedChildren.first.id : null);
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('Published Exam Results', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+            ],
+          ),
+          if (_linkedChildren.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: 340,
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: safeChildId,
+                decoration: const InputDecoration(labelText: 'Child'),
+                items: _linkedChildren
+                    .map((c) => DropdownMenuItem(value: c.id, child: Text('${c.admissionNumber} • ${c.fullName}', overflow: TextOverflow.ellipsis)))
+                    .toList(),
+                onChanged: (v) {
+                  if (v != null) _loadChildResults(v);
+                },
+              ),
+            ),
+          ],
+          if (_statusMsg != null) ...[
+            const SizedBox(height: 10),
+            Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          ],
+          const SizedBox(height: 12),
+          if (_childResults.isEmpty)
+            const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No published exam results available yet.')))
+          else
+            ..._childResults.map((r) {
+              final passed = r['passed'] == true;
+              final revId = r['id']?.toString() ?? '';
+              return Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Grade ${r['grade'] ?? '-'} • ${r['percentage'] ?? 0}% (Rev ${r['revisionNumber'] ?? 1})',
+                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16),
+                          ),
+                          StatusIndicatorBadge(
+                            level: passed ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
+                            label: passed ? 'Passed' : 'Needs Support',
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text('Score: ${r['totalObtained'] ?? 0} / ${r['totalMaxMarks'] ?? 0} • Published ${r['publishedAtUtc']?.toString().substring(0, (r['publishedAtUtc'].toString().length).clamp(0, 10)) ?? ''}'),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: revId.isEmpty ? null : () => _downloadRevisionPdf(revId),
+                        icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                        label: const Text('Download Report Card PDF'),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      );
+    }
+
     final canPublish = session.hasAnyRole(['SchoolAdmin', 'Principal']);
     final activeExam = _exams.where((e) => e['id'].toString() == _selectedExamId).firstOrNull;
     final examSubs = (activeExam?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();

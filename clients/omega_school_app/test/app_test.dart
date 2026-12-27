@@ -238,4 +238,46 @@ void main() {
     expect(find.text('Create Encrypted Portable Backup (.obkp)'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Guardian role renders read-only child views without staff-only actions', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final guardianScreens = <String, Widget>{
+      'ParentPortal': const ParentPortalScreen(),
+      'Attendance': const AttendanceScreen(),
+      'Fees': const FeesScreen(),
+      'Exams': const ExamsScreen(),
+      'Lms': const LmsScreen(),
+    };
+
+    for (final entry in guardianScreens.entries) {
+      final container = ProviderContainer(overrides: [
+        secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+      ]);
+      container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Guardian'], userName: 'Parent Demo');
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            theme: OmegaTheme.light(),
+            localizationsDelegates: const [
+              AppLocalizations.delegate,
+              FallbackMaterialLocalizationsDelegate(),
+              FallbackCupertinoLocalizationsDelegate(),
+            ],
+            home: Scaffold(body: entry.value),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Guardian ${entry.key} failed or overflowed');
+      expect(find.text('Collect & Issue Receipt'), findsNothing);
+      expect(find.text('Save Attendance'), findsNothing);
+      expect(find.text('Save Draft'), findsNothing);
+      container.dispose();
+    }
+  });
 }

@@ -281,4 +281,52 @@ void main() {
     expect(corrected['id'], 'mut-1');
     expect(adapter.captured.last.path, '/api/v1/attendance/rec-1/correct');
   });
+
+  test('calls Parent Portal overview, student attendance, receipts, and parses NoticeDto.isAcknowledgedByMe', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/parent/overview') {
+        return ResponseBody.fromString(
+          jsonEncode({'children': [{'studentId': 'st-1', 'fullName': 'Thoiba Singh', 'attendancePercentage': 95.0, 'canViewFinance': true}]}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/students/st-1/attendance') {
+        return ResponseBody.fromString(
+          jsonEncode({'studentId': 'st-1', 'summary': {'total': 2, 'present': 2, 'attendancePercentage': 100.0}, 'records': [{'id': 'a1', 'sessionDate': '2026-04-12', 'status': 'Present'}]}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/students/st-1/receipts') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'rc-1', 'receiptNumber': 'RCP-2026-00001', 'amount': 1500}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode([{'id': 'n1', 'title': 'PTM', 'body': 'Saturday', 'priority': 'High', 'publishedAtUtc': '2026-04-12', 'isAcknowledgedByMe': true}]),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+
+    final overview = await client.getParentOverview();
+    expect((overview['children'] as List).single['studentId'], 'st-1');
+
+    final att = await client.getStudentAttendance('st-1', year: 2026, month: 4);
+    expect(att['summary']['attendancePercentage'], 100.0);
+    expect(adapter.captured.last.queryParameters['month'], 4);
+
+    final receipts = await client.getStudentReceipts('st-1');
+    expect(receipts.single['receiptNumber'], 'RCP-2026-00001');
+
+    final notices = await client.getNotices();
+    expect(notices.single.isAcknowledgedByMe, isTrue);
+  });
 }
