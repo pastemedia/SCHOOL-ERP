@@ -17,6 +17,7 @@ import 'package:omega_school_app/features/documents/documents_screen.dart';
 import 'package:omega_school_app/features/exams/exams_screen.dart';
 import 'package:omega_school_app/features/fees/fees_screen.dart';
 import 'package:omega_school_app/features/notices/notices_screen.dart';
+import 'package:omega_school_app/features/p1_erp/office_screen.dart';
 import 'package:omega_school_app/features/p1_erp/campus_ops_screen.dart';
 import 'package:omega_school_app/features/p1_erp/hr_payroll_screen.dart';
 import 'package:omega_school_app/features/p1_erp/lms_screen.dart';
@@ -252,7 +253,7 @@ void main() {
     }
   });
 
-  testWidgets('All 17 interactive P0+P1 workspace screens render cleanly on desktop and mobile sizes', (tester) async {
+  testWidgets('All 18 interactive P0+P1 workspace screens render cleanly on desktop and mobile sizes', (tester) async {
     final screens = <String, Widget>{
       'Dashboard': const DashboardScreen(),
       'SchoolConfig': const SchoolConfigScreen(),
@@ -264,6 +265,7 @@ void main() {
       'TimetableEvents': const TimetableEventsScreen(),
       'HrPayroll': const HrPayrollScreen(),
       'StaffSelfService': const StaffSelfServiceScreen(),
+      'Office': const OfficeScreen(),
       'CampusOps': const CampusOpsScreen(),
       'Lms': const LmsScreen(),
       'Documents': const DocumentsScreen(),

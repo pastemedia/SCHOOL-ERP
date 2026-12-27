@@ -162,6 +162,27 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     }
   }
 
+  Future<void> _editProfile(RecordMap detail) async {
+    final data = <String,dynamic>{'rowVersion':detail['rowVersion']};
+    final date = TextEditingController(text:detail['dateOfBirth'].toString());
+    try {
+      final saved = await editWorkflow(context, 'Correct student record', Icons.edit_outlined, [
+        for (final field in [('fullName','Full name'),('localScriptName','Local name'),('meiteiMayekName','Meitei Mayek'),('emergencyPhone','Emergency phone')])
+          TextFormField(initialValue:detail[field.$1]?.toString(),decoration:InputDecoration(labelText:field.$2),
+            validator:(v)=>field.$1=='fullName' && (v??'').trim().isEmpty?'Enter the student name':null,
+            onSaved:(v)=>data[field.$1]=v?.trim()),
+        ModuleDateField(controller:date,label:'Date of birth'),
+        requiredValue('Reason for correction',(v)=>data['reason']=v),
+      ]);
+      if (!saved || !mounted) return;
+      data['dateOfBirth']=date.text.trim();
+      await ref.read(appSessionProvider.notifier).client!.saveOfficeRecord("students/${detail['id']}/edit", data);
+      if(mounted) await _search();
+    } catch(e) {
+      if(mounted) setState(()=>_statusMsg='Could not correct profile: $e');
+    } finally {date.dispose();}
+  }
+
   Future<void> _addStudentDialog() async {
     final nameCtrl = TextEditingController();
     final localCtrl = TextEditingController();
@@ -376,6 +397,9 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_isLive && ref.read(appSessionProvider).hasAnyRole(['Principal','SchoolAdmin']))
+                    OutlinedButton.icon(icon:const Icon(Icons.edit_outlined),label:const Text('Correct profile'),
+                      onPressed:(){Navigator.pop(ctx); _editProfile(detail);}),
                   Text('Status: ${s.status} • Scripts: ${[s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' / ')}'),
                   if (s.emergencyPhone != null && s.emergencyPhone!.isNotEmpty) ...[
                     const SizedBox(height: 4),

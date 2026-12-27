@@ -980,6 +980,40 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         promoted.EnsureSuccessStatusCode();
         Assert.Equal(1, (await promoted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("promotedCount").GetInt32());
         Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId)).StatusCode);
+
+        SetBearer(g1Tok);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/office/cases")).StatusCode);
+        SetBearer(teacherToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/office/visits")).StatusCode);
+        SetBearer(adminToken);
+        async Task<Guid> Register(string route, object data)
+        {
+            var response = await _client.PostAsJsonAsync("/api/v1/office/" + route, data);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+        var campusId = await Register("campuses", new { name = "North", address = "Test lane" });
+        var visitId = await Register("visits", new { campusId, visitor = "Example", host = "Principal", purpose = "Meeting" });
+        var visitUrl = $"/api/v1/office/visits/{visitId}/checkout";
+        (await _client.PostAsync(visitUrl, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(visitUrl, null)).StatusCode);
+        var caseId = await Register("cases", new { studentId = studentAId, category = "Health", notes = "Synthetic test" });
+        await Register($"cases/{caseId}/resolve", new { resolution = "Closed" });
+        var assetId = await Register("assets", new { campusId, name = "Printer", assetTag = "IT-1", location = "Office", custodianId = teacherEmpId });
+        (await _client.PostAsync($"/api/v1/office/assets/{assetId}/retire", null)).EnsureSuccessStatusCode();
+        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var presenceId = await Register("presence", new { employeeId = teacherEmpId, day, status = "Late" });
+        Assert.Equal(presenceId, await Register("presence", new { employeeId = teacherEmpId, day, status = "Present" }));
+        var summary = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/overview");
+        Assert.Equal(1, summary.GetProperty("staffPresent").GetInt32());
+        Assert.Equal(0, summary.GetProperty("visitors").GetInt32());
+        Assert.Equal(0, summary.GetProperty("openCases").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).StatusCode);
+        var ride = rides.EnumerateArray().First(r => r.GetProperty("studentId").GetGuid() == studentAId).GetProperty("id").GetGuid();
+        (await _client.PostAsync($"/api/v1/transport/assignments/{ride}/end", null)).EnsureSuccessStatusCode();
+        (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).EnsureSuccessStatusCode();
+        var alumni = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/alumni");
+        Assert.Contains(alumni.EnumerateArray(), a => a.GetProperty("id").GetGuid() == studentAId);
     }
 }
 

@@ -189,6 +189,7 @@ app.MapExamsDocsNoticesReportsSyncEndpoints();
 app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
 app.MapCourses();
+app.MapOffice();
 
 app.Run();
 

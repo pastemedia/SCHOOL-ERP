@@ -960,6 +960,23 @@ class OmegaApiClient {
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 
+  Future<Map<String, dynamic>> officeOverview() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/office/overview');
+        return res.data!;
+      });
+
+  Future<List<Map<String, dynamic>>> officeRegister(String name, {String? day}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/office/$name', queryParameters: {
+          if (day != null) 'day': day,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> saveOfficeRecord(String path, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/office/$path', data: body);
+        return res.data!;
+      });
+
   Future<List<Map<String, dynamic>>> getCampusStudents() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/campus/students');
         return (res.data ?? []).cast<Map<String, dynamic>>();
