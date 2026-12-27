@@ -892,4 +892,164 @@ class OmegaApiClient {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/lms/assignments', data: body);
         return res.data ?? {};
       });
+
+  Future<Map<String, dynamic>> submitLmsAssignment(String id, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/lms/assignments/$id/submissions', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> gradeLmsSubmission(String id, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/lms/submissions/$id/grade', data: body);
+        return res.data ?? {};
+      });
+
+  // ---- Dashboard Summary & Report History ----
+  Future<Map<String, dynamic>> getDashboardSummary() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/dashboard/summary');
+        return res.data ?? {};
+      });
+
+  Future<List<ReportJobDto>> getReportJobs() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/reports/jobs');
+        return (res.data ?? []).map((e) => ReportJobDto.fromJson(e as Map<String, dynamic>)).toList();
+      });
+
+  // ---- Concessions, Cash Sessions & Fiscal Periods ----
+  Future<List<Map<String, dynamic>>> getConcessions() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/concessions');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> requestConcession(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/concessions', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> approveConcession(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/concessions/$id/approve');
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getCashSessions() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/finance/cash-sessions');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getFiscalPeriods() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/finance/fiscal-periods');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> lockFiscalPeriod(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/finance/fiscal-periods/$id/lock');
+        return res.data ?? {};
+      });
+
+  // ---- Teacher Assignment & Bulk Promotion ----
+  Future<Map<String, dynamic>> createTeacherAssignment(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/teacher-assignments', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> promoteEnrolments(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/enrolments/promote', data: body);
+        return res.data ?? {};
+      });
+
+  // ---- P1 Operations Mutations ----
+  Future<Map<String, dynamic>> createEmployee(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/staff/employees', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createPayrollRun(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/payroll/runs', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> reversePayrollRun(String id, String reason) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/payroll/runs/$id/reverse', data: {'reason': reason});
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createSchoolEvent(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/events', data: body);
+        return res.data ?? {};
+      });
+
+  // ---- P1 Campus Mutations ----
+  Future<Map<String, dynamic>> createLibraryTitle(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/library/titles', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createLibraryCopy(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/library/copies', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getLibraryLoans() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/library/loans');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> issueLibraryLoan(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/library/loans/issue', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> returnLibraryLoan(String id, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/library/loans/$id/return', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createTransportRoute(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/transport/routes', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createTransportVehicle(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/transport/vehicles', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createTransportAssignment(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/transport/assignments', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createInventoryItem(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/items', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createPurchaseRequest(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/purchase-requests', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> approvePurchaseRequest(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/purchase-requests/$id/approve');
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createHostelBuilding(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/buildings', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createHostelRoom(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/rooms', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createHostelAllocation(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/allocations', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> vacateHostelAllocation(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/allocations/$id/vacate');
+        return res.data ?? {};
+      });
 }

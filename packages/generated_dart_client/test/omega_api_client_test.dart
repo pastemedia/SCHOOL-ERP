@@ -186,4 +186,48 @@ void main() {
     final backups = await client.getBackups();
     expect(backups.first['fileName'], 'school.obkp');
   });
+
+  test('calls dashboard summary, report jobs, cash/fiscal, employee and library loan endpoints', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/dashboard/summary') {
+        return ResponseBody.fromString(
+          jsonEncode({'dbStatus': 'up', 'activeStudents': 642, 'totalReceivables': 125000}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/reports/jobs') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'j1', 'jobType': 'ReportExport', 'status': 'Completed'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/finance/cash-sessions' || opts.path == '/api/v1/finance/fiscal-periods') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'x1', 'name': 'Current'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'id': 'ok-1', 'status': 'Created'}),
+        201,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+
+    final summary = await client.getDashboardSummary();
+    expect(summary['activeStudents'], 642);
+    final jobs = await client.getReportJobs();
+    expect(jobs.single.status, 'Completed');
+    expect((await client.getCashSessions()).single['id'], 'x1');
+    expect((await client.getFiscalPeriods()).single['id'], 'x1');
+    expect((await client.createEmployee({'employeeCode': 'E1'}))['id'], 'ok-1');
+    expect((await client.issueLibraryLoan({'copyId': 'c1'}))['id'], 'ok-1');
+  });
 }

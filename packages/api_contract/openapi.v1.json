@@ -34,6 +34,18 @@
         }
       }
     },
+    "/api/v1/dashboard/summary": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/bootstrap": {
       "post": {
         "tags": [
@@ -1150,6 +1162,16 @@
             "description": "OK"
           }
         }
+      },
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/v1/fees/concessions/{id}/approve": {
@@ -1378,6 +1400,30 @@
               "format": "uuid"
             }
           }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/finance/cash-sessions": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/finance/fiscal-periods": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
         ],
         "responses": {
           "200": {
@@ -1682,6 +1728,16 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
         "responses": {
           "200": {
             "description": "OK"

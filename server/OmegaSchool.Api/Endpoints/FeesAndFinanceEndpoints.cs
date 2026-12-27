@@ -127,6 +127,18 @@ public static class FeesAndFinanceEndpoints
             return Results.Ok(conc);
         });
 
+        api.MapGet("/fees/concessions", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            var list = await db.Concessions.AsNoTracking()
+                .Where(c => c.SchoolId == current.SchoolId)
+                .OrderByDescending(c => c.CreatedAtUtc)
+                .Take(100)
+                .ToListAsync();
+            return Results.Ok(list);
+        });
+
         // Invoices list (student/guardian scoped)
         api.MapGet("/fees/invoices", async (Guid? studentId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
@@ -547,6 +559,29 @@ public static class FeesAndFinanceEndpoints
             await db.SaveChangesAsync();
             await audit.RecordAsync("FiscalPeriodLocked", "FiscalPeriod", id.ToString());
             return Results.Ok(period);
+        });
+
+        api.MapGet("/finance/cash-sessions", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            var list = await db.CashSessions.AsNoTracking()
+                .Where(s => s.SchoolId == current.SchoolId)
+                .OrderByDescending(s => s.OpenedAtUtc)
+                .Take(50)
+                .ToListAsync();
+            return Results.Ok(list);
+        });
+
+        api.MapGet("/finance/fiscal-periods", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            var list = await db.FiscalPeriods.AsNoTracking()
+                .Where(p => p.SchoolId == current.SchoolId)
+                .OrderByDescending(p => p.StartDate)
+                .ToListAsync();
+            return Results.Ok(list);
         });
     }
 

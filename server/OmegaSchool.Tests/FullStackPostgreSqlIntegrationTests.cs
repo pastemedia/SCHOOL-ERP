@@ -475,6 +475,18 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Contains("AdmissionNumber", csvText);
         Assert.Contains("ADM-2026-00001", csvText);
 
+        // 11b. Dashboard summary, report jobs list, concessions, cash sessions & fiscal periods read endpoints
+        var summary = await _client.GetFromJsonAsync<JsonElement>("/api/v1/dashboard/summary");
+        Assert.True(summary.GetProperty("activeStudents").GetInt32() >= 1);
+        Assert.Equal("up", summary.GetProperty("dbStatus").GetString());
+
+        var reportJobs = await _client.GetFromJsonAsync<JsonElement>("/api/v1/reports/jobs");
+        Assert.True(reportJobs.GetArrayLength() >= 1);
+
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/fees/concessions")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/finance/cash-sessions")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/finance/fiscal-periods")).StatusCode);
+
         // 12. Encrypted Backup & Disposable PostgreSQL Restore Verification
         var backupDir = Path.Combine(_dataDir, "backups");
         var backupService = new BackupRestoreService(NullLogger<BackupRestoreService>.Instance);

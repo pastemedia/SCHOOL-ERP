@@ -11,9 +11,12 @@ using OmegaSchool.Api.Hosting;
 using OmegaSchool.Api.Middleware;
 using OmegaSchool.Api.Security;
 using OmegaSchool.Application.Common;
+using OmegaSchool.Domain.Admissions;
 using OmegaSchool.Domain.Common;
+using OmegaSchool.Domain.Fees;
 using OmegaSchool.Domain.Identity;
 using OmegaSchool.Domain.School;
+using OmegaSchool.Domain.Students;
 using OmegaSchool.Domain.SystemEntities;
 using OmegaSchool.Infrastructure.Identity;
 using OmegaSchool.Infrastructure.Persistence;
@@ -68,6 +71,53 @@ public static class AuthAndPairingEndpoints
                 timestampUtc = DateTimeOffset.UtcNow
             }, statusCode: status);
         });
+
+        // Accurate server-side dashboard summary KPIs (no 200-student pagination cap)
+        api.MapGet("/dashboard/summary", async (
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db) =>
+        {
+            var activeStudents = await db.Students.AsNoTracking()
+                .CountAsync(s => s.SchoolId == current.SchoolId && s.Status == StudentStatus.Active);
+            var activeNotices = await db.Notices.AsNoTracking()
+                .CountAsync(n => n.SchoolId == current.SchoolId && n.IsActive);
+            var pendingApplications = await db.AdmissionApplications.AsNoTracking()
+                .CountAsync(a => a.SchoolId == current.SchoolId && a.Status == ApplicationStatus.Applied);
+
+            var openInvoicesCount = 0;
+            var totalReceivables = 0m;
+            if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+            {
+                var openQ = db.Invoices.AsNoTracking()
+                    .Where(i => i.SchoolId == current.SchoolId && i.Status != InvoiceStatus.Paid && i.Status != InvoiceStatus.Voided);
+                openInvoicesCount = await openQ.CountAsync();
+                totalReceivables = await openQ.SumAsync(i => (decimal?)(i.TotalAmount - i.ConcessionAmount - i.PaidAmount)) ?? 0m;
+            }
+
+            var currentYear = await db.AcademicYears.AsNoTracking()
+                .Where(y => y.SchoolId == current.SchoolId && y.IsCurrent)
+                .Select(y => y.Code)
+                .FirstOrDefaultAsync() ?? string.Empty;
+
+            var lastBackup = await db.BackupRuns.AsNoTracking()
+                .Where(b => b.SchoolId == current.SchoolId)
+                .OrderByDescending(b => b.CompletedAtUtc)
+                .Select(b => new { b.Status, b.IsVerified, b.CompletedAtUtc })
+                .FirstOrDefaultAsync();
+
+            return Results.Ok(new
+            {
+                dbStatus = "up",
+                academicYearCode = currentYear,
+                activeStudents,
+                activeNotices,
+                pendingApplications,
+                openInvoicesCount,
+                totalReceivables,
+                lastBackupStatus = lastBackup?.Status ?? "none",
+                lastBackupVerified = lastBackup?.IsVerified ?? false
+            });
+        }).RequireAuthorization();
 
         // Loopback-only one-time bootstrap
         api.MapPost("/bootstrap", async (

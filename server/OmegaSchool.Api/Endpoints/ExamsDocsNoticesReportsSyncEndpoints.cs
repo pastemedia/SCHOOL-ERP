@@ -498,6 +498,32 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.Accepted($"/api/v1/jobs/{job.Id}", new { jobId = job.Id, job.Status });
         }).RequireRateLimiting("reports");
 
+        api.MapGet("/reports/jobs", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            var canSeeAll = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor);
+            var q = db.BackgroundJobs.AsNoTracking()
+                .Where(j => j.SchoolId == current.SchoolId && j.JobType == "ReportExport");
+            if (!canSeeAll)
+            {
+                q = q.Where(j => j.RequestedByUserId == current.UserId);
+            }
+            var items = await q.OrderByDescending(j => j.CreatedAtUtc)
+                .Take(25)
+                .Select(j => new
+                {
+                    j.Id,
+                    j.JobType,
+                    j.Status,
+                    j.ResultFileName,
+                    j.ResultContentType,
+                    j.ErrorMessage,
+                    j.CreatedAtUtc,
+                    j.CompletedAtUtc
+                })
+                .ToListAsync();
+            return Results.Ok(items);
+        });
+
         api.MapGet("/jobs/{id:guid}", async (Guid id, ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
             var job = await db.BackgroundJobs.AsNoTracking().FirstOrDefaultAsync(j => j.Id == id && j.SchoolId == current.SchoolId)
