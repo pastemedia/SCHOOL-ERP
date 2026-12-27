@@ -162,6 +162,17 @@ class _LiveState extends State<_Live> {
       ]),
       body: SafeArea(
           child: ListView(padding: const EdgeInsets.all(16), children: [
+        Wrap(spacing: 8, children: [
+          OutlinedButton.icon(
+              onPressed: () => _reader(context),
+              icon: const Icon(Icons.menu_book),
+              label: const Text('Read EPUB')),
+          OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const _Pendulum())),
+              icon: const Icon(Icons.science),
+              label: const Text('Pendulum lab'))
+        ]),
         if (widget.instructor)
           Wrap(spacing: 12, runSpacing: 8, children: [
             FilledButton.icon(
@@ -193,6 +204,22 @@ class _LiveState extends State<_Live> {
                       children: [
                         Text(p['question'],
                             style: Theme.of(context).textTheme.headlineSmall),
+                        OutlinedButton.icon(
+                            onPressed: () => Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                    builder: (_) => _Shared(
+                                        widget.api, p, widget.instructor))),
+                            icon: const Icon(Icons.draw),
+                            label: const Text('Shared board')),
+                        if (widget.instructor && p['stats'] != null) ...[
+                          Text(
+                              "${p['stats']['votes']} responses · ${p['stats']['contributors']} student artists · ${p['stats']['marks']} strokes"),
+                          if (p['stats']['correctCount'] != null)
+                            Text("${p['stats']['correctCount']} correct"),
+                          TextButton(
+                              onPressed: () => _exportResults(context, p),
+                              child: const Text('Export anonymous report'))
+                        ],
                         for (int i = 0; i < p['choices'].length; i++)
                           if (widget.instructor)
                             ListTile(

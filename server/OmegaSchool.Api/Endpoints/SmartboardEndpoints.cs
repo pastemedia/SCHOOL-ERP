@@ -219,7 +219,7 @@ public static class SmartboardEndpoints
 
         app.MapGet("/board", (HttpResponse response) =>
         {
-            response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'";
+            response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; media-src blob:; frame-ancestors 'none'";
             return Results.Content(Receiver.Html, "text/html; charset=utf-8");
         }).AllowAnonymous();
         app.MapGet("/board/frame", async (HttpContext http, OmegaSchoolDbContext db) =>

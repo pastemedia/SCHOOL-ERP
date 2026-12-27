@@ -1,3 +1,9 @@
+import 'package:url_launcher/url_launcher.dart' show launchUrl;
+import 'package:archive/archive.dart' show ZipDecoder, ArchiveFile;
+import 'package:xml/xml.dart';
+import 'package:flutter/foundation.dart' show compute;
+import 'package:printing/printing.dart' show Printing;
+import 'mirror_web.dart' if (dart.library.io) 'mirror.dart';
 import '../attendance/attendance_screen.dart';
 import '../p1_erp/lms_screen.dart';
 import 'dart:math' as math;
@@ -19,6 +25,8 @@ import 'package:flutter/services.dart';
 import '../../core/files/file_saver.dart';
 
 part 'cloud.dart';
+part 'shared.dart';
+part 'lessons.dart';
 part "polls.dart";
 
 class Smartboards extends StatefulWidget {
@@ -36,6 +44,37 @@ class Smartboards extends StatefulWidget {
 }
 
 class _HomeState extends State<Smartboards> {
+  Future<void> configureMirror() async {
+    final vault = SecureVault();
+    final key = 'mirror.${widget.scope}';
+    try {
+      final current = await vault.readPersistent(key);
+      if (!mounted) return;
+      final enabled = current != null && current.isNotEmpty;
+      final ok = await _confirm(
+          context,
+          enabled
+              ? 'Disable future copies to $current? Existing copies will remain.'
+              : 'Copy every saved board revision to a private folder? Pick a school-approved Drive or OneDrive folder. Files are readable by anyone with folder access and remain after server deletion.');
+      if (!ok || !mounted) return;
+      final folder =
+          enabled ? '' : await FilePicker.platform.getDirectoryPath();
+      if (folder == null) return;
+      await vault.writePersistent(key, folder);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(enabled
+                ? 'Automatic copies disabled.'
+                : 'Future saves will also copy to $folder')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not update the sync folder.')));
+      }
+    }
+  }
+
   Future<void> schedule() async {
     final api = client!;
     try {
@@ -208,6 +247,13 @@ class _HomeState extends State<Smartboards> {
                 icon: const Icon(Icons.poll),
                 label: const Text('Live classroom'))
           ]),
+        if (supportsMirror && client != null && widget.scope.isNotEmpty)
+          Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                  onPressed: configureMirror,
+                  icon: const Icon(Icons.cloud_sync),
+                  label: const Text('Automatic folder copies'))),
         const Text('Teaching from a course?',
             style: TextStyle(fontWeight: FontWeight.bold)),
         const Text(
@@ -718,6 +764,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
   String mode = 'Pen';
   double thickness = 6;
   String? label;
+  bool stylusOnly = false;
   bool pan = false, focus = false;
   int failures = 0;
   final transform = TransformationController();
@@ -758,7 +805,171 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> photo() async {
+  Future<void> slides() async {
+    if (busy || pointer != null || pages.length >= 100) return;
+    setState(() => busy = true);
+    try {
+      final file = (await FilePicker.platform.pickFiles(
+              type: FileType.custom,
+              allowedExtensions: ['pptx'],
+              withData: true))
+          ?.files
+          .single;
+      if (file == null || !mounted) return;
+      final texts = await compute(readSlideText, file.bytes!);
+      if (!mounted) return;
+      final text = await showDialog<String>(
+          context: context,
+          builder: (ctx) =>
+              SimpleDialog(title: const Text('Import slide text'), children: [
+                for (int i = 0; i < texts.length; i++)
+                  ListTile(
+                      title: Text('Slide ${i + 1}'),
+                      subtitle: Text(texts[i].isEmpty ? 'No text' : texts[i],
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
+                      enabled: texts[i].isNotEmpty,
+                      onTap: () => Navigator.pop(ctx, texts[i]))
+              ]));
+      if (text == null || !mounted) return;
+      final result = <_Sheet>[];
+      final painter = TextPainter(textDirection: TextDirection.ltr);
+      double y = paper.height;
+      for (final paragraph in text.split('\n')) {
+        var line = '';
+        for (final char in paragraph.characters) {
+          painter.text =
+              TextSpan(text: line + char, style: const TextStyle(fontSize: 36));
+          painter.layout();
+          if (line.isNotEmpty &&
+              (painter.width > paper.width - 96 ||
+                  line.length + char.length > 300)) {
+            y = _put(result, line, y);
+            line = '';
+          }
+          line += char;
+        }
+        if (line.isNotEmpty) y = _put(result, line, y);
+        y += 12;
+      }
+      painter.dispose();
+      if (result.isEmpty ||
+          pages.length + result.length > 100 ||
+          !capacity(result.fold(0, (s, p) => s + p.strokes.length))) {
+        throw const FormatException();
+      }
+      changeSlides(result);
+    } catch (_) {
+      message('Choose a PPTX with text, up to 100 slides and 12 MB.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  double _put(List<_Sheet> output, String text, double y) {
+    if (y > paper.height - 70) {
+      if (output.length >= 100) throw const FormatException();
+      output.add(_Sheet());
+      y = 32;
+    }
+    output.last
+        .add(_Stroke(_BoardState.colors.values.first, 6, Offset(40, y), text));
+    return y + 52;
+  }
+
+  void changeSlides(List<_Sheet> result) {
+    dirty();
+    setState(() {
+      index = pages.length;
+      pages.addAll(result);
+    });
+  }
+
+  Future<void> devicePanel() async {
+    const channel = MethodChannel('omega/display');
+    try {
+      final data = (await channel.invokeMapMethod<String, dynamic>('status'))!;
+      if (!mounted) return;
+      var auto = data['brightness'] < 0;
+      double brightness =
+          auto ? 0.7 : (data['brightness'] as double).clamp(.1, 1.0);
+      double volume = (data['volume'] as int).toDouble();
+      final maximum = (data['maximum'] as int).toDouble();
+      bool awake = data['awake'];
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => StatefulBuilder(
+              builder: (ctx, update) => AlertDialog(
+                      title: Text(data['model']),
+                      content: SingleChildScrollView(
+                          child:
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                        Text(
+                            "Android ${data['android']} · ${data['freeMB']} MB available"),
+                        SwitchListTile(
+                            title: const Text('Keep app awake'),
+                            value: awake,
+                            onChanged: (v) => update(() => awake = v)),
+                        SwitchListTile(
+                            title: const Text('System brightness'),
+                            value: auto,
+                            onChanged: (v) => update(() => auto = v)),
+                        if (!auto)
+                          Slider(
+                              min: .1,
+                              value: brightness,
+                              onChanged: (v) => update(() => brightness = v)),
+                        const Text('Device media volume'),
+                        Slider(
+                            max: maximum,
+                            divisions: maximum.toInt(),
+                            value: volume.clamp(0.0, maximum),
+                            onChanged: data['fixed']
+                                ? null
+                                : (v) => update(() => volume = v))
+                      ])),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            child: const Text('Cancel')),
+                        FilledButton(
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: const Text('Apply'))
+                      ])));
+      if (ok == true && mounted) {
+        await channel.invokeMethod<bool>('apply', {
+          'awake': awake,
+          'brightness': auto ? -1.0 : brightness,
+          if (volume.round() != data['volume']) 'volume': volume.round()
+        });
+      }
+    } catch (_) {
+      message('Device controls unavailable or restricted by Android.');
+    }
+  }
+
+  Future<void> systemDisplay() async {
+    if (!await _confirm(context,
+            'System casting can mirror the whole device, including notifications. Open your display settings?') ||
+        !mounted) {
+      return;
+    }
+    try {
+      if (Theme.of(context).platform == TargetPlatform.android) {
+        if (await const MethodChannel('omega/display')
+                .invokeMethod<bool>('castSettings') ==
+            true) {
+          return;
+        }
+      } else if (Theme.of(context).platform == TargetPlatform.windows) {
+        if (await launchUrl(Uri.parse('ms-settings:display'))) return;
+      }
+      message('Open system screen mirroring or use the classroom QR receiver.');
+    } catch (_) {
+      message('Use Win+K on Windows or Cast in Android quick settings.');
+    }
+  }
+
+  Future<void> photo({bool pdf = false}) async {
     if (busy || pointer != null) return;
     if (pages.length >= 100 ||
         pages.where((p) => p.background != null).length >= 4) {
@@ -770,14 +981,39 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     try {
       final choice = await FilePicker.platform.pickFiles(
           type: FileType.custom,
-          allowedExtensions: ['png', 'jpg', 'jpeg'],
+          allowedExtensions: pdf ? ['pdf'] : ['png', 'jpg', 'jpeg'],
           withData: true);
       if (choice == null || !mounted) return;
       final bytes = choice.files.single.bytes;
       if (bytes == null || bytes.length > 12000000) {
         throw const FormatException();
       }
-      final image = await _readImage(bytes, importing: true);
+      var source = bytes;
+      if (pdf) {
+        var page = '1';
+        final selected = await showDialog<int>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('Annotate PDF page'),
+                    content: TextFormField(
+                        initialValue: page,
+                        keyboardType: TextInputType.number,
+                        decoration:
+                            const InputDecoration(labelText: 'Page number'),
+                        onChanged: (v) => page = v),
+                    actions: [
+                      FilledButton(
+                          onPressed: () =>
+                              Navigator.pop(ctx, int.tryParse(page)),
+                          child: const Text('Import'))
+                    ]));
+        if (selected == null || !mounted) return;
+        if (selected < 1 || selected > 10000) throw const FormatException();
+        final pageImage =
+            await Printing.raster(bytes, pages: [selected - 1], dpi: 96).first;
+        source = await pageImage.toPng();
+      }
+      final image = await _readImage(source, importing: true);
       pending = image;
       final png = await image.toByteData(format: ui.ImageByteFormat.png);
       final encoded = base64Encode(png!.buffer.asUint8List());
@@ -800,7 +1036,9 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
         index = pages.length - 1;
       });
     } catch (_) {
-      message('Choose a PNG or JPEG up to 12 MB and 24 megapixels.');
+      message(pdf
+          ? 'Check the page number and choose an unlocked PDF up to 12 MB.'
+          : 'Choose a PNG or JPEG up to 12 MB and 24 megapixels.');
     } finally {
       pending?.dispose();
       if (mounted) setState(() => busy = false);
@@ -868,62 +1106,98 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
         builder: (ctx) => SafeArea(
             child: FractionallySizedBox(
                 heightFactor: .75,
-                child: ListView(
+                child: SingleChildScrollView(
                     padding: const EdgeInsets.symmetric(horizontal: 18),
-                    children: [
-                      const Text('Drawing tools',
-                          style: TextStyle(
-                              fontSize: 20, fontWeight: FontWeight.bold)),
-                      Wrap(spacing: 8, children: [
-                        for (final name in [
-                          'Pen',
-                          'Highlighter',
-                          'Line',
-                          'Arrow',
-                          'Rectangle',
-                          'Circle',
-                          'Text',
-                          'Calculator'
-                        ])
-                          ActionChip(
-                              label: Text(name),
-                              onPressed: () => Navigator.pop(ctx, name))
-                      ]),
-                      StatefulBuilder(
-                          builder: (ctx, update) => Slider(
-                              label: '${thickness.round()} px',
-                              min: 2,
-                              max: 36,
-                              divisions: 17,
-                              value: thickness,
-                              onChanged: (v) => update(() => thickness = v))),
-                      for (final item in {
-                        if (widget.client != null) 'Live classroom': Icons.poll,
-                        if (widget.client != null)
-                          'Prepare homework': Icons.assignment,
-                        'Annotate image': Icons.add_photo_alternate_outlined,
-                        'All pages': Icons.grid_view,
-                        'Plot function': Icons.show_chart,
-                        if (index > 0) 'Move page earlier': Icons.arrow_back,
-                        if (index < pages.length - 1)
-                          'Move page later': Icons.arrow_forward,
-                        'Export all pages to PDF': Icons.picture_as_pdf,
-                        'Countdown': Icons.timer,
-                        'Zoom and pan': Icons.zoom_in,
-                        'Reset zoom': Icons.zoom_out_map,
-                        'Focus mode': Icons.fullscreen,
-                        'Custom colour': Icons.palette
-                      }.entries)
-                        ListTile(
-                            leading: Icon(item.value),
-                            title: Text(item.key),
-                            onTap: () => Navigator.pop(ctx, item.key))
-                    ]))));
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text('Drawing tools',
+                              style: TextStyle(
+                                  fontSize: 20, fontWeight: FontWeight.bold)),
+                          Wrap(spacing: 8, children: [
+                            for (final name in [
+                              'Pen',
+                              'Highlighter',
+                              'Line',
+                              'Arrow',
+                              'Rectangle',
+                              'Circle',
+                              'Text',
+                              'Calculator'
+                            ])
+                              ActionChip(
+                                  label: Text(name),
+                                  onPressed: () => Navigator.pop(ctx, name))
+                          ]),
+                          StatefulBuilder(
+                              builder: (ctx, update) => Slider(
+                                  label: '${thickness.round()} px',
+                                  min: 2,
+                                  max: 36,
+                                  divisions: 17,
+                                  value: thickness,
+                                  onChanged: (v) =>
+                                      update(() => thickness = v))),
+                          Wrap(spacing: 8, runSpacing: 6, children: [
+                            for (final item in {
+                              if (widget.client != null)
+                                'Live classroom': Icons.poll,
+                              if (widget.client != null)
+                                'Prepare homework': Icons.assignment,
+                              'Annotate image':
+                                  Icons.add_photo_alternate_outlined,
+                              'Annotate PDF': Icons.picture_as_pdf,
+                              'Import PowerPoint text': Icons.slideshow,
+                              'Stylus only': Icons.edit_outlined,
+                              'Read EPUB': Icons.menu_book,
+                              'Pendulum lab': Icons.science,
+                              'Handwriting input': Icons.edit_note,
+                              'All pages': Icons.grid_view,
+                              'Plot function': Icons.show_chart,
+                              if (index > 0)
+                                'Move page earlier': Icons.arrow_back,
+                              if (index < pages.length - 1)
+                                'Move page later': Icons.arrow_forward,
+                              'Export all pages to PDF': Icons.picture_as_pdf,
+                              'Countdown': Icons.timer,
+                              'Zoom and pan': Icons.zoom_in,
+                              'Reset zoom': Icons.zoom_out_map,
+                              'Focus mode': Icons.fullscreen,
+                              if (Theme.of(context).platform ==
+                                  TargetPlatform.android)
+                                'Android device controls':
+                                    Icons.settings_brightness,
+                              'System display settings': Icons.cast,
+                              'Custom colour': Icons.palette
+                            }.entries)
+                              OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(48, 48)),
+                                  icon: Icon(item.value),
+                                  label: Text(item.key),
+                                  onPressed: () => Navigator.pop(ctx, item.key))
+                          ])
+                        ])))));
     if (choice == null || !mounted) return;
     if (choice == 'Prepare homework') return pdfExport(homework: true);
     if (choice == 'Export all pages to PDF') return pdfExport();
     if (choice == 'Live classroom') {
       return showClassPolls(context, widget.client!, instructor: true);
+    }
+    if (choice == 'Annotate PDF') return photo(pdf: true);
+    if (choice == 'Import PowerPoint text') return slides();
+    if (choice == 'Stylus only') {
+      setState(() => stylusOnly = !stylusOnly);
+      message(stylusOnly
+          ? 'Finger drawing off. Use your pen or mouse.'
+          : 'Finger drawing enabled.');
+      return;
+    }
+    if (choice == 'Read EPUB') return _reader(context);
+    if (choice == 'Pendulum lab') {
+      await Navigator.of(context)
+          .push<void>(MaterialPageRoute(builder: (_) => const _Pendulum()));
+      return;
     }
     if (choice == 'Annotate image') return photo();
     if (choice == 'Plot function') return graph();
@@ -971,11 +1245,19 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
       setState(() => pan = false);
       return;
     }
+    if (choice == 'Android device controls') return devicePanel();
+    if (choice == 'System display settings') return systemDisplay();
     if (choice == 'Focus mode') {
       setState(() => focus = !focus);
       return;
     }
-    if (['Text', 'Calculator', 'Countdown', 'Custom colour'].contains(choice)) {
+    if ([
+      'Handwriting input',
+      'Text',
+      'Calculator',
+      'Countdown',
+      'Custom colour'
+    ].contains(choice)) {
       String input = '';
       final value = await showDialog<String>(
           context: context,
@@ -988,6 +1270,8 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                           hintText: switch (choice) {
                         'Calculator' => 'sqrt(81) + 2^3',
                         'Countdown' => 'Minutes (1–120)',
+                        'Handwriting input' =>
+                          'Use your OS handwriting keyboard',
                         'Custom colour' => '#164568',
                         _ => 'Tap the canvas to place this text'
                       }),
@@ -1028,7 +1312,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
         return;
       }
       try {
-        label = choice == 'Text'
+        label = choice == 'Text' || choice == 'Handwriting input'
             ? value
             : '$value = ${RealEvaluator().evaluate(GrammarParser().parse(value))}';
       } catch (_) {
@@ -1100,6 +1384,25 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
       revision = res['revision'];
       clean = changes;
       await persist(true);
+      if (supportsMirror && widget.scope.isNotEmpty) {
+        try {
+          final folder = await vault.readPersistent('mirror.${widget.scope}');
+          if (folder != null && folder.isNotEmpty) {
+            final data = jsonEncode({
+              'format': 'omega-board-1',
+              'title': title,
+              'drawing': snapshot(false)
+            });
+            decodeBoardFile(utf8.encode(data));
+            await mirrorBoard(folder, fileId, revision, data);
+            message('Saved to server and copied to your sync folder.');
+            return;
+          }
+        } catch (_) {
+          message('Saved on server. Folder copy failed. Check drive access.');
+          return;
+        }
+      }
       message('Saved $title · Revision $revision');
     } catch (e) {
       message(e is OmegaApiException && e.statusCode == 409
@@ -1320,6 +1623,10 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (e) {
                         if (pointer != null || busy || closing) return;
+                        if (stylusOnly &&
+                            e.kind == ui.PointerDeviceKind.touch) {
+                          return;
+                        }
                         if (!capacity(66)) return;
                         remaining--;
                         dirty();

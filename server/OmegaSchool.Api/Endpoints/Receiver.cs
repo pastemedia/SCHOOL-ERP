@@ -9,19 +9,68 @@ internal static class Receiver
 body{background:#071629;color:#e1f2ff;font:3vw system-ui;display:grid;place-items:center;height:100dvh;margin:0}
 canvas{max-width:100vw;max-height:100dvh;background:white}p{text-align:center}
 body:has(canvas:not([hidden])){background:black;cursor:none}
+nav{position:fixed;bottom:8px;right:8px;cursor:auto;z-index:2}
+button{padding:13px;border:1px solid #9ab;color:white;background:#152a43;font:16px system-ui;border-radius:10px}
+video{position:fixed;inset:0;background:black;width:100%;height:100%;cursor:auto}
 </style>
 <body><p role="status">Connecting…</p><canvas hidden></canvas>
+<video controls hidden playsinline></video>
+<nav hidden><input id="pick" type="file" accept="audio/*,video/*" hidden><button id="play">Media / board</button> <button id="record">Record tab</button></nav>
 <script>
 const canvas=document.querySelector('canvas'), label=document.querySelector('p');
 const key=location.hash.slice(1)||sessionStorage.getItem('receiver');
 history.replaceState(null,'',location.pathname);
 if(key)sessionStorage.setItem('receiver',key);
 let tag='';
+const toolbar=document.querySelector('nav'), rec=document.querySelector('#record'), movie=document.querySelector('video'), picker=document.querySelector('#pick');
+let recording,clip,epoch=0;
+function stopMedia(){
+ if(recording?.state==='recording')recording.stop();
+ movie.pause();movie.hidden=true;movie.removeAttribute('src');movie.load();
+ if(clip)URL.revokeObjectURL(clip);clip=null;
+ toolbar.hidden=true;epoch++;
+}
+document.querySelector('#play').onclick=()=>{if(clip){movie.pause();movie.hidden=true;URL.revokeObjectURL(clip);clip=null;}else picker.click();};
+picker.onchange=()=>{
+ if(!picker.files[0]||toolbar.hidden)return;
+ clip=URL.createObjectURL(picker.files[0]);picker.value='';
+ movie.src=clip;movie.hidden=false;movie.play().catch(()=>alert('Select a video or audio file supported by this browser.'));
+};
+movie.onended=()=>document.querySelector('#play').click();
+rec.hidden=!(navigator.mediaDevices?.getDisplayMedia&&window.MediaRecorder);
+rec.onclick=async()=>{
+ if(recording?.state==='recording'){recording.stop();return;}
+ if(recording||!confirm('Record only this classroom tab. Obtain consent first. The recording downloads to this device.'))return;
+ const before=epoch;
+ let stream;
+ try{
+  rec.disabled=true;
+  stream=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'browser'},audio:true,preferCurrentTab:true});
+  if(before!==epoch||toolbar.hidden){stream.getTracks().forEach(t=>t.stop());return;}
+  const chunks=[];let total=0;
+  const r=new MediaRecorder(stream);recording=r;
+  r.ondataavailable=e=>{chunks.push(e.data);total+=e.data.size;if(total>125000000&&r.state==='recording')r.stop();};
+  r.onstop=()=>{
+   stream.getTracks().forEach(t=>t.stop());
+   const url=URL.createObjectURL(new Blob(chunks,{type:r.mimeType}));
+   const a=document.createElement('a');a.href=url;
+   a.download='Classroom-'+Date.now()+(r.mimeType.includes('mp4')?'.mp4':'.webm');
+   a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
+   recording=null;rec.textContent='Record tab';
+  };
+  stream.getVideoTracks()[0].onended=()=>{if(r.state==='recording')r.stop();};
+  r.start(1000);rec.textContent='Stop recording';
+ }catch(e){stream?.getTracks().forEach(t=>t.stop());recording=null;if(e.name!=='NotAllowedError')alert('Recording is unavailable in this browser.');}
+ finally{rec.disabled=false;}
+};
+
 function clear(message){
+ if(!toolbar.hidden)stopMedia();
  tag='';canvas.style.background='white';canvas.hidden=true;canvas.width=1;label.hidden=false;label.textContent=message;
  document.body.style.background=message?'#071629':'black';
 }
 function show(d){
+ toolbar.hidden=false;
  canvas.width=d.portrait?900:1440;canvas.height=d.portrait?1280:900;
  const c=canvas.getContext('2d');
  canvas.style.background=d.grid?'linear-gradient(#c2d9e9 1px,transparent 1px),linear-gradient(90deg,#c2d9e9 1px,transparent 1px),white':'white';
@@ -57,7 +106,7 @@ async function poll(){
  finally{clearTimeout(timer);}
  setTimeout(poll,400);
 }
-document.body.onclick=()=>document.documentElement.requestFullscreen?.();
+canvas.onclick=()=>document.documentElement.requestFullscreen?.();
 if(key)poll();else clear('Open the display link from Smartboards');
 </script></body></html>
 """;

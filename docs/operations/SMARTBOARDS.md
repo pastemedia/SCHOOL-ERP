@@ -1,6 +1,35 @@
-# Smart classroom 1.3
+# Smart classroom 1.4
 
-## Upgrade
+## Changes in 1.4
+
+Upgrade the server and app together. No new database migration is needed after ClassroomRecovery. Back up school data before upgrading. For classroom acceptance use synthetic materials and a test section first.
+
+### Classroom participation
+
+Start an activity in **Live classroom** and open **Shared board**. The instructor draws in dark ink and controls **Allow students**, **Lock board** and **Clear**. Students can draw in blue while invited. Every participant in the section sees the marks. Keep personal information off this surface. Submissions are visible after a stroke finishes. Each client fetches the new strokes roughly once per second. The server rejects unassigned users and stale writes after clearing. Stroke IDs deduplicate retries. The temporary board supports 400 strokes per round, 512 points per stroke and 32 concurrent classroom activities per API process. Clearing starts another round.
+
+Return to the poll for option totals, practice answers, contributor count and current stroke count. Choose **Export anonymous report** before ending. The JSON omits names and individual votes but includes the question text. Polls, participation and ink expire together. They are independent of private teacher drawings.
+
+### Materials and simulations
+
+* **Annotate PDF** imports one numbered page from an unlocked PDF up to 12 MB. It becomes an image background, with the existing size and page limits. PDF rendering depends on platform support.
+* **Import PowerPoint text** opens a selected PPTX slide as text on new pages. Slides are ordered by numbered XML part. Plain text excludes themes, diagrams and animations. For a faithful slide layout, export the presentation to PDF first.
+* **Read EPUB** opens local, unencrypted XHTML chapters in spine order. Adjust type size and mark chapters read during the session. It does not execute book scripts or load external resources.
+* **Pendulum lab** demonstrates the small-angle model at different lengths and gravitational accelerations. Pause to compare the predicted period on Earth, the Moon and Mars.
+* **Stylus only** ignores finger drawing while retaining mouse and pen input. **Handwriting input** accepts text through a device keyboard that supports handwriting. It does not transcribe existing strokes.
+
+### Desktop cloud copies
+
+Choose **Automatic folder copies** on a signed-in desktop and select a private, school-approved Google Drive, OneDrive or local folder. After each successful server save the app writes a new readable JSON revision. The desktop provider handles uploading. Check the provider's own sync indicator before assuming a file reached the cloud. Use **Open from device or cloud drive** to bring a copy back. This is one-way export, without provider OAuth, delete propagation or automatic merging. If copying fails the server save remains valid. Choose the same control to turn it off. Manage the retention of exported files separately.
+
+### Receiver and hardware
+
+**System display settings** opens Android casting or Windows display settings. Windows also supports Win+K on compatible hardware. System mirroring can reveal notifications or private student information. Use QR casting when only the drawing should be shown. Available destinations depend on OS support and receiver hardware.
+
+On Android, **Android device controls** shows model, OS version and free storage for the device running the app. App brightness and keep-awake affect the current window. The media slider affects the device volume and may be restricted by school policy. Remote power, HDMI switching and firmware updates require a compatible vendor interface.
+
+On an active classroom receiver, **Media / board** plays a browser-supported local audio or video file. Select again to return. **Record tab** appears on supported secure browsers. Obtain consent and choose only the classroom tab in the browser picker. Audio requires browser support and explicit sharing. Stop to download a local WebM or MP4. Recording stops around 125 MB, on blanking or on connection loss. Check the file before closing the tab. Keep recordings in authorized storage and remove local copies according to school policy. The ERP does not upload them.
+## Upgrading from versions before 1.3
 
 Back up the school server and upgrade the API, Windows and Android clients together. Apply the Smartboards and ClassroomRecovery migrations. Old links expire on upgrade. An existing display has no assigned section and stays manager-only after renewal. To grant teachers access, revoke it and register it again with a section. Older clients do not preserve new stroke attributes.
 
