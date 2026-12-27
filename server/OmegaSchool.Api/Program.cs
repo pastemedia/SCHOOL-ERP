@@ -155,6 +155,8 @@ app.MapSchoolAndAdmissionsEndpoints();
 app.MapStudentsGuardiansAttendanceEndpoints();
 app.MapFeesAndFinanceEndpoints();
 app.MapExamsDocsNoticesReportsSyncEndpoints();
+app.MapP1OperationsEndpoints();
+app.MapP1CampusAndLmsEndpoints();
 
 app.Run();
 

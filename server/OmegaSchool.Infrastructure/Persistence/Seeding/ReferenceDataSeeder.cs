@@ -46,7 +46,10 @@ public static class ReferenceDataSeeder
             (DefaultAccountCodes.FeeReceivables, "Fee Receivables", AccountType.Asset),
             (DefaultAccountCodes.FeeRefundsPayable, "Fee Refunds Payable", AccountType.Liability),
             (DefaultAccountCodes.FeeIncome, "Tuition & Fee Income", AccountType.Income),
-            (DefaultAccountCodes.FeeConcessions, "Fee Concessions", AccountType.Expense)
+            (DefaultAccountCodes.FeeConcessions, "Fee Concessions", AccountType.Expense),
+            (DefaultAccountCodes.PayrollExpense, "Payroll & Staff Expense", AccountType.Expense),
+            (DefaultAccountCodes.PayrollPayable, "Payroll Payable", AccountType.Liability),
+            (DefaultAccountCodes.StatutoryDeductionsPayable, "Statutory Deductions Payable", AccountType.Liability)
         };
 
         foreach (var (code, name, type) in defaultAccounts)
@@ -76,7 +79,8 @@ public static class ReferenceDataSeeder
             ("payment", "PAY-", 5, true),
             ("receipt", "RCP-", 5, true),
             ("journal", "JRN-", 6, true),
-            ("tc", "TC-", 4, true)
+            ("tc", "TC-", 4, true),
+            ("payroll", "PAYRUN-", 4, true)
         };
 
         foreach (var (key, prefix, pad, includeYear) in sequences)
@@ -159,7 +163,8 @@ public static class ReferenceDataSeeder
             ("report_card_a4", "Progress Report Card (A4)", "A4", "Portrait", "report_card_a4.html"),
             ("id_card_cr80", "Student ID Card (CR80)", "CR80", "Landscape", "id_card_cr80.html"),
             ("transfer_certificate_a4", "Transfer Certificate (A4)", "A4", "Portrait", "transfer_certificate_a4.html"),
-            ("admission_form_a4", "Admission Form (A4)", "A4", "Portrait", "admission_form_a4.html")
+            ("admission_form_a4", "Admission Form (A4)", "A4", "Portrait", "admission_form_a4.html"),
+            ("payslip_a5", "Staff Payslip (A5)", "A5", "Landscape", "payslip_a5.html")
         };
 
         foreach (var (key, name, size, orient, file) in templateSpecs)

@@ -19,6 +19,9 @@ public static class DefaultAccountCodes
     public const string FeeRefundsPayable = "2100";
     public const string FeeIncome = "4000";
     public const string FeeConcessions = "4100";
+    public const string PayrollExpense = "5000";
+    public const string PayrollPayable = "2200";
+    public const string StatutoryDeductionsPayable = "2210";
 }
 
 public class Account : AuditableEntity

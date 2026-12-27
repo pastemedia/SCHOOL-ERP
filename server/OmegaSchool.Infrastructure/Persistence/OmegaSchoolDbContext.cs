@@ -5,14 +5,22 @@ using OmegaSchool.Domain.Admissions;
 using OmegaSchool.Domain.Attendance;
 using OmegaSchool.Domain.Common;
 using OmegaSchool.Domain.Docs;
+using OmegaSchool.Domain.Events;
 using OmegaSchool.Domain.Exams;
 using OmegaSchool.Domain.Fees;
 using OmegaSchool.Domain.Finance;
+using OmegaSchool.Domain.Hostel;
 using OmegaSchool.Domain.Identity;
+using OmegaSchool.Domain.Inventory;
+using OmegaSchool.Domain.Library;
+using OmegaSchool.Domain.Lms;
 using OmegaSchool.Domain.Messages;
 using OmegaSchool.Domain.School;
+using OmegaSchool.Domain.Staff;
 using OmegaSchool.Domain.Students;
 using OmegaSchool.Domain.SystemEntities;
+using OmegaSchool.Domain.Timetable;
+using OmegaSchool.Domain.Transport;
 using OmegaSchool.Infrastructure.Identity;
 
 namespace OmegaSchool.Infrastructure.Persistence;
@@ -105,6 +113,49 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<SyncCursor> SyncCursors => Set<SyncCursor>();
     public DbSet<ProcessedSyncCommand> ProcessedSyncCommands => Set<ProcessedSyncCommand>();
     public DbSet<BackupRun> BackupRuns => Set<BackupRun>();
+
+    // timetable (P1)
+    public DbSet<TimetableSlot> TimetableSlots => Set<TimetableSlot>();
+    public DbSet<TimetableSubstitution> TimetableSubstitutions => Set<TimetableSubstitution>();
+
+    // staff & payroll (P1)
+    public DbSet<Employee> Employees => Set<Employee>();
+    public DbSet<EmployeeContract> EmployeeContracts => Set<EmployeeContract>();
+    public DbSet<StaffLeave> StaffLeaves => Set<StaffLeave>();
+    public DbSet<SalaryComponent> SalaryComponents => Set<SalaryComponent>();
+    public DbSet<PayPeriod> PayPeriods => Set<PayPeriod>();
+    public DbSet<PayrollRun> PayrollRuns => Set<PayrollRun>();
+    public DbSet<Payslip> Payslips => Set<Payslip>();
+
+    // library (P1)
+    public DbSet<LibraryTitle> LibraryTitles => Set<LibraryTitle>();
+    public DbSet<LibraryCopy> LibraryCopies => Set<LibraryCopy>();
+    public DbSet<LibraryLoan> LibraryLoans => Set<LibraryLoan>();
+    public DbSet<LibraryReservation> LibraryReservations => Set<LibraryReservation>();
+
+    // transport (P1)
+    public DbSet<TransportRoute> TransportRoutes => Set<TransportRoute>();
+    public DbSet<TransportStop> TransportStops => Set<TransportStop>();
+    public DbSet<TransportVehicle> TransportVehicles => Set<TransportVehicle>();
+    public DbSet<TransportAssignment> TransportAssignments => Set<TransportAssignment>();
+
+    // inventory (P1)
+    public DbSet<InventoryLocation> InventoryLocations => Set<InventoryLocation>();
+    public DbSet<InventoryItem> InventoryItems => Set<InventoryItem>();
+    public DbSet<StockMovement> StockMovements => Set<StockMovement>();
+    public DbSet<PurchaseRequest> PurchaseRequests => Set<PurchaseRequest>();
+
+    // hostel (P1)
+    public DbSet<HostelBuilding> HostelBuildings => Set<HostelBuilding>();
+    public DbSet<HostelRoom> HostelRooms => Set<HostelRoom>();
+    public DbSet<HostelAllocation> HostelAllocations => Set<HostelAllocation>();
+
+    // lms (P1)
+    public DbSet<Assignment> Assignments => Set<Assignment>();
+    public DbSet<AssignmentSubmission> AssignmentSubmissions => Set<AssignmentSubmission>();
+
+    // events (P1)
+    public DbSet<SchoolEvent> SchoolEvents => Set<SchoolEvent>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -423,6 +474,139 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
             e.HasIndex(x => new { x.SchoolId, x.ClientCommandId }).IsUnique();
         });
         b.Entity<BackupRun>().ToTable("backup_runs", "system");
+
+        // timetable schema (P1)
+        b.Entity<TimetableSlot>(e =>
+        {
+            e.ToTable("slots", "timetable");
+            e.HasIndex(x => new { x.AcademicYearId, x.SectionId, x.DayOfWeek, x.PeriodNumber }).IsUnique();
+            e.HasIndex(x => new { x.AcademicYearId, x.TeacherUserId, x.DayOfWeek, x.PeriodNumber });
+            e.HasIndex(x => new { x.AcademicYearId, x.RoomNumber, x.DayOfWeek, x.PeriodNumber });
+        });
+        b.Entity<TimetableSubstitution>().ToTable("substitutions", "timetable");
+
+        // staff & payroll schema (P1)
+        b.Entity<Employee>(e =>
+        {
+            e.ToTable("employees", "staff");
+            e.HasIndex(x => new { x.SchoolId, x.EmployeeCode }).IsUnique();
+            e.Property(x => x.BasicMonthlySalary).HasPrecision(18, 2);
+        });
+        b.Entity<EmployeeContract>(e =>
+        {
+            e.ToTable("contracts", "staff");
+            e.Property(x => x.BasicMonthlySalary).HasPrecision(18, 2);
+        });
+        b.Entity<StaffLeave>().ToTable("leaves", "staff");
+        b.Entity<SalaryComponent>(e =>
+        {
+            e.ToTable("salary_components", "staff");
+            e.HasIndex(x => new { x.SchoolId, x.Code }).IsUnique();
+            e.Property(x => x.FlatAmount).HasPrecision(18, 2);
+            e.Property(x => x.PercentageOfBasic).HasPrecision(6, 2);
+        });
+        b.Entity<PayPeriod>(e =>
+        {
+            e.ToTable("pay_periods", "staff");
+            e.HasIndex(x => new { x.SchoolId, x.Code }).IsUnique();
+        });
+        b.Entity<PayrollRun>(e =>
+        {
+            e.ToTable("payroll_runs", "staff");
+            e.HasIndex(x => new { x.SchoolId, x.PayPeriodCode }).IsUnique();
+            e.Property(x => x.TotalGross).HasPrecision(18, 2);
+            e.Property(x => x.TotalDeductions).HasPrecision(18, 2);
+            e.Property(x => x.TotalNet).HasPrecision(18, 2);
+        });
+        b.Entity<Payslip>(e =>
+        {
+            e.ToTable("payslips", "staff");
+            e.Property(x => x.BasicPay).HasPrecision(18, 2);
+            e.Property(x => x.TotalAllowances).HasPrecision(18, 2);
+            e.Property(x => x.TotalDeductions).HasPrecision(18, 2);
+            e.Property(x => x.NetPay).HasPrecision(18, 2);
+            e.ToTable(t => t.HasCheckConstraint("ck_payslips_net_nonnegative", "\"NetPay\" >= 0"));
+        });
+
+        // library schema (P1)
+        b.Entity<LibraryTitle>().ToTable("titles", "library");
+        b.Entity<LibraryCopy>(e =>
+        {
+            e.ToTable("copies", "library");
+            e.HasIndex(x => new { x.SchoolId, x.Barcode }).IsUnique();
+        });
+        b.Entity<LibraryLoan>(e =>
+        {
+            e.ToTable("loans", "library");
+            e.Property(x => x.FineAmount).HasPrecision(18, 2);
+        });
+        b.Entity<LibraryReservation>().ToTable("reservations", "library");
+
+        // transport schema (P1)
+        b.Entity<TransportRoute>(e =>
+        {
+            e.ToTable("routes", "transport");
+            e.HasIndex(x => new { x.SchoolId, x.Code }).IsUnique();
+            e.Property(x => x.MonthlyFee).HasPrecision(18, 2);
+        });
+        b.Entity<TransportStop>().ToTable("stops", "transport");
+        b.Entity<TransportVehicle>(e =>
+        {
+            e.ToTable("vehicles", "transport");
+            e.HasIndex(x => new { x.SchoolId, x.RegistrationNumber }).IsUnique();
+            e.ToTable(t => t.HasCheckConstraint("ck_vehicles_capacity_pos", "\"SeatCapacity\" > 0"));
+        });
+        b.Entity<TransportAssignment>().ToTable("assignments", "transport");
+
+        // inventory schema (P1)
+        b.Entity<InventoryLocation>().ToTable("locations", "inventory");
+        b.Entity<InventoryItem>(e =>
+        {
+            e.ToTable("items", "inventory");
+            e.HasIndex(x => new { x.SchoolId, x.Sku }).IsUnique();
+            e.Property(x => x.UnitCost).HasPrecision(18, 2);
+            e.Property(x => x.QuantityOnHand).HasPrecision(18, 2);
+            e.Property(x => x.ReorderLevel).HasPrecision(18, 2);
+            e.ToTable(t => t.HasCheckConstraint("ck_inventory_qty_nonnegative", "\"QuantityOnHand\" >= 0"));
+        });
+        b.Entity<StockMovement>(e =>
+        {
+            e.ToTable("stock_movements", "inventory");
+            e.Property(x => x.Quantity).HasPrecision(18, 2);
+            e.Property(x => x.BalanceAfter).HasPrecision(18, 2);
+        });
+        b.Entity<PurchaseRequest>(e =>
+        {
+            e.ToTable("purchase_requests", "inventory");
+            e.Property(x => x.RequestedQuantity).HasPrecision(18, 2);
+            e.Property(x => x.EstimatedTotalCost).HasPrecision(18, 2);
+        });
+
+        // hostel schema (P1)
+        b.Entity<HostelBuilding>().ToTable("buildings", "hostel");
+        b.Entity<HostelRoom>(e =>
+        {
+            e.ToTable("rooms", "hostel");
+            e.HasIndex(x => new { x.BuildingId, x.RoomNumber }).IsUnique();
+            e.Property(x => x.MonthlyFee).HasPrecision(18, 2);
+            e.ToTable(t => t.HasCheckConstraint("ck_hostel_bed_capacity_pos", "\"BedCapacity\" > 0"));
+        });
+        b.Entity<HostelAllocation>().ToTable("allocations", "hostel");
+
+        // lms schema (P1)
+        b.Entity<Assignment>(e =>
+        {
+            e.ToTable("assignments", "lms");
+            e.Property(x => x.MaxScore).HasPrecision(8, 2);
+        });
+        b.Entity<AssignmentSubmission>(e =>
+        {
+            e.ToTable("submissions", "lms");
+            e.Property(x => x.Score).HasPrecision(8, 2);
+        });
+
+        // events schema (P1)
+        b.Entity<SchoolEvent>().ToTable("school_events", "events");
 
         // Configure optimistic concurrency token on all AuditableEntity types
         foreach (var entityType in b.Model.GetEntityTypes())
