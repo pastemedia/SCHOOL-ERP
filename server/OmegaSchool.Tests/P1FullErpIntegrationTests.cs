@@ -280,8 +280,17 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Contains(ordersForStock.EnumerateArray(), r => r.GetProperty("id").GetGuid() == orderIdForStock &&
             r.GetProperty("estimatedTotalCost").GetDecimal() == 170m);
         var approveUrl = $"/api/v1/inventory/purchase-requests/{orderIdForStock}/approve";
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(approveUrl, null)).StatusCode);
+        (await _client.PostAsJsonAsync("/api/v1/users", new { fullName = "Approver", email = "approve@p1.test", password = "Password123", roles = new[] { RoleNames.Principal } })).EnsureSuccessStatusCode();
+        var approver = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "approve@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
         (await _client.PostAsync(approveUrl, null)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(approveUrl, null)).StatusCode);
+
+        SetBearer(adminToken);
+        var receiveUrl = approveUrl.Replace("/approve", "/receive");
+        (await _client.PostAsync(receiveUrl, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(receiveUrl, null)).StatusCode);
 
         // 6. Hostel bed capacity & vacate flow
         var bldgId = (await (await _client.PostAsJsonAsync("/api/v1/hostel/buildings", new { name = "Kangla Boys Hostel", genderCategory = "Male" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();

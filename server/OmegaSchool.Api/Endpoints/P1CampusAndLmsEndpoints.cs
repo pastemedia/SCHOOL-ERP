@@ -294,11 +294,14 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({req.ItemId.ToString()}))");
             var item = await db.InventoryItems.FirstOrDefaultAsync(i => i.Id == req.ItemId && i.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("InventoryItem", req.ItemId);
             var movement = item.ApplyMovement(req.MovementType, req.Quantity, current.UserId, req.Reason?.Trim());
             db.StockMovements.Add(movement);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Created($"/api/v1/inventory/movements/{movement.Id}", new { movement.Id, itemId = item.Id, balanceAfter = movement.BalanceAfter });
         });
 
@@ -332,12 +335,32 @@ public static class P1CampusAndLmsEndpoints
             var pr = await db.PurchaseRequests.FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("PurchaseRequest", id);
             authz.EnsureCanApproveFinance(pr.RequestedByUserId);
+            if (current.UserId == pr.RequestedByUserId) throw DomainException.Forbidden();
             if (pr.Status != PurchaseRequestStatus.Pending) throw DomainException.Conflict("This request has already been decided.");
             pr.Status = PurchaseRequestStatus.Approved;
             pr.ApprovedByUserId = current.UserId;
             pr.DecidedAtUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
             return Results.Ok(pr);
+        });
+
+        api.MapPost("/inventory/purchase-requests/{id:guid}/receive", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var changed = await db.PurchaseRequests.Where(r => r.SchoolId == current.SchoolId && r.Id == id &&
+                r.Status == PurchaseRequestStatus.Approved).ExecuteUpdateAsync(set => set
+                    .SetProperty(r => r.Status, PurchaseRequestStatus.Received).SetProperty(r => r.UpdatedBy, current.UserId));
+            if (changed != 1) throw DomainException.Conflict("Only an approved, unreceived purchase can be received.");
+            var request = await db.PurchaseRequests.AsNoTracking().SingleAsync(r => r.Id == id && r.SchoolId == current.SchoolId);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({request.ItemId.ToString()}))");
+            var item = await db.InventoryItems.SingleAsync(i => i.Id == request.ItemId && i.SchoolId == current.SchoolId);
+            var movement = item.ApplyMovement(StockMovementType.Receipt, request.RequestedQuantity, current.UserId, $"Purchase {id}");
+            db.StockMovements.Add(movement);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return Results.Ok(new { movement.Id, movement.BalanceAfter });
         });
 
         // HST: Hostel buildings, rooms, bed capacity allocations

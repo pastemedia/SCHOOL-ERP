@@ -1210,6 +1210,11 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  Future<Map<String, dynamic>> receivePurchaseRequest(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/purchase-requests/$id/receive');
+        return res.data ?? {};
+      });
+
   Future<Map<String, dynamic>> createHostelBuilding(Map<String, dynamic> body) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/hostel/buildings', data: body);
         return res.data ?? {};

@@ -155,6 +155,9 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
       case 'Purchase request':
         fields.addAll([choose('Item','itemId',_items,'name'),number('Quantity','requestedQuantity'),text('Reason','reason')]);
         submit = () => api.createPurchaseRequest(body);
+      case 'Receive stock':
+        fields.add(Text("Confirm full delivery of ${row!['requestedQuantity']} × ${_label(_items,row['itemId'],'name')}. This adds stock immediately."));
+        submit = () => api.receivePurchaseRequest(id);
       case 'Approve purchase':
         fields.add(Text("${_label(_items,row!['itemId'],'name')} × ${row['requestedQuantity']} • ₹${row['estimatedTotalCost']}"));
         submit = () => api.approvePurchaseRequest(id);
@@ -545,7 +548,8 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                       const SizedBox(height: 8),
                       for (final r in _purchases) ModuleRecord(title: Text("${_label(_items,r['itemId'],'name')} × ${r['requestedQuantity']}"),
                         subtitle: Text("${r['reason']} • ₹${r['estimatedTotalCost']} • ${r['status']}"),
-                        trailing:r['status'] == 'Pending' && (r['requestedByUserId'] != ref.read(appSessionProvider).userId || ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin'])) ? _button('Approve purchase',r) : null),
+                        trailing:r['status'] == 'Pending' && r['requestedByUserId'] != ref.read(appSessionProvider).userId
+                            ? _button('Approve purchase',r) : r['status'] == 'Approved' ? _button('Receive stock',r) : null),
                       ..._items.map((i) => Card(
                             child: ModuleRecord(
                               leading: const Icon(Icons.inventory_outlined, color: OmegaTheme.primaryNavy),

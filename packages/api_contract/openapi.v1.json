@@ -3465,6 +3465,29 @@
         }
       }
     },
+    "/api/v1/inventory/purchase-requests/{id}/receive": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/hostel/buildings": {
       "get": {
         "tags": [
