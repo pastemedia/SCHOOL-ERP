@@ -56,6 +56,10 @@ class AppLocalizations {
       'offlineDraftNotice': 'Offline mode: drafts are queued safely. Official fee receipts require server confirmation.',
       'language': 'Language',
       'pendingSync': 'Pending Sync',
+      'timetable': 'Timetable',
+      'hrPayroll': 'HR & Payroll',
+      'campusOps': 'Campus Ops',
+      'homework': 'Homework',
     },
     'hi': {
       'appTitle': 'ओमेगा स्कूल ईआरपी',
@@ -79,6 +83,10 @@ class AppLocalizations {
       'offlineDraftNotice': 'ऑफ़लाइन मोड: ड्राफ़्ट स्थानीय रूप से सुरक्षित हैं। आधिकारिक शुल्क रसीद के लिए सर्वर पुष्टि आवश्यक है।',
       'language': 'भाषा',
       'pendingSync': 'सिंक लंबित',
+      'timetable': 'समय-सारणी',
+      'hrPayroll': 'स्टाफ एवं वेतन',
+      'campusOps': 'परिसर सेवाएँ',
+      'homework': 'गृहकार्य',
     },
     'mni': {
       'appTitle': 'ওমেগা স্কুল ইআরপি',
@@ -102,6 +110,10 @@ class AppLocalizations {
       'offlineDraftNotice': 'ওফলাইন মোড: ড্রাফ্টশিং লোকেলদা থম্লে। ওফিসিয়েল ফি রসিদকীদমক সর্ভার কন্ফার্মেসন দরকার ওই।',
       'language': 'লোন',
       'pendingSync': 'সিঙ্ক ঙাইরি',
+      'timetable': 'টাইমটেবল',
+      'hrPayroll': 'স্টাফ অমসুং পে-রোল',
+      'campusOps': 'কেম্পস ওপস',
+      'homework': 'হোমৱার্ক',
     },
     'mni_Mtei': {
       'appTitle': 'ꯑꯣꯃꯦꯒꯥ ꯁ꯭ꯀꯨꯜ ꯏ.ꯑꯥꯔ.ꯄꯤ.',
@@ -125,6 +137,10 @@ class AppLocalizations {
       'offlineDraftNotice': 'ꯑꯣꯐꯂꯥꯏꯟ ꯃꯣꯗ: ꯗ꯭ꯔꯥꯐ꯭ꯠꯁꯤꯡ ꯂꯣꯀꯦꯜꯗ ꯊꯝꯂꯦ꯫ ꯑꯣꯐꯤꯁꯤꯑꯦꯜ ꯐꯤ ꯔꯁꯤꯗꯀꯤꯗꯃꯛ ꯁꯔꯚꯔ ꯀꯟꯐꯥꯔꯃꯦꯁꯟ ꯗꯔꯀꯥꯔ ꯑꯣꯏ꯫',
       'language': 'ꯂꯣꯟ',
       'pendingSync': 'ꯁꯤꯡꯛ ꯉꯥꯏꯔꯤ',
+      'timetable': 'ꯇꯥꯏꯝꯇꯦꯕꯜ',
+      'hrPayroll': 'ꯁ꯭ꯇꯥꯐ ꯑꯃꯁꯨꯡ ꯄꯦꯔꯣꯜ',
+      'campusOps': 'ꯀꯦꯝꯄꯁ ꯑꯣꯞꯁ',
+      'homework': 'ꯍꯣꯝꯋꯥꯔ꯭ꯛ',
     },
   };
 

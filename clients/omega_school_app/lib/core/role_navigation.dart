@@ -3,7 +3,7 @@ import 'package:omega_design_system/omega_design_system.dart';
 
 import '../localization/app_localizations.dart';
 
-/// Computes strictly role-adaptive navigation items.
+/// Computes strictly role-adaptive navigation items across P0 and P1 modules.
 /// Note: Server always enforces resource-level authorization independently of UI visibility.
 List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) {
   final lower = roles.map((r) => r.toLowerCase()).toSet();
@@ -14,17 +14,33 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
       OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
       OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
       OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+      OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
+      OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
       OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
     ];
   }
 
-  if (lower.contains('teacher') &&
-      !lower.contains('schooladmin') &&
-      !lower.contains('principal')) {
+  if (lower.contains('librarian') && !lower.contains('schooladmin') && !lower.contains('principal')) {
+    return [
+      OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.menu_book_outlined, route: '/campus'),
+      OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+    ];
+  }
+
+  if (lower.contains('transportclerk') && !lower.contains('schooladmin') && !lower.contains('principal')) {
+    return [
+      OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.directions_bus_outlined, route: '/campus-transport'),
+      OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+    ];
+  }
+
+  if (lower.contains('teacher') && !lower.contains('schooladmin') && !lower.contains('principal')) {
     return [
       OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
       OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
       OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+      OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
+      OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
       OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
     ];
   }
@@ -35,6 +51,7 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     return [
       OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
       OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
+      OmegaNavItem(label: l10n.t('hrPayroll'), icon: Icons.account_balance_wallet_outlined, route: '/hr-payroll'),
       OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
     ];
   }
@@ -47,6 +64,10 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
     OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
     OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+    OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
+    OmegaNavItem(label: l10n.t('hrPayroll'), icon: Icons.account_balance_wallet_outlined, route: '/hr-payroll'),
+    OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.domain_outlined, route: '/campus'),
+    OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
     OmegaNavItem(label: l10n.t('documents'), icon: Icons.badge_outlined, route: '/documents'),
     OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
     OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),

@@ -16,6 +16,10 @@ import 'package:omega_school_app/features/documents/documents_screen.dart';
 import 'package:omega_school_app/features/exams/exams_screen.dart';
 import 'package:omega_school_app/features/fees/fees_screen.dart';
 import 'package:omega_school_app/features/notices/notices_screen.dart';
+import 'package:omega_school_app/features/p1_erp/campus_ops_screen.dart';
+import 'package:omega_school_app/features/p1_erp/hr_payroll_screen.dart';
+import 'package:omega_school_app/features/p1_erp/lms_screen.dart';
+import 'package:omega_school_app/features/p1_erp/timetable_events_screen.dart';
 import 'package:omega_school_app/features/parent_portal/parent_portal_screen.dart';
 import 'package:omega_school_app/features/reports/reports_screen.dart';
 import 'package:omega_school_app/features/school_config/school_config_screen.dart';
@@ -88,8 +92,20 @@ void main() {
     expect(teacherRoutes, contains('/exams'));
     expect(teacherRoutes, isNot(contains('/fees')));
 
+    final librarianRoutes = buildRoleNavItems(['Librarian'], l10n).map((e) => e.route).toList();
+    expect(librarianRoutes, contains('/campus'));
+    expect(librarianRoutes, isNot(contains('/fees')));
+
+    final transportRoutes = buildRoleNavItems(['TransportClerk'], l10n).map((e) => e.route).toList();
+    expect(transportRoutes, contains('/campus-transport'));
+    expect(transportRoutes, isNot(contains('/hr-payroll')));
+
     final adminRoutes = buildRoleNavItems(['SchoolAdmin'], l10n).map((e) => e.route).toList();
     expect(adminRoutes, contains('/school'));
+    expect(adminRoutes, contains('/timetable'));
+    expect(adminRoutes, contains('/hr-payroll'));
+    expect(adminRoutes, contains('/campus'));
+    expect(adminRoutes, contains('/lms'));
     expect(adminRoutes, contains('/server'));
     expect(adminRoutes, contains('/fees'));
   });
@@ -119,7 +135,7 @@ void main() {
     }
   });
 
-  testWidgets('All 12 interactive workspace screens render cleanly on desktop and mobile sizes', (tester) async {
+  testWidgets('All 16 interactive P0+P1 workspace screens render cleanly on desktop and mobile sizes', (tester) async {
     final screens = <String, Widget>{
       'Dashboard': const DashboardScreen(),
       'SchoolConfig': const SchoolConfigScreen(),
@@ -128,6 +144,10 @@ void main() {
       'Attendance': const AttendanceScreen(),
       'Fees': const FeesScreen(),
       'Exams': const ExamsScreen(),
+      'TimetableEvents': const TimetableEventsScreen(),
+      'HrPayroll': const HrPayrollScreen(),
+      'CampusOps': const CampusOpsScreen(),
+      'Lms': const LmsScreen(),
       'Documents': const DocumentsScreen(),
       'Notices': const NoticesScreen(),
       'Reports': const ReportsScreen(),

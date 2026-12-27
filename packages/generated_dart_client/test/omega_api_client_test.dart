@@ -90,4 +90,29 @@ void main() {
           .having((e) => e.traceId, 'traceId', 'tr-99')),
     );
   });
+
+  test('calls P1 payroll and library endpoints cleanly', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path.contains('/library/titles')) {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 't1', 'title': 'Manipuri Grammar'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'id': 'run-1', 'status': 'Posted'}),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+
+    final titles = await client.getLibraryTitles();
+    expect(titles.first['title'], 'Manipuri Grammar');
+    final posted = await client.postPayrollRun('run-1');
+    expect(posted['status'], 'Posted');
+  });
 }

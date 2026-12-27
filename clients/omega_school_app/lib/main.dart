@@ -13,6 +13,10 @@ import 'features/exams/exams_screen.dart';
 import 'features/fees/fees_screen.dart';
 import 'features/notices/notices_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
+import 'features/p1_erp/campus_ops_screen.dart';
+import 'features/p1_erp/hr_payroll_screen.dart';
+import 'features/p1_erp/lms_screen.dart';
+import 'features/p1_erp/timetable_events_screen.dart';
 import 'features/parent_portal/parent_portal_screen.dart';
 import 'features/reports/reports_screen.dart';
 import 'features/school_config/school_config_screen.dart';
@@ -77,6 +81,11 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/attendance' => const AttendanceScreen(),
       '/fees' => const FeesScreen(),
       '/exams' => const ExamsScreen(),
+      '/timetable' => const TimetableEventsScreen(),
+      '/hr-payroll' => const HrPayrollScreen(),
+      '/campus' => const CampusOpsScreen(initialTabIndex: 0),
+      '/campus-transport' => const CampusOpsScreen(initialTabIndex: 1),
+      '/lms' => const LmsScreen(),
       '/documents' => const DocumentsScreen(),
       '/notices' => const NoticesScreen(),
       '/reports' => const ReportsScreen(),
