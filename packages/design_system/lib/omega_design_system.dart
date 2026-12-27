@@ -5,12 +5,12 @@ import 'package:flutter/material.dart';
 /// Core color and typography tokens for Omega School ERP.
 /// Designed for readability, high-contrast options, and multi-script legibility.
 class OmegaTheme {
-  static const Color primaryNavy = Color(0xFF0F3D5E);
-  static const Color secondaryTeal = Color(0xFF0D7377);
-  static const Color accentAmber = Color(0xFFD97706);
+  static const Color primaryNavy = Color(0xFF19365B);
+  static const Color secondaryTeal = Color(0xFF006F65);
+  static const Color accentAmber = Color(0xFF995000);
   static const Color dangerRed = Color(0xFFB42318);
   static const Color successGreen = Color(0xFF067647);
-  static const Color surfaceTint = Color(0xFFF4F7FA);
+  static const Color surfaceTint = Color(0xFFF2F5FA);
 
   static ThemeData light() {
     final scheme = ColorScheme.fromSeed(
@@ -24,6 +24,23 @@ class OmegaTheme {
       useMaterial3: true,
       colorScheme: scheme,
       scaffoldBackgroundColor: surfaceTint,
+      focusColor: const Color(0x332D71E5),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(64, 48),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        backgroundColor: Colors.white,
+        indicatorColor: Color(0xFFD1F4EB),
+        elevation: 0,
+      ),
+      navigationRailTheme: const NavigationRailThemeData(
+        indicatorColor: Color(0xFFD1F4EB),
+        selectedIconTheme: IconThemeData(color: secondaryTeal),
+        selectedLabelTextStyle: TextStyle(color: primaryNavy, fontWeight: FontWeight.w700),
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: Colors.white,
         foregroundColor: primaryNavy,
@@ -41,6 +58,10 @@ class OmegaTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: Colors.white,
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: secondaryTeal, width: 2),
+        ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
@@ -143,9 +164,8 @@ class StatusIndicatorBadge extends StatelessWidget {
           children: [
             Icon(icon, size: 16, color: fg),
             const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(color: fg, fontWeight: FontWeight.w600, fontSize: 12),
+            Flexible(
+              child: Text(label, style: TextStyle(color: fg, fontWeight: FontWeight.w600, fontSize: 12)),
             ),
           ],
         ),
@@ -240,65 +260,69 @@ class OmegaShellScaffold extends StatelessWidget {
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 960;
 
+    final overflow = navItems.length > 4;
+    final current = navItems[selectedIndex];
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
+        titleSpacing: isDesktop ? 22 : 8,
+        toolbarHeight: 68,
         title: Row(
           children: [
-            const Icon(Icons.school, color: OmegaTheme.primaryNavy),
-            const SizedBox(width: 10),
-            Flexible(
-              child: Text(
-                schoolName,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: const Color(0xFFE6F0F8),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(
-                academicYear,
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: OmegaTheme.primaryNavy),
-              ),
-            ),
+            if (isDesktop) ...[
+              const CircleAvatar(
+                  backgroundColor: OmegaTheme.primaryNavy, child: Icon(Icons.school_rounded, color: Colors.white)),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+                child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(isDesktop ? schoolName : current.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+                Text(isDesktop ? academicYear : '$schoolName · $academicYear',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            )),
           ],
         ),
-        actions: actions,
-        bottom: syncBanner == null
-            ? null
-            : PreferredSize(preferredSize: const Size.fromHeight(40), child: syncBanner!),
+        actions: !isDesktop ? actions?.take(1).toList() : actions,
       ),
-      body: isDesktop
-          ? Row(
-              children: [
-                LayoutBuilder(
-                  builder: (context, constraints) => SingleChildScrollView(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                      child: IntrinsicHeight(
-                        child: NavigationRail(
-                          selectedIndex: selectedIndex,
-                          onDestinationSelected: onDestinationSelected,
-                          extended: width >= 1220,
-                          backgroundColor: Colors.white,
-                          destinations: navItems
-                              .map((n) => NavigationRailDestination(icon: Icon(n.icon), label: Text(n.label)))
-                              .toList(),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const VerticalDivider(width: 1),
-                Expanded(child: body),
-              ],
-            )
-          : body,
-      drawer: (!isDesktop && navItems.length > 5)
+      body: SafeArea(
+          top: false,
+          child: Column(children: [
+            if (syncBanner != null) syncBanner!,
+            Expanded(
+                child: isDesktop
+                    ? Row(
+                        children: [
+                          LayoutBuilder(
+                            builder: (context, constraints) => SingleChildScrollView(
+                              child: ConstrainedBox(
+                                constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                                child: IntrinsicHeight(
+                                  child: NavigationRail(
+                                    selectedIndex: selectedIndex,
+                                    onDestinationSelected: onDestinationSelected,
+                                    extended: width >= 1120 && MediaQuery.textScalerOf(context).scale(14) < 19,
+                                    backgroundColor: Colors.white,
+                                    destinations: navItems
+                                        .map((n) => NavigationRailDestination(icon: Icon(n.icon), label: Text(n.label)))
+                                        .toList(),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const VerticalDivider(width: 1),
+                          Expanded(child: body),
+                        ],
+                      )
+                    : body),
+          ])),
+      drawer: !isDesktop
           ? Drawer(
               child: SafeArea(
                 child: Column(
@@ -312,7 +336,8 @@ class OmegaShellScaffold extends StatelessWidget {
                         children: [
                           Text(
                             schoolName,
-                            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16, color: OmegaTheme.primaryNavy),
+                            style: const TextStyle(
+                                fontWeight: FontWeight.w700, fontSize: 16, color: OmegaTheme.primaryNavy),
                           ),
                           const SizedBox(height: 4),
                           Text(
@@ -322,14 +347,20 @@ class OmegaShellScaffold extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (actions != null)
+                      Wrap(alignment: WrapAlignment.spaceEvenly, children: actions!.skip(1).toList()),
                     Expanded(
                       child: ListView.builder(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
                         itemCount: navItems.length,
                         itemBuilder: (ctx, i) {
                           final item = navItems[i];
                           return ListTile(
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                            selectedTileColor: const Color(0xFFD1F4EB),
                             leading: Icon(item.icon, color: i == selectedIndex ? OmegaTheme.primaryNavy : null),
-                            title: Text(item.label, style: TextStyle(fontWeight: i == selectedIndex ? FontWeight.w700 : FontWeight.w400)),
+                            title: Text(item.label,
+                                style: TextStyle(fontWeight: i == selectedIndex ? FontWeight.w700 : FontWeight.w400)),
                             selected: i == selectedIndex,
                             onTap: () {
                               Navigator.of(ctx).pop();
@@ -346,14 +377,28 @@ class OmegaShellScaffold extends StatelessWidget {
           : null,
       bottomNavigationBar: isDesktop
           ? null
-          : NavigationBar(
-              selectedIndex: selectedIndex.clamp(0, (navItems.length > 5 ? 4 : navItems.length - 1)),
-              onDestinationSelected: onDestinationSelected,
-              destinations: navItems
-                  .take(5)
-                  .map((n) => NavigationDestination(icon: Icon(n.icon), label: n.label))
-                  .toList(),
-            ),
+          : Builder(
+              builder: (ctx) => NavigationBar(
+                    selectedIndex: overflow && selectedIndex >= 3 ? 3 : selectedIndex,
+                    onDestinationSelected: (i) {
+                      if (overflow && i == 3) {
+                        Scaffold.of(ctx).openDrawer();
+                      } else {
+                        onDestinationSelected(i);
+                      }
+                    },
+                    labelBehavior: width < 480
+                        ? NavigationDestinationLabelBehavior.onlyShowSelected
+                        : NavigationDestinationLabelBehavior.alwaysShow,
+                    destinations: [
+                      for (final item in navItems.take(overflow ? 3 : 4))
+                        NavigationDestination(icon: Icon(item.icon), label: item.label),
+                      if (overflow)
+                        NavigationDestination(
+                            icon: const Icon(Icons.apps_rounded),
+                            label: MaterialLocalizations.of(context).moreButtonTooltip),
+                    ],
+                  )),
     );
   }
 }
@@ -602,20 +647,16 @@ class OmegaQuickActionTile extends StatelessWidget {
           padding: const EdgeInsets.all(14),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 20,
-                backgroundColor: color.withValues(alpha: 0.12),
-                child: Icon(icon, size: 20, color: color),
-              ),
+              ModuleThumbnail(icon: icon, color: color),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14), overflow: TextOverflow.ellipsis),
+                    Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
                     const SizedBox(height: 2),
-                    Text(subtitle, style: const TextStyle(fontSize: 11.5, color: Color(0xFF475569)), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    Text(subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF475569))),
                   ],
                 ),
               ),
@@ -697,7 +738,10 @@ String friendlyErrorMessage(Object error) {
   if (lower.contains('timeoutexception') || lower.contains('timed out') || lower.contains('connectiontimeout')) {
     return 'The school server took too long to respond. Please try again in a few seconds.';
   }
-  if (lower.contains('invalidcredentials') || lower.contains('unauthorized') || lower.contains('(401') || lower.contains('status 401')) {
+  if (lower.contains('invalidcredentials') ||
+      lower.contains('unauthorized') ||
+      lower.contains('(401') ||
+      lower.contains('status 401')) {
     return 'Incorrect email or password, or your session expired. Check Caps Lock and sign in again.';
   }
   if (lower.contains('forbidden') || lower.contains('(403') || lower.contains('status 403')) {
@@ -712,7 +756,10 @@ String friendlyErrorMessage(Object error) {
   if (lower.contains('notfound') || lower.contains('(404') || lower.contains('status 404')) {
     return 'That record could not be found. Tap Refresh to load the latest data.';
   }
-  if (lower.contains('conflict') || lower.contains('already exists') || lower.contains('(409') || lower.contains('status 409')) {
+  if (lower.contains('conflict') ||
+      lower.contains('already exists') ||
+      lower.contains('(409') ||
+      lower.contains('status 409')) {
     return 'This record already exists or was already processed. Tap Refresh to see the latest status.';
   }
   if (lower.contains('(413') || lower.contains('payload too large')) {
@@ -738,3 +785,38 @@ String friendlyErrorMessage(Object error) {
       .trim();
 }
 
+/// Layered miniature document shared by task cards and search results.
+class ModuleThumbnail extends StatelessWidget {
+  final IconData icon;
+  final Color color;
+  const ModuleThumbnail({super.key, required this.icon, this.color = OmegaTheme.secondaryTeal});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 54,
+      height: 54,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: .09),
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: Stack(alignment: Alignment.center, children: [
+        Transform.rotate(
+            angle: -.22,
+            child: Container(
+              width: 33,
+              height: 36,
+              decoration: BoxDecoration(color: color.withValues(alpha: .32), borderRadius: BorderRadius.circular(7)),
+            )),
+        Transform.rotate(
+            angle: .08,
+            child: Container(
+              width: 31,
+              height: 35,
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(7)),
+              child: Icon(icon, color: color, size: 23),
+            )),
+      ]),
+    );
+  }
+}

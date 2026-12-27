@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -302,6 +303,24 @@ void main() {
     await tester.tap(principalChip);
     await tester.pumpAndSettle();
     expect(find.text('Quick Tasks'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Find Feature'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final selected = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byWidgetPredicate((w) => w is ListTile && w.selected),
+    );
+    expect(find.descendant(of: selected, matching: find.byIcon(Icons.settings_outlined)), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(DashboardScreen), findsOneWidget);
 
     // Quick Jump search -> type "tally" -> navigate to ReportsScreen
     await tester.tap(find.byTooltip('Find feature'));
