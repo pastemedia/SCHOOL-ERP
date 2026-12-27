@@ -53,10 +53,16 @@ public static class AuthAndPairingEndpoints
         var api = app.MapGroup("/api/v1");
 
         // Health probes
-        api.MapGet("/health/live", () => Results.Ok(new { status = "live", timestampUtc = DateTimeOffset.UtcNow }));
-        api.MapGet("/health/ready", async (OmegaSchoolDbContext db) =>
+        api.MapGet("/health/live", (IConfiguration config) => Results.Ok(new
+        {
+            status = "live", timestampUtc = DateTimeOffset.UtcNow,
+            originFingerprint = config["Omega:CertPinSha256"]
+        }));
+        api.MapGet("/health/ready", async (OmegaSchoolDbContext db, HttpContext requestContext) =>
         {
             var canConnect = await db.Database.CanConnectAsync();
+            if (requestContext.Items.ContainsKey("RemoteSchoolRequest"))
+                return Results.Json(new { status = canConnect ? "ready" : "unhealthy" }, statusCode: canConnect ? 200 : 503);
             var lastBackup = canConnect
                 ? await db.BackupRuns.OrderByDescending(b => b.CompletedAtUtc).Select(b => new { b.CompletedAtUtc, b.IsVerified, b.Status }).FirstOrDefaultAsync()
                 : null;

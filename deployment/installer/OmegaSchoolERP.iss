@@ -3,7 +3,7 @@
 ; Build on Windows:
 ;   ISCC.exe deployment\installer\OmegaSchoolERP.iss
 #define MyAppName "Omega School ERP"
-#define MyAppVersion "1.6.0"
+#define MyAppVersion "1.7.0"
 #define MyAppPublisher "Omega"
 #define MyAppExeName "omega_school_app.exe"
 

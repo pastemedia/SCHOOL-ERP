@@ -71,6 +71,21 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         if (Directory.Exists(_dataDir)) Directory.Delete(_dataDir, recursive: true);
     }
 
+    [Fact]
+    public async Task TunnelLimitsAdministrativeRoutesAndPermitsHealthProbe()
+    {
+        using var remote = _factory.CreateClient();
+        remote.DefaultRequestHeaders.Add("CF-Ray", "test-edge");
+        foreach (var route in new[] { "bootstrap", "pairing/tokens", "backups/run" })
+        {
+            using var blocked = await remote.PostAsJsonAsync("/api/v1/" + route, new { });
+            Assert.Equal(HttpStatusCode.NotFound, blocked.StatusCode);
+        }
+        using var health = await remote.GetAsync("/api/v1/health/live");
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        Assert.True(health.Headers.CacheControl?.NoStore == true);
+    }
+
     private static int DetectPgClientMajorVersion()
     {
         try

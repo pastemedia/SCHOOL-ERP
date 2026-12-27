@@ -1,3 +1,5 @@
+import '../../core/storage/secure_vault.dart';
+import 'remote_access_wizard.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -99,6 +101,28 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Health check failed: $e');
     }
+  }
+
+  Future<void> _remoteAccess() async {
+    final session = ref.read(appSessionProvider);
+    final api = ref.read(appSessionProvider.notifier).client;
+    final vault = SecureVault();
+    final key = 'remote.${session.schoolId}.${session.userId}';
+    final saved = session.isDemoMode ? null : await vault.read(key);
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => RemoteAccessWizard(
+        initialHost: saved,
+        verified: (host) { vault.write(key, host); },
+        issue: (address) async {
+          if (api == null || session.isDemoMode || !mounted ||
+              ref.read(appSessionProvider).userId != session.userId) {
+            throw StateError('Sign in to your local school server.');
+          }
+          return api.createPairingToken(endpoint: address, suggestedLabel: 'Remote ERP device');
+        },
+      ),
+    ));
   }
 
   Future<void> _generateQr() async {
@@ -358,7 +382,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
               children: [
                 Text('Endpoint: $endpoint', style: const TextStyle(fontWeight: FontWeight.w600)),
                 const SizedBox(height: 6),
-                const Text('Remote HTTPS tunnel is disabled by default. LAN operation works without internet.'),
+                const Text('LAN access works offline. Set up remote access for staff, students and parents.'),
                 const SizedBox(height: 12),
                 Wrap(
                   spacing: 10,
@@ -366,6 +390,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                   children: [
                     FilledButton.icon(onPressed: _generateQr, icon: const Icon(Icons.qr_code_2), label: const Text('Generate Pairing QR')),
                     OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: const Text('Refresh Health')),
+                    OutlinedButton.icon(onPressed: _remoteAccess, icon: const Icon(Icons.cloud_outlined), label: const Text('Cloudflare setup')),
                   ],
                 ),
                 if (_qrPngBytes != null) ...[

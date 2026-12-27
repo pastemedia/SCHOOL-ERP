@@ -46,6 +46,8 @@ if (installed)
     connectionString = new CrossPlatformSecretProtector().Unprotect(protectedConnection);
     var (certificate, pin) = LanTlsCertificateManager.LoadOrCreateServerCert(configDir);
     builder.Configuration["Omega:CertPinSha256"] = pin;
+    // Only the public certificate goes into the connector's origin trust file.
+    File.WriteAllText(Path.Combine(configDir, "cloudflare-origin.pem"), certificate.ExportCertificatePem());
     File.WriteAllText(Path.Combine(configDir, "tls.pin"), pin);
     builder.WebHost.ConfigureKestrel(server => server.ListenAnyIP(54800, listener => listener.UseHttps(certificate)));
 }
@@ -162,6 +164,29 @@ if (installed)
 }
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
+app.Use(async (ctx, next) =>
+{
+    // cloudflared connects locally. Do not grant it loopback administration.
+    if (ctx.Request.Headers.ContainsKey("CF-Ray") ||
+        ctx.Request.Headers.ContainsKey("CF-Connecting-IP") ||
+        ctx.Request.Headers.ContainsKey("X-Forwarded-For"))
+    {
+        var path = ctx.Request.Path;
+        var pairing = path.StartsWithSegments("/api/v1/pairing");
+        if (!path.StartsWithSegments("/api/v1") ||
+            path.StartsWithSegments("/api/v1/bootstrap") ||
+            path.StartsWithSegments("/api/v1/backups") ||
+            path.StartsWithSegments("/api/v1/audit-events") ||
+            (pairing && !path.StartsWithSegments("/api/v1/pairing/redeem")))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        ctx.Response.Headers.CacheControl = "private, no-store";
+        ctx.Items["RemoteSchoolRequest"] = true;
+    }
+    await next();
+});
 app.UseCors("OmegaPortal");
 app.UseRateLimiter();
 app.UseAuthentication();
