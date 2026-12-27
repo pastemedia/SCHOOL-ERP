@@ -3,11 +3,24 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:omega_design_system/omega_design_system.dart';
 import 'package:omega_school_app/core/network/lan_discovery.dart';
 import 'package:omega_school_app/core/role_navigation.dart';
 import 'package:omega_school_app/core/state/app_state.dart';
 import 'package:omega_school_app/core/storage/local_cache.dart';
 import 'package:omega_school_app/core/storage/secure_vault.dart';
+import 'package:omega_school_app/features/admissions/admissions_screen.dart';
+import 'package:omega_school_app/features/attendance/attendance_screen.dart';
+import 'package:omega_school_app/features/dashboard/dashboard_screen.dart';
+import 'package:omega_school_app/features/documents/documents_screen.dart';
+import 'package:omega_school_app/features/exams/exams_screen.dart';
+import 'package:omega_school_app/features/fees/fees_screen.dart';
+import 'package:omega_school_app/features/notices/notices_screen.dart';
+import 'package:omega_school_app/features/parent_portal/parent_portal_screen.dart';
+import 'package:omega_school_app/features/reports/reports_screen.dart';
+import 'package:omega_school_app/features/school_config/school_config_screen.dart';
+import 'package:omega_school_app/features/server_manager/server_manager_screen.dart';
+import 'package:omega_school_app/features/students/students_screen.dart';
 import 'package:omega_school_app/localization/app_localizations.dart';
 import 'package:omega_school_app/main.dart';
 
@@ -37,18 +50,30 @@ void main() {
     expect(() => QrPairingPayload.parse('{"bad":true}'), throwsFormatException);
   });
 
-  test('LocalOfflineCache queues drafts, tracks conflicts, and clears on logout', () {
-    final cache = LocalOfflineCache();
-    final cmd = PendingSyncCommand(commandType: 'AttendanceBatch', baseVersion: 1, payload: {'sectionId': 's1'});
-    cache.enqueue(cmd);
-    expect(cache.pendingCount, 1);
+  test('LocalOfflineCache persists, reloads, tracks conflicts, and wipes on logout', () async {
+    final vault = SecureVault(useMemoryOnly: true);
+    final persistence = VaultBackedCachePersistence(vault);
+    final cache1 = LocalOfflineCache(persistence: persistence);
+    final cmd = PendingSyncCommand(commandType: 'AttendanceBatch', baseVersion: 2, payload: {'sectionId': 's1'});
+    cache1.enqueue(cmd);
+    cache1.lastCursor = 42;
+    cache1.scopeHash = 'abc-hash';
+    cache1.markStatus(cmd.clientCommandId, SyncCommandStatus.conflict, message: 'Server changed');
+    await cache1.saveToPersistence();
 
-    cache.markStatus(cmd.clientCommandId, SyncCommandStatus.conflict, message: 'Server changed');
-    expect(cache.commands.first.status, SyncCommandStatus.conflict);
+    final cache2 = LocalOfflineCache(persistence: persistence);
+    await cache2.loadFromPersistence();
+    expect(cache2.lastCursor, 42);
+    expect(cache2.scopeHash, 'abc-hash');
+    expect(cache2.pendingCount, 1);
+    expect(cache2.conflictCount, 1);
+    expect(cache2.commands.first.serverMessage, 'Server changed');
 
-    cache.clearAll();
-    expect(cache.pendingCount, 0);
-    expect(cache.lastCursor, 0);
+    await cache2.clearAllAndPersist();
+    final cache3 = LocalOfflineCache(persistence: persistence);
+    await cache3.loadFromPersistence();
+    expect(cache3.pendingCount, 0);
+    expect(cache3.lastCursor, 0);
   });
 
   test('Role navigation enforces least-privilege UI scopes', () {
@@ -64,34 +89,81 @@ void main() {
     expect(teacherRoutes, isNot(contains('/fees')));
 
     final adminRoutes = buildRoleNavItems(['SchoolAdmin'], l10n).map((e) => e.route).toList();
+    expect(adminRoutes, contains('/school'));
     expect(adminRoutes, contains('/server'));
     expect(adminRoutes, contains('/fees'));
   });
 
-  testWidgets('Switching locales en -> hi -> mni -> mni_Mtei renders without MaterialLocalizations crash', (tester) async {
+  testWidgets('Onboarding renders all 3 tabs and switches en/hi/mni/mni_Mtei without crash', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
     final container = ProviderContainer(overrides: [
       secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
     ]);
     addTearDown(container.dispose);
 
     await tester.pumpWidget(
-      UncontrolledProviderScope(
-        container: container,
-        child: const OmegaSchoolApp(),
-      ),
+      UncontrolledProviderScope(container: container, child: const OmegaSchoolApp()),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Omega School ERP'), findsOneWidget);
+    expect(find.text('Sign In'), findsWidgets);
+    expect(find.text('Pair QR'), findsOneWidget);
+    expect(find.text('Bootstrap'), findsOneWidget);
 
     for (final locale in AppLocalizations.supportedLocales) {
       container.read(appSessionProvider.notifier).setLocale(locale);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Locale $locale should not crash MaterialApp');
     }
+  });
 
-    container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['SchoolAdmin']);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(find.textContaining('Kangla Valley'), findsOneWidget);
+  testWidgets('All 12 interactive workspace screens render cleanly on desktop and mobile sizes', (tester) async {
+    final screens = <String, Widget>{
+      'Dashboard': const DashboardScreen(),
+      'SchoolConfig': const SchoolConfigScreen(),
+      'Admissions': const AdmissionsScreen(),
+      'Students': const StudentsScreen(),
+      'Attendance': const AttendanceScreen(),
+      'Fees': const FeesScreen(),
+      'Exams': const ExamsScreen(),
+      'Documents': const DocumentsScreen(),
+      'Notices': const NoticesScreen(),
+      'Reports': const ReportsScreen(),
+      'ServerManager': const ServerManagerScreen(),
+      'ParentPortal': const ParentPortalScreen(),
+    };
+
+    for (final size in [const Size(1280, 800), const Size(420, 840)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      for (final entry in screens.entries) {
+        final container = ProviderContainer(overrides: [
+          secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+        ]);
+        container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['SchoolAdmin', 'Principal']);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: OmegaTheme.light(),
+              localizationsDelegates: const [
+                AppLocalizations.delegate,
+                FallbackMaterialLocalizationsDelegate(),
+                FallbackCupertinoLocalizationsDelegate(),
+              ],
+              home: Scaffold(body: entry.value),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: '${entry.key} failed or overflowed at $size');
+        container.dispose();
+      }
+    }
+    tester.view.resetPhysicalSize();
   });
 }

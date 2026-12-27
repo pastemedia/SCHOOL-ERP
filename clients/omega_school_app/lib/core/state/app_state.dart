@@ -2,37 +2,47 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 
+import '../network/lan_discovery.dart';
 import '../storage/local_cache.dart';
 import '../storage/secure_vault.dart';
+import '../sync/sync_engine.dart';
 
 class AppSessionState {
   final bool isPaired;
   final bool isAuthenticated;
+  final bool isDemoMode;
   final bool isOffline;
   final String serverEndpoint;
   final String certPinSha256;
   final String deviceId;
+  final String schoolId;
   final String schoolName;
   final String academicYear;
   final String userName;
   final List<String> roles;
   final Locale locale;
   final int pendingSyncCount;
+  final int conflictSyncCount;
+  final String? lastSyncLabel;
   final String backupHealthLabel;
 
   const AppSessionState({
     this.isPaired = false,
     this.isAuthenticated = false,
+    this.isDemoMode = true,
     this.isOffline = false,
     this.serverEndpoint = 'https://127.0.0.1:54800',
     this.certPinSha256 = '',
     this.deviceId = '',
+    this.schoolId = '',
     this.schoolName = 'Kangla Valley Public School',
     this.academicYear = '2026-27',
     this.userName = '',
     this.roles = const [],
     this.locale = const Locale('en'),
     this.pendingSyncCount = 0,
+    this.conflictSyncCount = 0,
+    this.lastSyncLabel,
     this.backupHealthLabel = 'Verified',
   });
 
@@ -42,31 +52,39 @@ class AppSessionState {
   AppSessionState copyWith({
     bool? isPaired,
     bool? isAuthenticated,
+    bool? isDemoMode,
     bool? isOffline,
     String? serverEndpoint,
     String? certPinSha256,
     String? deviceId,
+    String? schoolId,
     String? schoolName,
     String? academicYear,
     String? userName,
     List<String>? roles,
     Locale? locale,
     int? pendingSyncCount,
+    int? conflictSyncCount,
+    String? lastSyncLabel,
     String? backupHealthLabel,
   }) =>
       AppSessionState(
         isPaired: isPaired ?? this.isPaired,
         isAuthenticated: isAuthenticated ?? this.isAuthenticated,
+        isDemoMode: isDemoMode ?? this.isDemoMode,
         isOffline: isOffline ?? this.isOffline,
         serverEndpoint: serverEndpoint ?? this.serverEndpoint,
         certPinSha256: certPinSha256 ?? this.certPinSha256,
         deviceId: deviceId ?? this.deviceId,
+        schoolId: schoolId ?? this.schoolId,
         schoolName: schoolName ?? this.schoolName,
         academicYear: academicYear ?? this.academicYear,
         userName: userName ?? this.userName,
         roles: roles ?? this.roles,
         locale: locale ?? this.locale,
         pendingSyncCount: pendingSyncCount ?? this.pendingSyncCount,
+        conflictSyncCount: conflictSyncCount ?? this.conflictSyncCount,
+        lastSyncLabel: lastSyncLabel ?? this.lastSyncLabel,
         backupHealthLabel: backupHealthLabel ?? this.backupHealthLabel,
       );
 }
@@ -86,10 +104,15 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     state = state.copyWith(isOffline: offline);
   }
 
+  void setServerEndpoint(String endpoint) {
+    state = state.copyWith(serverEndpoint: endpoint.trim());
+  }
+
   void enterDemoWorkspace({required List<String> roles, String userName = 'Demo Admin'}) {
     state = state.copyWith(
       isPaired: true,
       isAuthenticated: true,
+      isDemoMode: true,
       userName: userName,
       roles: roles,
       schoolName: 'Kangla Valley Public School (Demo)',
@@ -98,7 +121,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
   void pairServer({required String endpoint, required String certPinSha256, required String deviceId}) {
-    client = OmegaApiClient(baseUrl: endpoint, certPinSha256: certPinSha256);
+    client = _buildClient(endpoint, certPinSha256);
     state = state.copyWith(
       isPaired: true,
       serverEndpoint: endpoint,
@@ -107,23 +130,167 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     );
   }
 
-  void enqueueOfflineAttendanceDraft(Map<String, dynamic> payload) {
-    cache.enqueue(PendingSyncCommand(commandType: 'AttendanceBatch', payload: payload));
-    state = state.copyWith(pendingSyncCount: cache.pendingCount);
+  OmegaApiClient _buildClient(String endpoint, String? certPin) => OmegaApiClient(
+        baseUrl: endpoint,
+        certPinSha256: certPin,
+        onTokensRefreshed: (tokens) {
+          vault.write('access_token', tokens.accessToken);
+          vault.write('refresh_token', tokens.refreshToken);
+        },
+      );
+
+  Future<Map<String, dynamic>> probeHealth(String endpoint) async {
+    final c = _buildClient(endpoint, state.certPinSha256);
+    return c.getHealthReady();
+  }
+
+  Future<QrPairingPayload> redeemPairingQr(String rawJson, {String deviceName = 'Omega Client', String platform = 'CrossPlatform'}) async {
+    final parsed = QrPairingPayload.parse(rawJson.trim());
+    final c = _buildClient(parsed.endpoint, parsed.certPinSha256);
+    final res = await c.redeemPairingToken(
+      token: parsed.token,
+      deviceName: deviceName,
+      platform: platform,
+    );
+    final devId = res['deviceId']?.toString() ?? 'paired-device';
+    client = c;
+    await vault.write('server_endpoint', parsed.endpoint);
+    await vault.write('cert_pin', parsed.certPinSha256);
+    await vault.write('device_id', devId);
+    state = state.copyWith(
+      isPaired: true,
+      serverEndpoint: parsed.endpoint,
+      certPinSha256: parsed.certPinSha256,
+      deviceId: devId,
+    );
+    return parsed;
+  }
+
+  Future<void> loginLive({
+    required String endpoint,
+    required String email,
+    required String password,
+    String? totpCode,
+  }) async {
+    final c = _buildClient(endpoint, state.certPinSha256);
+    final tokens = await c.login(
+      email.trim(),
+      password,
+      totpCode: totpCode?.trim(),
+      deviceId: state.deviceId.isNotEmpty ? state.deviceId : null,
+    );
+    client = c;
+    await vault.write('server_endpoint', endpoint);
+    await vault.write('access_token', tokens.accessToken);
+    await vault.write('refresh_token', tokens.refreshToken);
+
+    await cache.loadFromPersistence();
+    final me = await c.getMe();
+    final roles = (me['roles'] as List<dynamic>? ?? tokens.roles).map((e) => e.toString()).toList();
+    state = state.copyWith(
+      isPaired: true,
+      isAuthenticated: true,
+      isDemoMode: false,
+      isOffline: false,
+      serverEndpoint: endpoint,
+      schoolId: me['schoolId']?.toString() ?? tokens.schoolId ?? '',
+      schoolName: me['schoolName']?.toString() ?? 'Omega School',
+      userName: me['userName']?.toString() ?? tokens.fullName ?? email,
+      roles: roles,
+      pendingSyncCount: cache.pendingCount,
+      conflictSyncCount: cache.conflictCount,
+    );
+  }
+
+  Future<void> bootstrapLiveServer({
+    required String endpoint,
+    required String bootstrapToken,
+    required String schoolName,
+    required String board,
+    required String city,
+    required String stateName,
+    required String academicYearCode,
+    required String startDate,
+    required String endDate,
+    required String adminFullName,
+    required String adminEmail,
+    required String adminPassword,
+  }) async {
+    final c = _buildClient(endpoint, '');
+    final tokens = await c.bootstrapSchool(
+      bootstrapToken: bootstrapToken.trim(),
+      schoolName: schoolName.trim(),
+      board: board.trim(),
+      city: city.trim(),
+      state: stateName.trim(),
+      academicYearCode: academicYearCode.trim(),
+      academicYearStart: startDate.trim(),
+      academicYearEnd: endDate.trim(),
+      defaultLanguage: state.locale.languageCode,
+      adminFullName: adminFullName.trim(),
+      adminEmail: adminEmail.trim(),
+      adminPassword: adminPassword,
+    );
+    client = c;
+    await vault.write('server_endpoint', endpoint);
+    await vault.write('access_token', tokens.accessToken);
+    await vault.write('refresh_token', tokens.refreshToken);
+
+    state = state.copyWith(
+      isPaired: true,
+      isAuthenticated: true,
+      isDemoMode: false,
+      isOffline: false,
+      serverEndpoint: endpoint,
+      schoolId: tokens.schoolId ?? '',
+      schoolName: schoolName.trim(),
+      academicYear: academicYearCode.trim(),
+      userName: adminEmail.trim(),
+      roles: ['SchoolAdmin', 'Principal'],
+    );
+  }
+
+  Future<void> enqueueOfflineAttendanceDraft(Map<String, dynamic> payload, {int baseVersion = 0}) async {
+    cache.enqueue(PendingSyncCommand(commandType: 'AttendanceBatch', baseVersion: baseVersion, payload: payload));
+    await cache.saveToPersistence();
+    state = state.copyWith(
+      pendingSyncCount: cache.pendingCount,
+      conflictSyncCount: cache.conflictCount,
+    );
+  }
+
+  Future<SyncRunResult> runLiveSync() async {
+    if (state.isDemoMode || client == null || state.isOffline) {
+      return const SyncRunResult();
+    }
+    final engine = SyncEngine(cache: cache, api: client!);
+    final devId = state.deviceId.isNotEmpty ? state.deviceId : '00000000-0000-0000-0000-000000000001';
+    final res = await engine.runSync(devId);
+    await cache.saveToPersistence();
+    final now = DateTime.now();
+    state = state.copyWith(
+      pendingSyncCount: cache.pendingCount,
+      conflictSyncCount: cache.conflictCount,
+      lastSyncLabel: '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
+    );
+    return res;
   }
 
   Future<void> logout() async {
     try {
       await client?.logout();
     } catch (_) {}
-    cache.clearAll();
+    client = null;
+    await cache.clearAllAndPersist();
     await vault.clearAll();
     state = AppSessionState(locale: state.locale);
   }
 }
 
-final localCacheProvider = Provider<LocalOfflineCache>((ref) => LocalOfflineCache());
 final secureVaultProvider = Provider<SecureVault>((ref) => SecureVault());
+final localCacheProvider = Provider<LocalOfflineCache>((ref) {
+  return LocalOfflineCache(persistence: VaultBackedCachePersistence(ref.watch(secureVaultProvider)));
+});
 final appSessionProvider = StateNotifierProvider<AppSessionNotifier, AppSessionState>((ref) {
   return AppSessionNotifier(
     cache: ref.watch(localCacheProvider),

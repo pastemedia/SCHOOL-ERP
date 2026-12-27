@@ -35,13 +35,13 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     return [
       OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
       OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
-      OmegaNavItem(label: l10n.t('finance'), icon: Icons.account_balance_outlined, route: '/finance'),
       OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
     ];
   }
 
   return [
     OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+    OmegaNavItem(label: l10n.t('settings'), icon: Icons.settings_outlined, route: '/school'),
     OmegaNavItem(label: l10n.t('admissions'), icon: Icons.how_to_reg_outlined, route: '/admissions'),
     OmegaNavItem(label: l10n.t('students'), icon: Icons.people_outline, route: '/students'),
     OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
