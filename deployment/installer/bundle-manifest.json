@@ -1,0 +1,32 @@
+{
+  "manifestVersion": "1.0.0",
+  "notes": "Pinned external binary candidates for offline Windows installer packaging. Populate verified SHA-256 digests after license/provenance audit before production release.",
+  "artifacts": [
+    {
+      "id": "postgresql-win-x64",
+      "version": "16.6-1",
+      "license": "PostgreSQL",
+      "targetDir": "staged/pgsql",
+      "url": "https://get.enterprisedb.com/postgresql/postgresql-16.6-1-windows-x64-binaries.zip",
+      "sha256": "VERIFY_BEFORE_PRODUCTION_RELEASE"
+    },
+    {
+      "id": "restic-win-x64",
+      "version": "0.17.3",
+      "license": "BSD-2-Clause",
+      "targetDir": "staged/tools",
+      "optional": true,
+      "url": "https://github.com/restic/restic/releases/download/v0.17.3/restic_0.17.3_windows_amd64.zip",
+      "sha256": "VERIFY_BEFORE_PRODUCTION_RELEASE"
+    },
+    {
+      "id": "cloudflared-win-x64",
+      "version": "latest-pinned",
+      "license": "Apache-2.0",
+      "targetDir": "staged/connector",
+      "optional": true,
+      "url": "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
+      "sha256": "VERIFY_BEFORE_PRODUCTION_RELEASE"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>OmegaSchool.InstallerHelper</RootNamespace>
+    <AssemblyName>OmegaSchool.InstallerHelper</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" />
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+</Project>
