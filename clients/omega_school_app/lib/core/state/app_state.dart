@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 
 import '../network/lan_discovery.dart';
+import '../network/local_pin.dart';
 import '../storage/local_cache.dart';
 import '../storage/secure_vault.dart';
 import '../sync/sync_engine.dart';
@@ -148,7 +149,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
 
   OmegaApiClient _buildClient(String endpoint, String? certPin) => OmegaApiClient(
         baseUrl: endpoint,
-        certPinSha256: certPin,
+        certPinSha256: (certPin ?? '').isEmpty ? installedPin(endpoint) : certPin,
         onTokensRefreshed: (tokens) {
           vault.write('access_token', tokens.accessToken);
           vault.write('refresh_token', tokens.refreshToken);

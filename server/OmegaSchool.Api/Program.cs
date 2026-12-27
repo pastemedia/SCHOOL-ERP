@@ -36,8 +36,19 @@ var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP");
 Directory.CreateDirectory(dataDir);
 
-var connectionString = builder.Configuration.GetConnectionString("Default")
-    ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION");
+var installed = OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("OMEGA_INSTALLED_SERVICE") == "1";
+var connectionString = Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION")
+    ?? builder.Configuration.GetConnectionString("Default");
+if (installed)
+{
+    var configDir = Path.Combine(dataDir, "config");
+    var protectedConnection = File.ReadAllText(Path.Combine(configDir, "database.dpapi")).Trim();
+    connectionString = new CrossPlatformSecretProtector().Unprotect(protectedConnection);
+    var (certificate, pin) = LanTlsCertificateManager.LoadOrCreateServerCert(configDir);
+    builder.Configuration["Omega:CertPinSha256"] = pin;
+    File.WriteAllText(Path.Combine(configDir, "tls.pin"), pin);
+    builder.WebHost.ConfigureKestrel(server => server.ListenAnyIP(54800, listener => listener.UseHttps(certificate)));
+}
 if (string.IsNullOrWhiteSpace(connectionString))
 {
     if (builder.Environment.IsProduction())
@@ -139,6 +150,12 @@ builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());
 
 var app = builder.Build();
+if (installed)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+    await database.Database.MigrateAsync();
+}
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseCors("OmegaPortal");

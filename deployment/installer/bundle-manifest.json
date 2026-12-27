@@ -1,14 +1,38 @@
 {
   "manifestVersion": "1.0.0",
-  "notes": "Pinned external binary candidates for offline Windows installer packaging. Populate verified SHA-256 digests after license/provenance audit before production release.",
+  "notes": "Required archives are pinned. PostgreSQL digest from ScoopInstaller/Versions postgresql16 16.16. Chrome Headless Shell matches Playwright revision 1260. Optional integrations remain disabled.",
   "artifacts": [
     {
       "id": "postgresql-win-x64",
-      "version": "16.6-1",
+      "version": "16.16-1",
       "license": "PostgreSQL",
       "targetDir": "staged/pgsql",
-      "url": "https://get.enterprisedb.com/postgresql/postgresql-16.6-1-windows-x64-binaries.zip",
-      "sha256": "VERIFY_BEFORE_PRODUCTION_RELEASE"
+      "url": "https://get.enterprisedb.com/postgresql/postgresql-16.16-1-windows-x64-binaries.zip",
+      "sha256": "5c0d06f3d26a929ecb36dd931409f1e51a4181355794a259b90aae8bffc57a9f",
+      "archiveRoot": "pgsql",
+      "requiredFiles": [
+        "bin/postgres.exe",
+        "bin/pg_ctl.exe",
+        "bin/pg_dump.exe",
+        "bin/pg_restore.exe",
+        "bin/initdb.exe",
+        "bin/psql.exe",
+        "share/postgres.bki"
+      ]
+    },
+    {
+      "id": "chromium-headless-win-x64",
+      "version": "161.0.8219.4",
+      "license": "BSD-3-Clause and bundled notices",
+      "targetDir": "staged/chromium",
+      "url": "https://storage.googleapis.com/chrome-for-testing-public/161.0.8219.4/win64/chrome-headless-shell-win64.zip",
+      "sha256": "2a8b03eba5c794105abffad9547d80c92264b30057a6191925bfe45e582234f3",
+      "archiveRoot": "chrome-headless-shell-win64",
+      "requiredFiles": [
+        "chrome-headless-shell.exe",
+        "LICENSE.headless_shell",
+        "icudtl.dat"
+      ]
     },
     {
       "id": "restic-win-x64",

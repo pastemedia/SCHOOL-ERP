@@ -407,7 +407,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                 children: [
                                   const OmegaStepHint(
                                     text:
-                                        'One-time setup for a brand new school server. Find your setup token in config/bootstrap.token.',
+                                        'One-time setup for a brand new school server. On the server PC, run Omega School Setup Token as administrator.',
                                   ),
                                   const SizedBox(height: 8),
                                   TextField(

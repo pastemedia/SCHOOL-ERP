@@ -311,6 +311,7 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
             "/usr/bin/chromium",
             "/usr/bin/chromium-browser",
             Path.Combine(AppContext.BaseDirectory, "chromium", "chrome.exe"),
+            Path.Combine(AppContext.BaseDirectory, "..", "chromium", "chrome-headless-shell.exe"),
             @"C:\Program Files\Google\Chrome\Application\chrome.exe",
             @"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
         };

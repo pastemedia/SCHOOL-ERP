@@ -402,6 +402,8 @@ public sealed class BackupRestoreService
         }
         var bundled = Path.Combine(AppContext.BaseDirectory, "pgsql", "bin", exeName);
         if (File.Exists(bundled)) return bundled;
+        var installed = Path.Combine(AppContext.BaseDirectory, "..", "pgsql", "bin", exeName);
+        if (OperatingSystem.IsWindows() && File.Exists(installed)) return installed;
         return exeName;
     }
 }

@@ -149,6 +149,21 @@ public static class Program
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Omega", "SchoolERP")
                 : Path.Combine(Path.GetTempPath(), "omega-school-bin-test"));
 
+        if (command is "install-host" or "remove-host" or "stop-host" or "show-token")
+        {
+            if (!OperatingSystem.IsWindows()) return 2;
+            try
+            {
+                WindowsSchoolHost.Configure(installRoot, dataRoot, command);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"School server setup failed: {ex.GetType().Name} {ex.Message}");
+                return 1;
+            }
+        }
+
         var journalPath = Path.Combine(dataRoot, "staging", "install-journal.json");
         var journal = InstallJournal.LoadOrCreate(journalPath, mode, installRoot, dataRoot);
 

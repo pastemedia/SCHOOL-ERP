@@ -171,6 +171,8 @@ public static class AuthAndPairingEndpoints
                 if (File.Exists(tokenFile))
                 {
                     expectedToken = File.ReadAllText(tokenFile).Trim();
+                    if (OperatingSystem.IsWindows() && expectedToken.StartsWith("dpapi:", StringComparison.Ordinal))
+                        expectedToken = http.RequestServices.GetRequiredService<ISecretProtector>().Unprotect(expectedToken);
                 }
             }
             if (string.IsNullOrWhiteSpace(expectedToken) || !string.Equals(req.BootstrapToken, expectedToken, StringComparison.Ordinal))

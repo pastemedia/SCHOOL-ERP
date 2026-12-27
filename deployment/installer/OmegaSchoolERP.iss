@@ -2,9 +2,6 @@
 ; License: Apache-2.0
 ; Build on Windows:
 ;   ISCC.exe deployment\installer\OmegaSchoolERP.iss
-; Staging CI build without external PG/Chromium zips:
-;   ISCC.exe /DAllowMinimalStaging=1 deployment\installer\OmegaSchoolERP.iss
-
 #define MyAppName "Omega School ERP"
 #define MyAppVersion "1.0.0"
 #define MyAppPublisher "Omega"
@@ -50,10 +47,8 @@ Source: "staged\manager\*"; DestDir: "{app}\manager"; Flags: ignoreversion recur
 Source: "staged\updater\*"; DestDir: "{app}\updater"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\recovery\*"; DestDir: "{app}\recovery"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\report_templates\*"; DestDir: "{app}\report_templates"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
-#ifndef AllowMinimalStaging
 Source: "staged\pgsql\*"; DestDir: "{app}\pgsql"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\chromium\*"; DestDir: "{app}\chromium"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
-#endif
 
 [Dirs]
 Name: "{commonappdata}\Omega\SchoolERP\config"; Components: server
@@ -67,12 +62,42 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\client\{#MyAppExeName}"
 Name: "{autoprograms}\Omega Server Manager"; Filename: "{app}\manager\OmegaSchool.ServerManager.exe"; Components: server
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\client\{#MyAppExeName}"
 
+Name: "{autoprograms}\Omega School Setup Token"; Filename: "{app}\helper\OmegaSchool.InstallerHelper.exe"; Parameters: "show-token --data-root ""{commonappdata}\Omega\SchoolERP"" --install-root ""{app}"""; Components: server
+
 [Run]
-Filename: "{app}\helper\OmegaSchool.InstallerHelper.exe"; Parameters: "preflight --mode Server --data-root ""{commonappdata}\Omega\SchoolERP"" --install-root ""{app}"""; StatusMsg: "Checking system readiness and reserving local ports..."; Flags: runhidden waituntilterminated; Components: server
-Filename: "{app}\helper\OmegaSchool.InstallerHelper.exe"; Parameters: "generate-bootstrap --data-root ""{commonappdata}\Omega\SchoolERP"""; StatusMsg: "Generating protected school identity and bootstrap token..."; Flags: runhidden waituntilterminated; Components: server
 Filename: "{app}\client\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+Filename: "{app}\helper\OmegaSchool.InstallerHelper.exe"; Parameters: "remove-host --install-root ""{app}"" --data-root ""{commonappdata}\Omega\SchoolERP"""; Flags: runhidden waituntilterminated skipifdoesntexist
+
+[UninstallDelete]
+Type: files; Name: "{app}\client\school-server.pin"
+
 [Code]
+function RunHostHelper(Command: String): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\helper\OmegaSchool.InstallerHelper.exe'),
+    Command + ExpandConstant(' --install-root "{app}" --data-root "{commonappdata}\Omega\SchoolERP"'),
+    '', SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  Result := '';
+  if WizardIsComponentSelected('server') and FileExists(ExpandConstant('{app}\helper\OmegaSchool.InstallerHelper.exe')) then
+    if not RunHostHelper('stop-host') then
+      Result := 'Could not safely stop the existing school services. Check the installation path.';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsComponentSelected('server') then
+    if not RunHostHelper('install-host') then
+      RaiseException('School server startup failed. Check PostgreSQL, ports 54800 and 54832 and the Windows service logs. Existing school data was preserved.');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
