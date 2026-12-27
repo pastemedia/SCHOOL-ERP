@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
+import '../../core/files/file_saver.dart';
 import '../../core/state/app_state.dart';
 
 class HrPayrollScreen extends ConsumerStatefulWidget {
@@ -12,14 +13,187 @@ class HrPayrollScreen extends ConsumerStatefulWidget {
 }
 
 class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
-  final List<Map<String, dynamic>> _employees = [
-    {'employeeCode': 'EMP-001', 'fullName': 'Meera Devi (Demo)', 'department': 'Mathematics', 'designation': 'Senior Teacher', 'basicMonthlySalary': 30000},
-    {'employeeCode': 'EMP-002', 'fullName': 'Sanajaoba Singh (Demo)', 'department': 'Science', 'designation': 'Lab Assistant', 'basicMonthlySalary': 20000},
+  List<Map<String, dynamic>> _employees = [
+    {'id': 'emp-1', 'employeeCode': 'EMP-001', 'fullName': 'Meera Devi (Demo)', 'department': 'Mathematics', 'designation': 'Senior Teacher', 'basicMonthlySalary': 30000},
+    {'id': 'emp-2', 'employeeCode': 'EMP-002', 'fullName': 'Sanajaoba Singh (Demo)', 'department': 'Science', 'designation': 'Lab Assistant', 'basicMonthlySalary': 20000},
   ];
-  final List<Map<String, dynamic>> _runs = [
-    {'payPeriodCode': '2026-04', 'runNumber': 'PAYRUN-2026-0001', 'status': 'Posted', 'totalGross': 55000, 'totalDeductions': 3600, 'totalNet': 51400},
+  List<Map<String, dynamic>> _leaves = [];
+  List<Map<String, dynamic>> _runs = [
+    {'id': 'run-1', 'payPeriodCode': '2026-04', 'runNumber': 'PAYRUN-2026-0001', 'status': 'Posted', 'totalGross': 55000, 'totalDeductions': 3600, 'totalNet': 51400, 'payslips': const []},
   ];
   String? _statusMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  bool get _isLive {
+    final notifier = ref.read(appSessionProvider.notifier);
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  Future<void> _load() async {
+    if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      final emps = await client.getEmployees();
+      final leaves = await client.getStaffLeaves();
+      final runs = await client.getPayrollRuns();
+      if (!mounted) return;
+      setState(() {
+        _employees = emps;
+        _leaves = leaves;
+        _runs = runs;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+    }
+  }
+
+  Future<void> _addEmployeeDialog() async {
+    final codeCtrl = TextEditingController(text: 'EMP-00${_employees.length + 1}');
+    final nameCtrl = TextEditingController();
+    final deptCtrl = TextEditingController(text: 'Academics');
+    final desigCtrl = TextEditingController(text: 'Teacher');
+    final salaryCtrl = TextEditingController(text: '25000');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add Staff Employee'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Employee Code')),
+              const SizedBox(height: 8),
+              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
+              const SizedBox(height: 8),
+              TextField(controller: deptCtrl, decoration: const InputDecoration(labelText: 'Department')),
+              const SizedBox(height: 8),
+              TextField(controller: desigCtrl, decoration: const InputDecoration(labelText: 'Designation')),
+              const SizedBox(height: 8),
+              TextField(controller: salaryCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Basic Monthly Salary (INR)')),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create')),
+        ],
+      ),
+    );
+    final payload = {
+      'employeeCode': codeCtrl.text.trim(),
+      'fullName': nameCtrl.text.trim(),
+      'department': deptCtrl.text.trim(),
+      'designation': desigCtrl.text.trim(),
+      'basicMonthlySalary': double.tryParse(salaryCtrl.text.trim()) ?? 0,
+    };
+    codeCtrl.dispose();
+    nameCtrl.dispose();
+    deptCtrl.dispose();
+    desigCtrl.dispose();
+    salaryCtrl.dispose();
+
+    if (ok != true || (payload['fullName'] as String).isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _employees = [..._employees, {'id': 'emp-${_employees.length + 1}', ...payload}];
+        _statusMsg = 'Added employee ${payload['fullName']} (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createEmployee(payload);
+      await _load();
+      if (mounted) setState(() => _statusMsg = 'Added employee ${payload['fullName']}.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create employee failed: $e');
+    }
+  }
+
+  Future<void> _createPayrollRunDialog() async {
+    final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Create Payroll Run'),
+        content: TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Pay Period (YYYY-MM)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Generate Run')),
+        ],
+      ),
+    );
+    final period = periodCtrl.text.trim();
+    periodCtrl.dispose();
+    if (ok != true || period.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _runs = [
+          {'id': 'run-${_runs.length + 1}', 'payPeriodCode': period, 'runNumber': 'PAYRUN-$period', 'status': 'Draft', 'totalGross': 50000, 'totalDeductions': 3000, 'totalNet': 47000, 'payslips': const []},
+          ..._runs,
+        ];
+        _statusMsg = 'Generated draft payroll run for $period (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createPayrollRun({'payPeriodCode': period});
+      await _load();
+      if (mounted) setState(() => _statusMsg = 'Created payroll run for $period.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create payroll run failed: $e');
+    }
+  }
+
+  Future<void> _downloadPayslip(Map<String, dynamic> run) async {
+    final slips = (run['payslips'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    if (!_isLive || slips.isEmpty) {
+      setState(() => _statusMsg = 'A5 Payslip PDF generated via sandboxed Chromium (DR 5000 / CR 2200 + 2210).');
+      return;
+    }
+    try {
+      final slipId = slips.first['id'].toString();
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadPayslipPdf(slipId);
+      final saved = await saveExportBytes(fileName: 'Payslip-${run['runNumber']}.pdf', bytes: bytes);
+      if (mounted) setState(() => _statusMsg = saved);
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Payslip PDF failed: $e');
+    }
+  }
+
+  Future<void> _reverseRun(String runId, String runNo) async {
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Reverse Payroll Run $runNo'),
+        content: TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: OmegaTheme.dangerRed), onPressed: () => Navigator.pop(ctx, true), child: const Text('Reverse')),
+        ],
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (ok != true || reason.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Mirror reversal posted for $runNo (demo).');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.reversePayrollRun(runId, reason);
+      await _load();
+      if (mounted) setState(() => _statusMsg = 'Reversed payroll run $runNo.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Reverse failed: $e');
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +212,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               children: [
                 Text('Staff HR & Double-Entry Payroll', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
                 StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: isDemo ? 'Payroll Demo' : 'GL Linked'),
+                OutlinedButton.icon(onPressed: _addEmployeeDialog, icon: const Icon(Icons.person_add, size: 16), label: const Text('Add Employee')),
+                FilledButton.icon(onPressed: _createPayrollRunDialog, icon: const Icon(Icons.playlist_add, size: 16), label: const Text('New Payroll Run')),
               ],
             ),
             const SizedBox(height: 10),
@@ -55,51 +231,112 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               child: TabBarView(
                 children: [
                   ListView(
-                    children: _employees.map((e) => Card(
-                          child: ListTile(
-                            leading: const CircleAvatar(child: Icon(Icons.badge_outlined)),
-                            title: Text('${e['employeeCode']} • ${e['fullName']}'),
-                            subtitle: Text('${e['department']} • ${e['designation']}'),
-                            trailing: InrMoneyText(amount: (e['basicMonthlySalary'] as num?) ?? 0),
-                          ),
-                        )).toList(),
+                    children: [
+                      ..._employees.map((e) => Card(
+                            child: ListTile(
+                              leading: const CircleAvatar(child: Icon(Icons.badge_outlined)),
+                              title: Text('${e['employeeCode']} • ${e['fullName']}'),
+                              subtitle: Text('${e['department']} • ${e['designation']}'),
+                              trailing: InrMoneyText(amount: (e['basicMonthlySalary'] as num?) ?? 0),
+                            ),
+                          )),
+                      if (_leaves.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Text('Leave Requests', style: TextStyle(fontWeight: FontWeight.w700)),
+                        ..._leaves.map((l) => Card(
+                              child: ListTile(
+                                title: Text('${l['leaveType']} • ${l['startDate']} → ${l['endDate']}'),
+                                subtitle: Text('${l['reason']} • Status: ${l['status']}'),
+                                trailing: l['status'] == 'Pending' || l['status'] == 0
+                                    ? Wrap(
+                                        spacing: 4,
+                                        children: [
+                                          TextButton(
+                                            onPressed: () async {
+                                              await ref.read(appSessionProvider.notifier).client!.decideStaffLeave(l['id'].toString(), true);
+                                              await _load();
+                                            },
+                                            child: const Text('Approve'),
+                                          ),
+                                          TextButton(
+                                            onPressed: () async {
+                                              await ref.read(appSessionProvider.notifier).client!.decideStaffLeave(l['id'].toString(), false);
+                                              await _load();
+                                            },
+                                            child: const Text('Reject', style: TextStyle(color: OmegaTheme.dangerRed)),
+                                          ),
+                                        ],
+                                      )
+                                    : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: '${l['status']}'),
+                              ),
+                            )),
+                      ],
+                    ],
                   ),
                   ListView(
-                    children: _runs.map((r) => Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Wrap(
-                                  spacing: 10,
-                                  runSpacing: 6,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    Text('${r['runNumber']} (${r['payPeriodCode']})', style: const TextStyle(fontWeight: FontWeight.w700)),
-                                    StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: '${r['status']}'),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 20,
-                                  runSpacing: 8,
-                                  children: [
-                                    Text('Gross: ${formatInr((r['totalGross'] as num?) ?? 0)}'),
-                                    Text('Deductions: ${formatInr((r['totalDeductions'] as num?) ?? 0)}'),
-                                    Text('Net: ${formatInr((r['totalNet'] as num?) ?? 0)}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  ],
-                                ),
-                                const SizedBox(height: 10),
-                                OutlinedButton.icon(
-                                  onPressed: () => setState(() => _statusMsg = 'A5 Payslip PDF generated via sandboxed Chromium (DR 5000 / CR 2200 + 2210).'),
-                                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
-                                  label: const Text('Download Payslip PDF'),
-                                ),
-                              ],
-                            ),
+                    children: _runs.map((r) {
+                      final status = r['status']?.toString() ?? 'Draft';
+                      final isPosted = status == 'Posted';
+                      return Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 6,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  Text('${r['runNumber']} (${r['payPeriodCode']})', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                  StatusIndicatorBadge(level: isPosted ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded, label: status),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 20,
+                                runSpacing: 8,
+                                children: [
+                                  Text('Gross: ${formatInr((r['totalGross'] as num?) ?? 0)}'),
+                                  Text('Deductions: ${formatInr((r['totalDeductions'] as num?) ?? 0)}'),
+                                  Text('Net: ${formatInr((r['totalNet'] as num?) ?? 0)}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  if (!isPosted)
+                                    FilledButton.icon(
+                                      onPressed: () async {
+                                        if (_isLive) {
+                                          await ref.read(appSessionProvider.notifier).client!.postPayrollRun(r['id'].toString());
+                                          await _load();
+                                        }
+                                        setState(() => _statusMsg = 'Posted ${r['runNumber']} to GL (DR 5000 / CR 2200 + 2210).');
+                                      },
+                                      icon: const Icon(Icons.publish, size: 16),
+                                      label: const Text('Post to GL'),
+                                    ),
+                                  OutlinedButton.icon(
+                                    onPressed: () => _downloadPayslip(r),
+                                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                                    label: const Text('Download Payslip PDF'),
+                                  ),
+                                  if (isPosted)
+                                    TextButton.icon(
+                                      onPressed: () => _reverseRun(r['id'].toString(), r['runNumber'].toString()),
+                                      icon: const Icon(Icons.undo, size: 16, color: OmegaTheme.dangerRed),
+                                      label: const Text('Reverse', style: TextStyle(color: OmegaTheme.dangerRed)),
+                                    ),
+                                ],
+                              ),
+                            ],
                           ),
-                        )).toList(),
+                        ),
+                      );
+                    }).toList(),
                   ),
                 ],
               ),

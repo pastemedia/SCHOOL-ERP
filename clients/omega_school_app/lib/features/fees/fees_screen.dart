@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/files/file_saver.dart';
@@ -13,10 +14,31 @@ class FeesScreen extends ConsumerStatefulWidget {
 }
 
 class _FeesScreenState extends ConsumerState<FeesScreen> {
-  final num _tuitionDue = 2500;
-  final num _transportDue = 800;
-  final num _concession = 300;
+  final _amountCtrl = TextEditingController(text: '3000');
+  final _refCtrl = TextEditingController();
+
+  List<StudentSummary> _students = const [
+    StudentSummary(id: 'demo-1', admissionNumber: 'ADM-2026-00001', fullName: 'Thoiba Singh (Demo)'),
+  ];
+  String? _selectedStudentId = 'demo-1';
+
+  List<InvoiceSummary> _invoices = const [
+    InvoiceSummary(
+      id: 'inv-demo-1',
+      studentId: 'demo-1',
+      invoiceNumber: 'INV-2026-00001',
+      billingPeriod: '2026-04',
+      totalAmount: 3300,
+      concessionAmount: 300,
+      paidAmount: 0,
+      balanceAmount: 3000,
+      status: 'Issued',
+    ),
+  ];
+  String? _selectedInvoiceId = 'inv-demo-1';
+
   String _method = 'Cash';
+  String? _lastPaymentId;
   String? _lastReceiptId;
   String? _lastReceiptNo;
   String? _statusMsg;
@@ -29,58 +51,152 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   bool _isBalanced = true;
 
   List<Map<String, dynamic>> _feeHeads = const [
-    {'code': 'TUI', 'name': 'Tuition Fee'},
-    {'code': 'TRN', 'name': 'Transport Fee'},
+    {'id': 'fh-1', 'code': 'TUI', 'name': 'Tuition Fee'},
+    {'id': 'fh-2', 'code': 'TRN', 'name': 'Transport Fee'},
   ];
+  List<Map<String, dynamic>> _feePlans = [];
+  List<Map<String, dynamic>> _academicYears = [];
+  List<Map<String, dynamic>> _concessions = [];
+  List<Map<String, dynamic>> _cashSessions = [];
+  List<Map<String, dynamic>> _fiscalPeriods = [];
+
+  static const _methodToInt = {'Cash': 0, 'UPI': 1, 'BankTransfer': 2};
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _refreshLedgerAndHeads());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
-  Future<void> _refreshLedgerAndHeads() async {
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _refCtrl.dispose();
+    super.dispose();
+  }
+
+  bool get _isLive {
     final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  Future<void> _loadAll() async {
+    if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
     try {
-      final tb = await notifier.client!.getTrialBalance();
-      final heads = await notifier.client!.getFeeHeads();
+      final students = await client.getStudents(pageSize: 100);
+      final heads = await client.getFeeHeads();
+      final plans = await client.getFeePlans();
+      final years = await client.getAcademicYears();
+      final concessions = await client.getConcessions();
+      final cashSessions = await client.getCashSessions();
+      final periods = await client.getFiscalPeriods();
+      Map<String, dynamic> tb = {'accounts': const [], 'isBalanced': true};
+      try {
+        tb = await client.getTrialBalance();
+      } catch (_) {}
+      final selectedSt = students.any((s) => s.id == _selectedStudentId)
+          ? _selectedStudentId
+          : (students.isNotEmpty ? students.first.id : null);
+      List<InvoiceSummary> invs = [];
+      if (selectedSt != null) {
+        invs = await client.getInvoices(studentId: selectedSt);
+      }
+      final openInv = invs.where((i) => i.balanceAmount > 0).firstOrNull ?? (invs.isNotEmpty ? invs.first : null);
       if (!mounted) return;
       setState(() {
+        _students = students;
+        _selectedStudentId = selectedSt;
+        _invoices = invs;
+        _selectedInvoiceId = openInv?.id;
+        if (openInv != null) _amountCtrl.text = openInv.balanceAmount.toStringAsFixed(2);
+        _feeHeads = heads;
+        _feePlans = plans;
+        _academicYears = years;
+        _concessions = concessions;
+        _cashSessions = cashSessions;
+        _fiscalPeriods = periods;
         _trialBalanceRows = (tb['accounts'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
         _isBalanced = tb['isBalanced'] == true;
-        _feeHeads = heads;
       });
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+    }
+  }
+
+  Future<void> _loadStudentInvoices(String studentId) async {
+    if (!_isLive) return;
+    try {
+      final invs = await ref.read(appSessionProvider.notifier).client!.getInvoices(studentId: studentId);
+      final openInv = invs.where((i) => i.balanceAmount > 0).firstOrNull ?? (invs.isNotEmpty ? invs.first : null);
+      if (!mounted) return;
+      setState(() {
+        _selectedStudentId = studentId;
+        _invoices = invs;
+        _selectedInvoiceId = openInv?.id;
+        _amountCtrl.text = openInv != null ? openInv.balanceAmount.toStringAsFixed(2) : '0';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Failed to load invoices: $e');
+    }
   }
 
   Future<void> _collectPayment() async {
-    final netPayable = _tuitionDue + _transportDue - _concession;
-    final notifier = ref.read(appSessionProvider.notifier);
     final session = ref.read(appSessionProvider);
     if (session.isOffline) {
       setState(() => _statusMsg = 'Blocked: Official fee receipts require a live server connection.');
       return;
     }
-    if (session.isDemoMode || notifier.client == null) {
+    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0;
+    if (amount <= 0) {
+      setState(() => _statusMsg = 'Enter a positive payment amount.');
+      return;
+    }
+    if (!_isLive) {
       setState(() {
+        _lastPaymentId = 'demo-pay';
         _lastReceiptId = 'demo-rcp';
         _lastReceiptNo = 'RCP-2026-00001';
-        _statusMsg = 'Collected ${formatInr(netPayable)} via $_method. Receipt: $_lastReceiptNo (demo).';
+        _statusMsg = 'Collected ${formatInr(amount)} via $_method. Receipt: $_lastReceiptNo (demo).';
       });
       return;
     }
-    setState(() => _statusMsg = 'Select an open student invoice from the live API to post payment.');
+    if (_selectedStudentId == null || _selectedInvoiceId == null) {
+      setState(() => _statusMsg = 'Select a student with an open invoice first.');
+      return;
+    }
+    final openSessionId = _cashSessions.where((c) => c['closedAtUtc'] == null).firstOrNull?['id']?.toString();
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.recordPayment({
+        'studentId': _selectedStudentId,
+        'method': _methodToInt[_method] ?? 0,
+        'amount': amount,
+        'externalReference': _refCtrl.text.trim().isEmpty ? null : _refCtrl.text.trim(),
+        'cashSessionId': openSessionId,
+        'allocations': [
+          {'invoiceId': _selectedInvoiceId, 'amount': amount},
+        ],
+      });
+      _refCtrl.clear();
+      setState(() {
+        _lastPaymentId = res['paymentId']?.toString();
+        _lastReceiptId = res['receiptId']?.toString();
+        _lastReceiptNo = res['receiptNumber']?.toString();
+        _statusMsg = 'Posted ${formatInr(amount)} via $_method. Receipt: $_lastReceiptNo';
+      });
+      await _loadAll();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Payment failed: $e');
+    }
   }
 
   Future<void> _downloadReceiptPdf({bool copy = false}) async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null || _lastReceiptId == null) {
+    if (!_isLive || _lastReceiptId == null) {
       setState(() => _statusMsg = 'Receipt $_lastReceiptNo PDF prepared (${copy ? 'COPY watermark' : 'Original'}, demo).');
       return;
     }
     try {
-      final bytes = await notifier.client!.downloadReceiptPdf(_lastReceiptId!);
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReceiptPdf(_lastReceiptId!);
       final saved = await saveExportBytes(
         fileName: '${_lastReceiptNo ?? 'receipt'}${copy ? '-COPY' : ''}.pdf',
         bytes: bytes,
@@ -91,11 +207,249 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  Future<void> _reverseLastPayment() async {
+    if (_lastPaymentId == null) return;
+    final reasonCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Reverse Receipt $_lastReceiptNo'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('Posts an immutable mirror reversal journal. Original entry is never deleted.'),
+            const SizedBox(height: 8),
+            TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(style: FilledButton.styleFrom(backgroundColor: OmegaTheme.dangerRed), onPressed: () => Navigator.pop(ctx, true), child: const Text('Reverse')),
+        ],
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (ok != true || reason.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Posted mirror reversal for $_lastReceiptNo ($reason, demo).');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.reversePayment(_lastPaymentId!, reason);
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Mirror reversal posted for $_lastReceiptNo.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Reversal failed: $e');
+    }
+  }
+
+  Future<void> _addFeeHeadDialog() async {
+    final codeCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Add Fee Head'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. LAB)')),
+            const SizedBox(height: 8),
+            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. Science Lab Fee)')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create')),
+        ],
+      ),
+    );
+    final code = codeCtrl.text.trim();
+    final name = nameCtrl.text.trim();
+    codeCtrl.dispose();
+    nameCtrl.dispose();
+    if (ok != true || code.isEmpty || name.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _feeHeads = [..._feeHeads, {'id': 'fh-${_feeHeads.length + 1}', 'code': code, 'name': name}];
+        _statusMsg = 'Created fee head $code (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createFeeHead(code: code, name: name);
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Created fee head $code.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Failed: $e');
+    }
+  }
+
+  Future<void> _runInvoicesDialog() async {
+    if (_isLive && (_feePlans.isEmpty || _academicYears.isEmpty)) {
+      setState(() => _statusMsg = 'Create a fee plan and academic year first.');
+      return;
+    }
+    final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
+    final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 15)).toIso8601String().substring(0, 10));
+    String? planId = _feePlans.isNotEmpty ? _feePlans.first['id'].toString() : null;
+    String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
+    bool previewOnly = true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('Run Monthly Invoice Batch'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_academicYears.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: yearId,
+                    decoration: const InputDecoration(labelText: 'Academic Year'),
+                    items: _academicYears.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
+                    onChanged: (v) => setModal(() => yearId = v),
+                  ),
+                if (_feePlans.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: planId,
+                    decoration: const InputDecoration(labelText: 'Fee Plan'),
+                    items: _feePlans.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text('${p['name']}'))).toList(),
+                    onChanged: (v) => setModal(() => planId = v),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (YYYY-MM)')),
+                const SizedBox(height: 8),
+                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Preview Only (dry run)'),
+                  value: previewOnly,
+                  onChanged: (v) => setModal(() => previewOnly = v ?? true),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(previewOnly ? 'Preview Run' : 'Post Invoices')),
+          ],
+        ),
+      ),
+    );
+    final period = periodCtrl.text.trim();
+    final due = dueCtrl.text.trim();
+    periodCtrl.dispose();
+    dueCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Invoice run for $period (${previewOnly ? 'preview' : 'posted'}, demo).');
+      return;
+    }
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.runInvoiceBatch({
+        'academicYearId': yearId,
+        'feePlanId': planId,
+        'billingPeriod': period,
+        'dueDate': due,
+        'previewOnly': previewOnly,
+      });
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Invoice run: created ${res['createdInvoices'] ?? res['eligibleStudents'] ?? 0} invoice(s).');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Invoice run failed: $e');
+    }
+  }
+
+  Future<void> _openCashSessionDialog() async {
+    final openCtrl = TextEditingController(text: '2000');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Open Cashier Cash Session'),
+        content: TextField(controller: openCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Opening Cash (INR)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open')),
+        ],
+      ),
+    );
+    final val = double.tryParse(openCtrl.text.trim()) ?? 0;
+    openCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _cashSessions = [{'id': 'cs-demo', 'openingCash': val, 'status': 'Open'}, ..._cashSessions];
+        _statusMsg = 'Opened cash session with ${formatInr(val)} (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.openCashSession(val);
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Opened cash session (${formatInr(val)}).');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Open session failed: $e');
+    }
+  }
+
+  Future<void> _closeCashSessionDialog(String sessionId) async {
+    final countedCtrl = TextEditingController(text: '0');
+    final notesCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Close & Reconcile Cash Session'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(controller: countedCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Physical Counted Cash (INR)')),
+            const SizedBox(height: 8),
+            TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Close Session')),
+        ],
+      ),
+    );
+    final counted = double.tryParse(countedCtrl.text.trim()) ?? 0;
+    final notes = notesCtrl.text.trim();
+    countedCtrl.dispose();
+    notesCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Closed cash session with ${formatInr(counted)} (demo).');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.closeCashSession(sessionId, counted, notes: notes.isEmpty ? null : notes);
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Cash session reconciled and closed.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Close failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final netPayable = _tuitionDue + _transportDue - _concession;
     final totalDebit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['debit'] as num?) ?? 0));
     final totalCredit = _trialBalanceRows.fold<num>(0, (a, r) => a + ((r['credit'] as num?) ?? 0));
+    final safeStudentId = _students.any((s) => s.id == _selectedStudentId)
+        ? _selectedStudentId
+        : (_students.isNotEmpty ? _students.first.id : null);
+    final safeInvoiceId = _invoices.any((i) => i.id == _selectedInvoiceId)
+        ? _selectedInvoiceId
+        : (_invoices.isNotEmpty ? _invoices.first.id : null);
+    final activeInv = _invoices.where((i) => i.id == safeInvoiceId).firstOrNull;
 
     return DefaultTabController(
       length: 3,
@@ -114,6 +468,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   level: _isBalanced ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
                   label: _isBalanced ? 'Ledger Balanced' : 'Ledger Imbalance!',
                 ),
+                OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
               ],
             ),
             const SizedBox(height: 10),
@@ -142,19 +497,80 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Text('Student: ADM-2026-00001 • Thoiba Singh (Demo)', style: TextStyle(fontWeight: FontWeight.w700)),
-                              const Divider(height: 18),
-                              _FeeRow(label: 'Tuition Fee (2026-04)', amount: _tuitionDue),
-                              _FeeRow(label: 'Transport Fee (2026-04)', amount: _transportDue),
-                              _FeeRow(label: 'Approved Concession', amount: -_concession),
-                              const Divider(height: 18),
-                              _FeeRow(label: 'Net Payable', amount: netPayable, bold: true),
+                              if (_students.isNotEmpty)
+                                DropdownButtonFormField<String>(
+                                  isExpanded: true,
+                                  initialValue: safeStudentId,
+                                  decoration: const InputDecoration(labelText: 'Select Student'),
+                                  items: _students
+                                      .map((s) => DropdownMenuItem(value: s.id, child: Text('${s.admissionNumber} • ${s.fullName}', overflow: TextOverflow.ellipsis)))
+                                      .toList(),
+                                  onChanged: (v) {
+                                    if (v != null) _loadStudentInvoices(v);
+                                  },
+                                ),
+                              const SizedBox(height: 10),
+                              if (_invoices.isNotEmpty)
+                                DropdownButtonFormField<String>(
+                                  isExpanded: true,
+                                  initialValue: safeInvoiceId,
+                                  decoration: const InputDecoration(labelText: 'Open Invoice'),
+                                  items: _invoices
+                                      .map((i) => DropdownMenuItem(
+                                            value: i.id,
+                                            child: Text('${i.invoiceNumber} (${i.billingPeriod}) • Bal ${formatInr(i.balanceAmount)} [${i.status}]',
+                                                overflow: TextOverflow.ellipsis),
+                                          ))
+                                      .toList(),
+                                  onChanged: (v) {
+                                    final inv = _invoices.where((x) => x.id == v).firstOrNull;
+                                    setState(() {
+                                      _selectedInvoiceId = v;
+                                      if (inv != null) _amountCtrl.text = inv.balanceAmount.toStringAsFixed(2);
+                                    });
+                                  },
+                                )
+                              else
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: Text('No invoices found for the selected student.'),
+                                ),
+                              if (activeInv != null) ...[
+                                const Divider(height: 18),
+                                _FeeRow(label: 'Invoice Total', amount: activeInv.totalAmount),
+                                _FeeRow(label: 'Approved Concession', amount: -activeInv.concessionAmount),
+                                _FeeRow(label: 'Already Paid', amount: -activeInv.paidAmount),
+                                const Divider(height: 12),
+                                _FeeRow(label: 'Balance Due', amount: activeInv.balanceAmount, bold: true),
+                              ],
                               const SizedBox(height: 12),
                               Wrap(
+                                spacing: 12,
+                                runSpacing: 10,
+                                children: [
+                                  SizedBox(
+                                    width: 180,
+                                    child: TextField(
+                                      controller: _amountCtrl,
+                                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: const InputDecoration(labelText: 'Payment Amount (INR)'),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 240,
+                                    child: TextField(
+                                      controller: _refCtrl,
+                                      decoration: const InputDecoration(labelText: 'UPI / Bank Ref (optional)'),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              Wrap(
                                 spacing: 8,
-                                children: ['Cash', 'UPI', 'Bank Transfer']
+                                children: ['Cash', 'UPI', 'BankTransfer']
                                     .map((m) => ChoiceChip(
-                                          label: Text(m),
+                                          label: Text(m == 'BankTransfer' ? 'Bank Transfer' : m),
                                           selected: _method == m,
                                           onSelected: (_) => setState(() => _method = m),
                                         ))
@@ -171,10 +587,21 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                     label: const Text('Collect & Issue Receipt'),
                                   ),
                                   OutlinedButton.icon(
+                                    onPressed: _lastReceiptNo == null ? null : () => _downloadReceiptPdf(copy: false),
+                                    icon: const Icon(Icons.picture_as_pdf_outlined),
+                                    label: const Text('Original PDF'),
+                                  ),
+                                  OutlinedButton.icon(
                                     onPressed: _lastReceiptNo == null ? null : () => _downloadReceiptPdf(copy: true),
                                     icon: const Icon(Icons.print_outlined),
                                     label: const Text('Reprint COPY PDF'),
                                   ),
+                                  if (_lastPaymentId != null)
+                                    TextButton.icon(
+                                      onPressed: _reverseLastPayment,
+                                      icon: const Icon(Icons.undo, color: OmegaTheme.dangerRed),
+                                      label: const Text('Reverse', style: TextStyle(color: OmegaTheme.dangerRed)),
+                                    ),
                                 ],
                               ),
                             ],
@@ -189,10 +616,45 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const ListTile(title: Text('Configured Fee Heads', style: TextStyle(fontWeight: FontWeight.w700))),
+                            ListTile(
+                              title: const Text('Configured Fee Heads & Invoice Runs', style: TextStyle(fontWeight: FontWeight.w700)),
+                              trailing: Wrap(
+                                spacing: 8,
+                                children: [
+                                  OutlinedButton.icon(onPressed: _addFeeHeadDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Head')),
+                                  FilledButton.icon(onPressed: _runInvoicesDialog, icon: const Icon(Icons.playlist_add_check, size: 16), label: const Text('Run Invoices')),
+                                ],
+                              ),
+                            ),
                             ..._feeHeads.map((h) => ListTile(
+                                  dense: true,
                                   leading: const Icon(Icons.label_outline),
                                   title: Text('${h['code']} • ${h['name']}'),
+                                )),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const ListTile(title: Text('Concessions Queue', style: TextStyle(fontWeight: FontWeight.w700))),
+                            if (_concessions.isEmpty)
+                              const Padding(padding: EdgeInsets.all(14), child: Text('No concession requests.')),
+                            ..._concessions.map((c) => ListTile(
+                                  dense: true,
+                                  title: Text('${c['reason']}'),
+                                  subtitle: Text('Status: ${c['status']}'),
+                                  trailing: c['status'] == 0 || c['status'] == 'Pending'
+                                      ? OutlinedButton(
+                                          onPressed: () async {
+                                            await ref.read(appSessionProvider.notifier).client!.approveConcession(c['id'].toString());
+                                            await _loadAll();
+                                          },
+                                          child: const Text('Approve'),
+                                        )
+                                      : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: '${c['status']}'),
                                 )),
                           ],
                         ),
@@ -229,6 +691,66 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               ]),
                             ],
                           ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ListTile(
+                              title: const Text('Cash Sessions & Day-End Close', style: TextStyle(fontWeight: FontWeight.w700)),
+                              trailing: OutlinedButton.icon(onPressed: _openCashSessionDialog, icon: const Icon(Icons.point_of_sale, size: 16), label: const Text('Open Session')),
+                            ),
+                            if (_cashSessions.isEmpty)
+                              const Padding(padding: EdgeInsets.all(14), child: Text('No cash sessions recorded.')),
+                            ..._cashSessions.map((cs) {
+                              final isOpen = cs['closedAtUtc'] == null && cs['status'] != 'Closed';
+                              return ListTile(
+                                dense: true,
+                                title: Text('Opening: ${formatInr((cs['openingCash'] as num?) ?? 0)}'),
+                                subtitle: Text(isOpen ? 'Open' : 'Closed • Variance: ${formatInr((cs['varianceAmount'] as num?) ?? 0)}'),
+                                trailing: isOpen
+                                    ? OutlinedButton(onPressed: () => _closeCashSessionDialog(cs['id'].toString()), child: const Text('Close'))
+                                    : const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Closed'),
+                              );
+                            }),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const ListTile(title: Text('Fiscal Periods', style: TextStyle(fontWeight: FontWeight.w700))),
+                            if (_fiscalPeriods.isEmpty)
+                              const Padding(padding: EdgeInsets.all(14), child: Text('Fiscal period auto-created on first posting.')),
+                            ..._fiscalPeriods.map((fp) {
+                              final locked = fp['isLocked'] == true;
+                              return ListTile(
+                                dense: true,
+                                title: Text('${fp['name']}'),
+                                subtitle: Text('${fp['startDate']} → ${fp['endDate']}'),
+                                trailing: locked
+                                    ? const StatusIndicatorBadge(level: OmegaHealthLevel.maintenance, label: 'Locked')
+                                    : TextButton(
+                                        onPressed: () async {
+                                          final ok = await confirmDestructiveDialog(
+                                            context,
+                                            title: 'Lock Fiscal Period',
+                                            message: 'Lock ${fp['name']}? No further journals can be posted into it.',
+                                            confirmLabel: 'Lock Period',
+                                          );
+                                          if (!ok || !mounted || !_isLive) return;
+                                          await ref.read(appSessionProvider.notifier).client!.lockFiscalPeriod(fp['id'].toString());
+                                          await _loadAll();
+                                        },
+                                        child: const Text('Lock', style: TextStyle(color: OmegaTheme.dangerRed)),
+                                      ),
+                              );
+                            }),
+                          ],
                         ),
                       ),
                     ],

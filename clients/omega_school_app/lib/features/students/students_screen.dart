@@ -20,12 +20,15 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     StudentSummary(id: 'demo-2', admissionNumber: 'ADM-2026-00002', fullName: 'Linthoi Devi (Demo)', localScriptName: 'লিনথোই দেবী', meiteiMayekName: 'ꯂꯤꯟꯊꯣꯏ ꯗꯦꯕꯤ'),
     StudentSummary(id: 'demo-3', admissionNumber: 'ADM-2026-00003', fullName: 'Aarav Sharma (Demo)', localScriptName: 'आरव शर्मा'),
   ];
+  List<Map<String, dynamic>> _years = [];
+  List<Map<String, dynamic>> _grades = [];
+  List<Map<String, dynamic>> _sections = [];
   String? _statusMsg;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _search());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initLoad());
   }
 
   @override
@@ -34,25 +37,309 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     super.dispose();
   }
 
-  Future<void> _search() async {
+  bool get _isLive {
     final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  Future<void> _initLoad() async {
+    if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
     try {
-      final res = await notifier.client!.getStudents(search: _searchCtrl.text.trim());
+      final years = await client.getAcademicYears();
+      final grades = await client.getGradeLevels();
+      final sections = await client.getSections();
+      if (mounted) {
+        setState(() {
+          _years = years;
+          _grades = grades;
+          _sections = sections;
+        });
+      }
+    } catch (_) {}
+    await _search();
+  }
+
+  Future<void> _search() async {
+    if (!_isLive) return;
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.getStudents(search: _searchCtrl.text.trim(), pageSize: 100);
       if (mounted) setState(() => _students = res);
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Search failed: $e');
     }
   }
 
+  Future<void> _addStudentDialog() async {
+    final nameCtrl = TextEditingController();
+    final localCtrl = TextEditingController();
+    final mayekCtrl = TextEditingController();
+    final dobCtrl = TextEditingController(text: '2014-05-10');
+    final rollCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    final guardianCtrl = TextEditingController();
+    String gender = 'Female';
+    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+    String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
+    String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('Add Student Directly'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
+                  const SizedBox(height: 8),
+                  TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (Hindi / Bengali)')),
+                  const SizedBox(height: 8),
+                  TextField(controller: mayekCtrl, decoration: const InputDecoration(labelText: 'Meitei Mayek Name')),
+                  const SizedBox(height: 8),
+                  TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: gender,
+                    decoration: const InputDecoration(labelText: 'Gender'),
+                    items: ['Female', 'Male', 'Other'].map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                    onChanged: (v) => setModal(() => gender = v ?? 'Female'),
+                  ),
+                  if (_years.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: yearId,
+                      decoration: const InputDecoration(labelText: 'Academic Year'),
+                      items: _years.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
+                      onChanged: (v) => setModal(() => yearId = v),
+                    ),
+                  ],
+                  if (_grades.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: gradeId,
+                      decoration: const InputDecoration(labelText: 'Grade Level'),
+                      items: _grades.map((g) => DropdownMenuItem(value: g['id'].toString(), child: Text('${g['code']} • ${g['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => gradeId = v),
+                    ),
+                  ],
+                  if (_sections.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: sectionId,
+                      decoration: const InputDecoration(labelText: 'Section'),
+                      items: _sections.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('Section ${s['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => sectionId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(controller: rollCtrl, decoration: const InputDecoration(labelText: 'Roll Number')),
+                  const SizedBox(height: 8),
+                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Emergency Phone')),
+                  const SizedBox(height: 8),
+                  TextField(controller: guardianCtrl, decoration: const InputDecoration(labelText: 'Guardian Name (optional)')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Enrol Student')),
+          ],
+        ),
+      ),
+    );
+    final payload = {
+      'fullName': nameCtrl.text.trim(),
+      'localScriptName': localCtrl.text.trim().isEmpty ? null : localCtrl.text.trim(),
+      'meiteiMayekName': mayekCtrl.text.trim().isEmpty ? null : mayekCtrl.text.trim(),
+      'dateOfBirth': dobCtrl.text.trim(),
+      'gender': gender,
+      'academicYearId': yearId,
+      'gradeLevelId': gradeId,
+      'sectionId': sectionId,
+      'rollNumber': rollCtrl.text.trim().isEmpty ? null : rollCtrl.text.trim(),
+      'emergencyPhone': phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
+      'guardianName': guardianCtrl.text.trim().isEmpty ? null : guardianCtrl.text.trim(),
+    };
+    nameCtrl.dispose();
+    localCtrl.dispose();
+    mayekCtrl.dispose();
+    dobCtrl.dispose();
+    rollCtrl.dispose();
+    phoneCtrl.dispose();
+    guardianCtrl.dispose();
+
+    if (ok != true || (payload['fullName'] as String).isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _students = [
+          StudentSummary(
+            id: 'demo-${_students.length + 1}',
+            admissionNumber: 'ADM-2026-0000${_students.length + 1}',
+            fullName: payload['fullName'] as String,
+            localScriptName: payload['localScriptName'],
+            meiteiMayekName: payload['meiteiMayekName'],
+          ),
+          ..._students,
+        ];
+        _statusMsg = 'Enrolled ${payload['fullName']} (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createStudent(payload);
+      await _search();
+      if (mounted) setState(() => _statusMsg = 'Student ${payload['fullName']} enrolled.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Enrol failed: $e');
+    }
+  }
+
+  Future<void> _openStudentProfile(StudentSummary s) async {
+    Map<String, dynamic> detail = {
+      'fullName': s.fullName,
+      'admissionNumber': s.admissionNumber,
+      'status': s.status,
+      'enrolments': const [],
+      'guardianLinks': const [],
+    };
+    if (_isLive) {
+      try {
+        detail = await ref.read(appSessionProvider.notifier).client!.getStudentDetail(s.id);
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Load profile failed: $e');
+        return;
+      }
+    }
+    if (!mounted) return;
+    final guardianNameCtrl = TextEditingController();
+    final guardianPhoneCtrl = TextEditingController();
+    String relationship = 'Parent';
+    String? transferSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+    final enrolments = (detail['enrolments'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final links = (detail['guardianLinks'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('${s.admissionNumber} • ${s.fullName}'),
+          content: SizedBox(
+            width: 500,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('Status: ${s.status} • Scripts: ${[s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' / ')}'),
+                  const Divider(height: 18),
+                  const Text('Guardians', style: TextStyle(fontWeight: FontWeight.w700)),
+                  if (links.isEmpty) const Text('No linked guardians yet.', style: TextStyle(fontSize: 12)),
+                  ...links.map((l) => ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(l['guardian']?['fullName']?.toString() ?? 'Guardian'),
+                        subtitle: Text('${l['relationship']} • ${l['guardian']?['phone'] ?? ''}'),
+                      )),
+                  const SizedBox(height: 8),
+                  TextField(controller: guardianNameCtrl, decoration: const InputDecoration(labelText: 'New Guardian Name')),
+                  const SizedBox(height: 6),
+                  TextField(controller: guardianPhoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                  const SizedBox(height: 6),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: relationship,
+                    decoration: const InputDecoration(labelText: 'Relationship'),
+                    items: ['Parent', 'Mother', 'Father', 'Guardian'].map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
+                    onChanged: (v) => setModal(() => relationship = v ?? 'Parent'),
+                  ),
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final gName = guardianNameCtrl.text.trim();
+                        if (gName.isEmpty) return;
+                        if (_isLive) {
+                          final client = ref.read(appSessionProvider.notifier).client!;
+                          final g = await client.createGuardian({'fullName': gName, 'phone': guardianPhoneCtrl.text.trim()});
+                          await client.linkGuardian(g['id'].toString(), {
+                            'studentId': s.id,
+                            'relationship': relationship,
+                            'isPrimary': links.isEmpty,
+                            'isEmergencyContact': true,
+                          });
+                        }
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        if (mounted) setState(() => _statusMsg = 'Linked guardian $gName to ${s.admissionNumber}.');
+                      },
+                      icon: const Icon(Icons.link, size: 16),
+                      label: const Text('Link Guardian'),
+                    ),
+                  ),
+                  if (enrolments.isNotEmpty && _sections.isNotEmpty) ...[
+                    const Divider(height: 18),
+                    const Text('Transfer Active Section', style: TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: transferSectionId,
+                      decoration: const InputDecoration(labelText: 'Target Section'),
+                      items: _sections.map((sec) => DropdownMenuItem(value: sec['id'].toString(), child: Text('Section ${sec['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => transferSectionId = v),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final targetSec = _sections.firstWhere((x) => x['id'].toString() == transferSectionId, orElse: () => _sections.first);
+                          if (_isLive) {
+                            await ref.read(appSessionProvider.notifier).client!.transferEnrolment(enrolments.first['id'].toString(), {
+                              'targetGradeLevelId': targetSec['gradeLevelId'],
+                              'targetSectionId': targetSec['id'],
+                              'effectiveDate': DateTime.now().toIso8601String().substring(0, 10),
+                              'reason': 'Office section transfer',
+                            });
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) setState(() => _statusMsg = 'Transferred ${s.admissionNumber} to Section ${targetSec['name']}.');
+                        },
+                        icon: const Icon(Icons.swap_horiz, size: 16),
+                        label: const Text('Transfer Section'),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton.icon(onPressed: () => _downloadIdCard(s), icon: const Icon(Icons.badge_outlined, size: 16), label: const Text('ID Card PDF')),
+            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+          ],
+        ),
+      ),
+    );
+    guardianNameCtrl.dispose();
+    guardianPhoneCtrl.dispose();
+  }
+
   Future<void> _downloadIdCard(StudentSummary s) async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+    if (!_isLive) {
       setState(() => _statusMsg = 'CR80 ID Card PDF generated for ${s.admissionNumber} (85.60×53.98 mm, demo).');
       return;
     }
     try {
-      final bytes = await notifier.client!.downloadIdCardPdf(s.id);
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadIdCardPdf(s.id);
       final saved = await saveExportBytes(fileName: 'IDCard-${s.admissionNumber}.pdf', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
@@ -61,24 +348,58 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   }
 
   Future<void> _confirmWithdraw(StudentSummary s) async {
-    final ok = await confirmDestructiveDialog(
-      context,
-      title: 'Withdraw Student & Issue TC',
-      message: 'Withdraw ${s.fullName} (${s.admissionNumber})? Historical enrolments are preserved.',
-      confirmLabel: 'Withdraw & Issue TC',
+    final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
+    final reasonCtrl = TextEditingController();
+    String? errText;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('Withdraw ${s.admissionNumber} & Issue TC'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Historical enrolments for ${s.fullName} are preserved permanently.'),
+                const SizedBox(height: 10),
+                TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Withdrawal Date (YYYY-MM-DD)')),
+                const SizedBox(height: 8),
+                TextField(controller: reasonCtrl, decoration: InputDecoration(labelText: 'Reason for Withdrawal *', errorText: errText)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: OmegaTheme.dangerRed),
+              onPressed: () {
+                if (reasonCtrl.text.trim().isEmpty) {
+                  setModal(() => errText = 'Please enter a withdrawal reason.');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Withdraw & Issue TC'),
+            ),
+          ],
+        ),
+      ),
     );
-    if (!ok || !mounted) return;
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
-      setState(() => _statusMsg = 'Issued Transfer Certificate TC-2026-0001 (demo).');
+    final wDate = dateCtrl.text.trim();
+    final wReason = reasonCtrl.text.trim();
+    dateCtrl.dispose();
+    reasonCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Issued Transfer Certificate TC-2026-0001 ($wReason, demo).');
       return;
     }
     try {
-      final res = await notifier.client!.withdrawStudent(
-        s.id,
-        withdrawalDate: DateTime.now().toIso8601String().substring(0, 10),
-        reason: 'Parent requested transfer',
-      );
+      final res = await ref.read(appSessionProvider.notifier).client!.withdrawStudent(
+            s.id,
+            withdrawalDate: wDate,
+            reason: wReason,
+          );
       await _search();
       if (mounted) setState(() => _statusMsg = 'Withdrawn. TC Number: ${res['tcNumber']}');
     } catch (e) {
@@ -98,16 +419,24 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text('Student Register & Guardians', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-            SizedBox(
-              width: 280,
-              child: TextField(
-                controller: _searchCtrl,
-                onSubmitted: (_) => _search(),
-                decoration: InputDecoration(
-                  hintText: 'Search name / ADM / script...',
-                  suffixIcon: IconButton(icon: const Icon(Icons.search), onPressed: _search),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SizedBox(
+                  width: 240,
+                  child: TextField(
+                    controller: _searchCtrl,
+                    onSubmitted: (_) => _search(),
+                    decoration: InputDecoration(
+                      hintText: 'Search name / ADM / script...',
+                      suffixIcon: IconButton(icon: const Icon(Icons.search), onPressed: _search),
+                    ),
+                  ),
                 ),
-              ),
+                FilledButton.icon(onPressed: _addStudentDialog, icon: const Icon(Icons.person_add), label: const Text('Add Student')),
+              ],
             ),
           ],
         ),
@@ -118,26 +447,29 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
         const SizedBox(height: 12),
         Card(
           child: Column(
-            children: _students.map((s) => ListTile(
-                  leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-                  title: Text('${s.admissionNumber} • ${s.fullName}'),
-                  subtitle: Text([s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' • ')),
-                  trailing: Wrap(
-                    spacing: 4,
-                    children: [
-                      IconButton(
-                        tooltip: 'CR80 ID Card PDF',
-                        icon: const Icon(Icons.badge_outlined),
-                        onPressed: () => _downloadIdCard(s),
+            children: _students
+                .map((s) => ListTile(
+                      onTap: () => _openStudentProfile(s),
+                      leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+                      title: Text('${s.admissionNumber} • ${s.fullName}'),
+                      subtitle: Text([s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' • ')),
+                      trailing: Wrap(
+                        spacing: 4,
+                        children: [
+                          IconButton(
+                            tooltip: 'CR80 ID Card PDF',
+                            icon: const Icon(Icons.badge_outlined),
+                            onPressed: () => _downloadIdCard(s),
+                          ),
+                          IconButton(
+                            tooltip: 'Withdraw / TC',
+                            icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
+                            onPressed: () => _confirmWithdraw(s),
+                          ),
+                        ],
                       ),
-                      IconButton(
-                        tooltip: 'Withdraw / TC',
-                        icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
-                        onPressed: () => _confirmWithdraw(s),
-                      ),
-                    ],
-                  ),
-                )).toList(),
+                    ))
+                .toList(),
           ),
         ),
       ],

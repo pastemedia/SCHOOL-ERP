@@ -395,6 +395,22 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        Card(
+          child: ExpansionTile(
+            leading: const Icon(Icons.bug_report_outlined),
+            title: const Text('Diagnostics & Offline Simulation', style: TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('For testing offline queues without disconnecting Wi-Fi.'),
+            children: [
+              SwitchListTile(
+                title: const Text('Simulate Offline Mode'),
+                subtitle: const Text('Blocks official receipts and routes attendance drafts to the local queue.'),
+                value: ref.watch(appSessionProvider).isOffline,
+                onChanged: (v) => ref.read(appSessionProvider.notifier).setOfflineMode(v),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

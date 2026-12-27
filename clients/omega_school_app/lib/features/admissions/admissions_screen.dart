@@ -16,6 +16,9 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
     {'id': 'a-1', 'applicationNumber': 'APP-2026-00001', 'applicant': {'fullName': 'Tomba Meitei (Demo)', 'guardianName': 'Ibobi Meitei'}, 'status': 'Applied'},
     {'id': 'a-2', 'applicationNumber': 'APP-2026-00002', 'applicant': {'fullName': 'Ananya Das (Demo)', 'guardianName': 'Suman Das'}, 'status': 'Approved'},
   ];
+  List<Map<String, dynamic>> _years = [];
+  List<Map<String, dynamic>> _grades = [];
+  List<Map<String, dynamic>> _sections = [];
   String? _statusMsg;
 
   @override
@@ -24,14 +27,146 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  Future<void> _load() async {
+  bool get _isLive {
     final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  Future<void> _load() async {
+    if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
     try {
-      final list = await notifier.client!.getApplications();
-      if (mounted) setState(() => _apps = list);
+      final list = await client.getApplications();
+      final years = await client.getAcademicYears();
+      final grades = await client.getGradeLevels();
+      final sections = await client.getSections();
+      if (!mounted) return;
+      setState(() {
+        _apps = list;
+        _years = years;
+        _grades = grades;
+        _sections = sections;
+      });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+    }
+  }
+
+  Future<void> _newWalkInDialog() async {
+    final fullNameCtrl = TextEditingController();
+    final localCtrl = TextEditingController();
+    final dobCtrl = TextEditingController(text: '2014-05-10');
+    final guardianCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    String gender = 'Female';
+    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+    String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('New Walk-In Application'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: fullNameCtrl, decoration: const InputDecoration(labelText: 'Applicant Full Name *')),
+                  const SizedBox(height: 8),
+                  TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (optional)')),
+                  const SizedBox(height: 8),
+                  TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: gender,
+                    decoration: const InputDecoration(labelText: 'Gender'),
+                    items: ['Female', 'Male', 'Other'].map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                    onChanged: (v) => setModal(() => gender = v ?? 'Female'),
+                  ),
+                  if (_years.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: yearId,
+                      decoration: const InputDecoration(labelText: 'Academic Year'),
+                      items: _years.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
+                      onChanged: (v) => setModal(() => yearId = v),
+                    ),
+                  ],
+                  if (_grades.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: gradeId,
+                      decoration: const InputDecoration(labelText: 'Target Grade'),
+                      items: _grades.map((g) => DropdownMenuItem(value: g['id'].toString(), child: Text('${g['code']} • ${g['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => gradeId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(controller: guardianCtrl, decoration: const InputDecoration(labelText: 'Guardian Name *')),
+                  const SizedBox(height: 8),
+                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit')),
+          ],
+        ),
+      ),
+    );
+    final fullName = fullNameCtrl.text.trim();
+    final localName = localCtrl.text.trim();
+    final dob = dobCtrl.text.trim();
+    final guardian = guardianCtrl.text.trim();
+    final phone = phoneCtrl.text.trim();
+    fullNameCtrl.dispose();
+    localCtrl.dispose();
+    dobCtrl.dispose();
+    guardianCtrl.dispose();
+    phoneCtrl.dispose();
+
+    if (ok != true || fullName.isEmpty || guardian.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _apps = [
+          {
+            'id': 'a-${_apps.length + 1}',
+            'applicationNumber': 'APP-2026-0000${_apps.length + 1}',
+            'applicant': {'fullName': fullName, 'guardianName': guardian},
+            'status': 'Applied',
+          },
+          ..._apps,
+        ];
+        _statusMsg = 'Walk-in application created for $fullName (demo).';
+      });
+      return;
+    }
+    if (yearId == null || gradeId == null) {
+      setState(() => _statusMsg = 'Configure an academic year and grade level first.');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createApplication({
+        'academicYearId': yearId,
+        'targetGradeLevelId': gradeId,
+        'fullName': fullName,
+        'localScriptName': localName.isEmpty ? null : localName,
+        'dateOfBirth': dob,
+        'gender': gender,
+        'guardianName': guardian,
+        'guardianPhone': phone.isEmpty ? null : phone,
+      });
+      await _load();
+      if (mounted) setState(() => _statusMsg = 'Application created for $fullName.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create failed: $e');
     }
   }
 
@@ -61,8 +196,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                   const SizedBox(height: 10),
                   FilledButton.icon(
                     onPressed: () async {
-                      final notifier = ref.read(appSessionProvider.notifier);
-                      if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+                      if (!_isLive) {
                         setModal(() => preview = {
                               'id': 'demo-batch',
                               'totalRows': 1,
@@ -72,7 +206,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                             });
                         return;
                       }
-                      final res = await notifier.client!.previewCsvImport(csvCtrl.text);
+                      final res = await ref.read(appSessionProvider.notifier).client!.previewCsvImport(csvCtrl.text);
                       setModal(() => preview = res);
                     },
                     icon: const Icon(Icons.preview_outlined),
@@ -85,9 +219,8 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       onPressed: () async {
-                        final notifier = ref.read(appSessionProvider.notifier);
-                        if (!ref.read(appSessionProvider).isDemoMode && notifier.client != null) {
-                          await notifier.client!.commitCsvImport(preview!['id'].toString());
+                        if (_isLive) {
+                          await ref.read(appSessionProvider.notifier).client!.commitCsvImport(preview!['id'].toString());
                           await _load();
                         }
                         if (ctx.mounted) Navigator.pop(ctx);
@@ -105,19 +238,59 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
         ),
       ),
     );
+    csvCtrl.dispose();
   }
 
-  Future<void> _approve(String id) async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+  Future<void> _approveAndEnrol(String id, String name) async {
+    String? selectedSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+    final notesCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('Approve & Enrol — $name'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_sections.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    isExpanded: true,
+                    initialValue: selectedSectionId,
+                    decoration: const InputDecoration(labelText: 'Target Section (optional)'),
+                    items: _sections
+                        .map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('Section ${s['name']} (Cap ${s['capacity'] ?? 40})')))
+                        .toList(),
+                    onChanged: (v) => setModal(() => selectedSectionId = v),
+                  ),
+                const SizedBox(height: 8),
+                TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Decision Notes (optional)')),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Approve & Enrol')),
+          ],
+        ),
+      ),
+    );
+    final notes = notesCtrl.text.trim();
+    notesCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
       setState(() {
-        _apps = _apps.map((a) => a['id'] == id ? {...a, 'status': 'Admitted'} : a).toList();
-        _statusMsg = 'Application approved (demo mode).';
+        _apps = _apps.map((a) => a['id'] == id ? {...a, 'status': 'Enrolled'} : a).toList();
+        _statusMsg = 'Application approved & enrolled (demo mode).';
       });
       return;
     }
     try {
-      await notifier.client!.approveApplication(id);
+      await ref.read(appSessionProvider.notifier).client!.approveApplication(
+            id,
+            targetSectionId: selectedSectionId,
+            notes: notes.isEmpty ? null : notes,
+          );
       await _load();
       if (mounted) setState(() => _statusMsg = 'Application approved on server.');
     } catch (e) {
@@ -137,7 +310,14 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text('Admissions & CSV Staging', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-            FilledButton.icon(onPressed: _openCsvPreviewSheet, icon: const Icon(Icons.upload_file), label: const Text('CSV Import Preview')),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(onPressed: _newWalkInDialog, icon: const Icon(Icons.person_add_alt_1), label: const Text('New Application')),
+                OutlinedButton.icon(onPressed: _openCsvPreviewSheet, icon: const Icon(Icons.upload_file), label: const Text('CSV Import Preview')),
+              ],
+            ),
           ],
         ),
         if (_statusMsg != null) ...[
@@ -149,13 +329,15 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
           child: Column(
             children: _apps.map((a) {
               final applicant = a['applicant'] as Map? ?? {};
+              final name = applicant['fullName']?.toString() ?? 'Applicant';
               final status = a['status']?.toString() ?? 'Applied';
+              final isPending = status == 'Applied' || status == '1' || status == 'Enquiry' || status == '0';
               return ListTile(
                 leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
-                title: Text('${a['applicationNumber']} • ${applicant['fullName'] ?? 'Applicant'}'),
+                title: Text('${a['applicationNumber']} • $name'),
                 subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),
-                trailing: status == 'Applied' || status == '1'
-                    ? OutlinedButton(onPressed: () => _approve(a['id'].toString()), child: const Text('Approve'))
+                trailing: isPending
+                    ? OutlinedButton(onPressed: () => _approveAndEnrol(a['id'].toString(), name), child: const Text('Approve / Enrol'))
                     : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: status),
               );
             }).toList(),

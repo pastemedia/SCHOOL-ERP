@@ -2,14 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
+import '../../core/files/file_saver.dart';
 import '../../core/state/app_state.dart';
 
 class _DraftMarkRow {
+  final String enrolmentId;
+  final String studentId;
   final String student;
   double? score;
   bool isAbsent;
   bool isExempt;
-  _DraftMarkRow({required this.student, this.score, this.isAbsent = false, this.isExempt = false});
+  _DraftMarkRow({
+    required this.enrolmentId,
+    required this.studentId,
+    required this.student,
+    this.score,
+    this.isAbsent = false,
+    this.isExempt = false,
+  });
 }
 
 class ExamsScreen extends ConsumerStatefulWidget {
@@ -20,15 +30,242 @@ class ExamsScreen extends ConsumerStatefulWidget {
 }
 
 class _ExamsScreenState extends ConsumerState<ExamsScreen> {
-  final List<_DraftMarkRow> _rows = [
-    _DraftMarkRow(student: 'ADM-2026-00001 • Thoiba Singh', score: 88),
-    _DraftMarkRow(student: 'ADM-2026-00002 • Linthoi Devi', isAbsent: true),
-    _DraftMarkRow(student: 'ADM-2026-00003 • Aarav Sharma', score: 0),
-    _DraftMarkRow(student: 'ADM-2026-00004 • Chingkheinganbi Chanu', isExempt: true),
+  List<Map<String, dynamic>> _exams = [
+    {'id': 'demo-exam', 'name': 'Mid-Term Exam (Demo)', 'examType': 'MidTerm', 'status': 'Draft', 'subjects': const []},
+  ];
+  List<Map<String, dynamic>> _sections = [
+    {'id': 'demo-sec', 'name': 'VIII-A (Demo)'},
+  ];
+  List<Map<String, dynamic>> _subjects = [];
+  List<Map<String, dynamic>> _schemes = [];
+  List<Map<String, dynamic>> _years = [];
+  List<Map<String, dynamic>> _grades = [];
+
+  String? _selectedExamId = 'demo-exam';
+  String? _selectedSectionId = 'demo-sec';
+  String? _selectedExamSubjectId;
+
+  List<_DraftMarkRow> _rows = [
+    _DraftMarkRow(enrolmentId: 'e1', studentId: 's1', student: 'ADM-2026-00001 • Thoiba Singh', score: 88),
+    _DraftMarkRow(enrolmentId: 'e2', studentId: 's2', student: 'ADM-2026-00002 • Linthoi Devi', isAbsent: true),
+    _DraftMarkRow(enrolmentId: 'e3', studentId: 's3', student: 'ADM-2026-00003 • Aarav Sharma', score: 0),
+    _DraftMarkRow(enrolmentId: 'e4', studentId: 's4', student: 'ADM-2026-00004 • Chingkheinganbi Chanu', isExempt: true),
   ];
   int _revision = 1;
   bool _published = false;
+  List<String> _publishedRevisionIds = [];
   String? _statusMsg;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
+  }
+
+  bool get _isLive {
+    final notifier = ref.read(appSessionProvider.notifier);
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  Future<void> _loadAll() async {
+    if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      final exams = await client.getExams();
+      final sections = await client.getSections();
+      final subjects = await client.getSubjects();
+      final schemes = await client.getGradingSchemes();
+      final years = await client.getAcademicYears();
+      final grades = await client.getGradeLevels();
+      if (!mounted) return;
+      final examId = exams.any((e) => e['id'].toString() == _selectedExamId)
+          ? _selectedExamId
+          : (exams.isNotEmpty ? exams.first['id'].toString() : null);
+      final examObj = exams.where((e) => e['id'].toString() == examId).firstOrNull;
+      final examSubs = (examObj?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      final secId = sections.any((s) => s['id'].toString() == _selectedSectionId)
+          ? _selectedSectionId
+          : (sections.isNotEmpty ? sections.first['id'].toString() : null);
+      setState(() {
+        _exams = exams;
+        _sections = sections;
+        _subjects = subjects;
+        _schemes = schemes;
+        _years = years;
+        _grades = grades;
+        _selectedExamId = examId;
+        _selectedSectionId = secId;
+        _selectedExamSubjectId = examSubs.isNotEmpty ? examSubs.first['id'].toString() : null;
+        _published = examObj?['status']?.toString() == 'Published';
+      });
+      if (secId != null) await _loadSectionRoster(secId);
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+    }
+  }
+
+  Future<void> _loadSectionRoster(String sectionId) async {
+    if (!_isLive) return;
+    try {
+      final data = await ref.read(appSessionProvider.notifier).client!.getSectionAttendance(sectionId);
+      final roster = (data['roster'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      if (!mounted) return;
+      setState(() {
+        _rows = roster
+            .map((r) => _DraftMarkRow(
+                  enrolmentId: r['id'].toString(),
+                  studentId: r['studentId'].toString(),
+                  student: '${r['admissionNumber']} • ${r['fullName']}',
+                ))
+            .toList();
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Roster load failed: $e');
+    }
+  }
+
+  Future<void> _createExamDialog() async {
+    if (_isLive && (_years.isEmpty || _grades.isEmpty || _schemes.isEmpty || _subjects.isEmpty)) {
+      setState(() => _statusMsg = 'Ensure academic year, grade, grading scheme, and subject exist first.');
+      return;
+    }
+    final nameCtrl = TextEditingController(text: 'Term I Examination 2026');
+    final startCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
+    final endCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
+    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+    String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
+    String? schemeId = _schemes.isNotEmpty ? _schemes.first['id'].toString() : null;
+    String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('Create Exam'),
+          content: SizedBox(
+            width: 460,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Exam Name')),
+                  const SizedBox(height: 8),
+                  if (_years.isNotEmpty)
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: yearId,
+                      decoration: const InputDecoration(labelText: 'Academic Year'),
+                      items: _years.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
+                      onChanged: (v) => setModal(() => yearId = v),
+                    ),
+                  if (_grades.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: gradeId,
+                      decoration: const InputDecoration(labelText: 'Grade Level'),
+                      items: _grades.map((g) => DropdownMenuItem(value: g['id'].toString(), child: Text('${g['code']} • ${g['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => gradeId = v),
+                    ),
+                  ],
+                  if (_schemes.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: schemeId,
+                      decoration: const InputDecoration(labelText: 'Grading Scheme'),
+                      items: _schemes.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => schemeId = v),
+                    ),
+                  ],
+                  if (_subjects.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: subjectId,
+                      decoration: const InputDecoration(labelText: 'Primary Subject'),
+                      items: _subjects.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['code']} • ${s['name']}'))).toList(),
+                      onChanged: (v) => setModal(() => subjectId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Start Date (YYYY-MM-DD)')),
+                  const SizedBox(height: 8),
+                  TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'End Date (YYYY-MM-DD)')),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create')),
+          ],
+        ),
+      ),
+    );
+    final name = nameCtrl.text.trim();
+    final start = startCtrl.text.trim();
+    final end = endCtrl.text.trim();
+    nameCtrl.dispose();
+    startCtrl.dispose();
+    endCtrl.dispose();
+    if (ok != true || name.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() {
+        _exams = [..._exams, {'id': 'demo-${_exams.length + 1}', 'name': name, 'status': 'Draft', 'subjects': const []}];
+        _statusMsg = 'Created exam "$name" (demo).';
+      });
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.createExam({
+        'academicYearId': yearId,
+        'gradeLevelId': gradeId,
+        'gradingSchemeId': schemeId,
+        'name': name,
+        'examType': 'Term',
+        'startDate': start,
+        'endDate': end,
+        'subjects': [
+          {'subjectId': subjectId, 'maxMarks': 100, 'passMarks': 33},
+        ],
+      });
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Created exam "$name".');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create exam failed: $e');
+    }
+  }
+
+  Future<void> _saveDraftMarks() async {
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Saved ${_rows.length} draft mark entries (demo).');
+      return;
+    }
+    if (_selectedExamId == null || _selectedSectionId == null || _selectedExamSubjectId == null) {
+      setState(() => _statusMsg = 'Select an exam, subject, and section first.');
+      return;
+    }
+    try {
+      final entries = _rows
+          .map((r) => {
+                'examSubjectId': _selectedExamSubjectId,
+                'enrolmentId': r.enrolmentId,
+                'studentId': r.studentId,
+                'marksObtained': (r.isAbsent || r.isExempt) ? null : r.score,
+                'isAbsent': r.isAbsent,
+                'isExempt': r.isExempt,
+              })
+          .toList();
+      await ref.read(appSessionProvider.notifier).client!.saveMarks(_selectedExamId!, {
+        'sectionId': _selectedSectionId,
+        'entries': entries,
+      });
+      if (mounted) setState(() => _statusMsg = 'Saved ${entries.length} draft marks to server.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Save marks failed: $e');
+    }
+  }
 
   Future<void> _publishResults() async {
     final reasonCtrl = TextEditingController();
@@ -52,18 +289,73 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ],
       ),
     );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
     if (confirm != true || !mounted) return;
-    setState(() {
-      if (_published) _revision++;
-      _published = true;
-      _statusMsg = 'Published immutable ResultRevision Rev $_revision.';
-    });
+    if (!_isLive) {
+      setState(() {
+        if (_published) _revision++;
+        _published = true;
+        _publishedRevisionIds = ['demo-rev-$_revision'];
+        _statusMsg = 'Published immutable ResultRevision Rev $_revision (demo).';
+      });
+      return;
+    }
+    if (_selectedExamId == null) return;
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.publishResults(
+            _selectedExamId!,
+            correctionReason: reason.isEmpty ? null : reason,
+          );
+      final ids = (res['publishedRevisionIds'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
+      setState(() {
+        if (_published) _revision++;
+        _published = true;
+        _publishedRevisionIds = ids;
+        _statusMsg = 'Published ${ids.length} immutable ResultRevision(s).';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Publish failed: $e');
+    }
+  }
+
+  Future<void> _downloadReportCard() async {
+    if (_publishedRevisionIds.isEmpty) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Report Card A4 PDF generated for ${_publishedRevisionIds.first} (demo).');
+      return;
+    }
+    try {
+      final revId = _publishedRevisionIds.first;
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId);
+      final saved = await saveExportBytes(fileName: 'ReportCard-$revId.pdf', bytes: bytes);
+      if (mounted) setState(() => _statusMsg = saved);
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Report card PDF failed: $e');
+    }
+  }
+
+  String _subjectLabel(Map<String, dynamic> es) {
+    final sid = es['subjectId']?.toString() ?? '';
+    final sub = _subjects.where((s) => s['id'].toString() == sid).firstOrNull;
+    return sub != null ? '${sub['code']} • ${sub['name']}' : 'Subject';
   }
 
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
     final canPublish = session.hasAnyRole(['SchoolAdmin', 'Principal']);
+    final activeExam = _exams.where((e) => e['id'].toString() == _selectedExamId).firstOrNull;
+    final examSubs = (activeExam?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final safeExamId = _exams.any((e) => e['id'].toString() == _selectedExamId)
+        ? _selectedExamId
+        : (_exams.isNotEmpty ? _exams.first['id'].toString() : null);
+    final safeSecId = _sections.any((s) => s['id'].toString() == _selectedSectionId)
+        ? _selectedSectionId
+        : (_sections.isNotEmpty ? _sections.first['id'].toString() : null);
+    final safeExamSubId = examSubs.any((s) => s['id'].toString() == _selectedExamSubjectId)
+        ? _selectedExamSubjectId
+        : (examSubs.isNotEmpty ? examSubs.first['id'].toString() : null);
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -84,20 +376,86 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             ),
             Wrap(
               spacing: 8,
+              runSpacing: 6,
               children: [
                 StatusIndicatorBadge(
                   level: _published ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
                   label: _published ? 'Published (Rev $_revision)' : 'Draft Marks',
                 ),
                 if (canPublish)
+                  OutlinedButton.icon(onPressed: _createExamDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Create Exam')),
+                OutlinedButton.icon(onPressed: _saveDraftMarks, icon: const Icon(Icons.save_outlined, size: 16), label: const Text('Save Draft')),
+                if (canPublish)
                   FilledButton.icon(
                     onPressed: _publishResults,
-                    icon: const Icon(Icons.verified_outlined),
+                    icon: const Icon(Icons.verified_outlined, size: 16),
                     label: Text(_published ? 'Publish Rev ${_revision + 1}' : 'Publish Results'),
+                  ),
+                if (_publishedRevisionIds.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: _downloadReportCard,
+                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+                    label: const Text('Report Card PDF'),
                   ),
               ],
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                if (_exams.isNotEmpty)
+                  SizedBox(
+                    width: 240,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: safeExamId,
+                      decoration: const InputDecoration(labelText: 'Exam'),
+                      items: _exams.map((e) => DropdownMenuItem(value: e['id'].toString(), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(),
+                      onChanged: (v) {
+                        final ex = _exams.where((x) => x['id'].toString() == v).firstOrNull;
+                        final subs = (ex?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+                        setState(() {
+                          _selectedExamId = v;
+                          _selectedExamSubjectId = subs.isNotEmpty ? subs.first['id'].toString() : null;
+                          _published = ex?['status']?.toString() == 'Published';
+                        });
+                      },
+                    ),
+                  ),
+                if (examSubs.isNotEmpty)
+                  SizedBox(
+                    width: 220,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: safeExamSubId,
+                      decoration: const InputDecoration(labelText: 'Subject'),
+                      items: examSubs.map((es) => DropdownMenuItem(value: es['id'].toString(), child: Text(_subjectLabel(es), overflow: TextOverflow.ellipsis))).toList(),
+                      onChanged: (v) => setState(() => _selectedExamSubjectId = v),
+                    ),
+                  ),
+                if (_sections.isNotEmpty)
+                  SizedBox(
+                    width: 180,
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: safeSecId,
+                      decoration: const InputDecoration(labelText: 'Section'),
+                      items: _sections.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}', overflow: TextOverflow.ellipsis))).toList(),
+                      onChanged: (v) {
+                        setState(() => _selectedSectionId = v);
+                        if (v != null) _loadSectionRoster(v);
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
@@ -105,62 +463,66 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ],
         const SizedBox(height: 12),
         Card(
-          child: Column(
-            children: _rows.map((r) => Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 10,
-                    runSpacing: 6,
-                    children: [
-                      Text(r.student, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          SizedBox(
-                            width: 90,
-                            child: TextFormField(
-                              key: ValueKey('${r.student}-${r.isAbsent}-${r.isExempt}'),
-                              enabled: !r.isAbsent && !r.isExempt,
-                              initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toStringAsFixed(0) ?? ''),
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                labelText: r.isAbsent ? 'AB' : (r.isExempt ? 'EX' : '/ 100'),
-                                isDense: true,
-                              ),
-                              onChanged: (v) => r.score = double.tryParse(v),
+          child: _rows.isEmpty
+              ? const Padding(padding: EdgeInsets.all(16), child: Text('No students loaded for this section.'))
+              : Column(
+                  children: _rows
+                      .map((r) => Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 10,
+                              runSpacing: 6,
+                              children: [
+                                Text(r.student, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                Wrap(
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      width: 90,
+                                      child: TextFormField(
+                                        key: ValueKey('${r.enrolmentId}-${r.isAbsent}-${r.isExempt}'),
+                                        enabled: !r.isAbsent && !r.isExempt,
+                                        initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toStringAsFixed(0) ?? ''),
+                                        keyboardType: TextInputType.number,
+                                        decoration: InputDecoration(
+                                          labelText: r.isAbsent ? 'AB' : (r.isExempt ? 'EX' : '/ 100'),
+                                          isDense: true,
+                                        ),
+                                        onChanged: (v) => r.score = double.tryParse(v),
+                                      ),
+                                    ),
+                                    FilterChip(
+                                      label: const Text('AB'),
+                                      selected: r.isAbsent,
+                                      onSelected: (v) => setState(() {
+                                        r.isAbsent = v;
+                                        if (v) {
+                                          r.isExempt = false;
+                                          r.score = null;
+                                        }
+                                      }),
+                                    ),
+                                    FilterChip(
+                                      label: const Text('EX'),
+                                      selected: r.isExempt,
+                                      onSelected: (v) => setState(() {
+                                        r.isExempt = v;
+                                        if (v) {
+                                          r.isAbsent = false;
+                                          r.score = null;
+                                        }
+                                      }),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                          ),
-                          FilterChip(
-                            label: const Text('AB'),
-                            selected: r.isAbsent,
-                            onSelected: (v) => setState(() {
-                              r.isAbsent = v;
-                              if (v) {
-                                r.isExempt = false;
-                                r.score = null;
-                              }
-                            }),
-                          ),
-                          FilterChip(
-                            label: const Text('EX'),
-                            selected: r.isExempt,
-                            onSelected: (v) => setState(() {
-                              r.isExempt = v;
-                              if (v) {
-                                r.isAbsent = false;
-                                r.score = null;
-                              }
-                            }),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                )).toList(),
-          ),
+                          ))
+                      .toList(),
+                ),
         ),
       ],
     );

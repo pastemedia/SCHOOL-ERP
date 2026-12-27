@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
@@ -16,60 +18,96 @@ class ReportsScreen extends ConsumerStatefulWidget {
 class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   String _reportType = 'StudentStrength';
   String _format = 'csv';
-  final List<ReportJobDto> _jobs = [];
+  List<ReportJobDto> _jobs = [];
+  Timer? _pollTimer;
   String? _statusMsg;
 
-  Future<void> _queueReport() async {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadJobs());
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    super.dispose();
+  }
+
+  bool get _isLive {
     final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+    return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  void _syncPolling() {
+    final hasInFlight = _jobs.any((j) => j.status == 'Queued' || j.status == 'Running');
+    if (_isLive && hasInFlight) {
+      _pollTimer ??= Timer.periodic(const Duration(seconds: 3), (_) => _loadJobs());
+    } else {
+      _pollTimer?.cancel();
+      _pollTimer = null;
+    }
+  }
+
+  Future<void> _loadJobs() async {
+    if (!_isLive) return;
+    try {
+      final list = await ref.read(appSessionProvider.notifier).client!.getReportJobs();
+      if (!mounted) return;
+      setState(() => _jobs = list);
+      _syncPolling();
+    } catch (_) {}
+  }
+
+  Future<void> _queueReport() async {
+    if (!_isLive) {
       setState(() {
-        _jobs.insert(
-          0,
+        _jobs = [
           ReportJobDto(
             id: 'demo-${_jobs.length + 1}',
             jobType: _reportType,
             status: 'Completed',
             resultFileName: '${_reportType}_demo.$_format',
           ),
-        );
+          ..._jobs,
+        ];
         _statusMsg = 'Generated formula-safe $_reportType.$_format (demo preview).';
       });
       return;
     }
     try {
-      final job = await notifier.client!.queueReportJob(reportType: _reportType, format: _format);
-      if (mounted) {
-        setState(() {
-          _jobs.insert(0, job);
-          _statusMsg = 'Queued async report job ${job.id.substring(0, 8)} (${job.status}).';
-        });
-      }
+      final job = await ref.read(appSessionProvider.notifier).client!.queueReportJob(reportType: _reportType, format: _format);
+      if (!mounted) return;
+      setState(() {
+        _jobs = [job, ..._jobs];
+        _statusMsg = 'Queued async report job ${job.id.substring(0, 8)} (${job.status}). Auto-refreshing...';
+      });
+      _syncPolling();
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Report queue failed: $e');
     }
   }
 
   Future<void> _refreshJob(ReportJobDto job) async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
+    if (!_isLive) return;
     try {
-      final updated = await notifier.client!.getJobStatus(job.id);
+      final updated = await ref.read(appSessionProvider.notifier).client!.getJobStatus(job.id);
       if (!mounted) return;
       setState(() {
         final idx = _jobs.indexWhere((j) => j.id == job.id);
         if (idx >= 0) _jobs[idx] = updated;
       });
+      _syncPolling();
     } catch (_) {}
   }
 
   Future<void> _downloadJob(ReportJobDto job) async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+    if (!_isLive) {
       setState(() => _statusMsg = 'Ready to export ${job.resultFileName} (formula injection neutralized).');
       return;
     }
     try {
-      final bytes = await notifier.client!.downloadJobResult(job.id);
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadJobResult(job.id);
       final saved = await saveExportBytes(fileName: job.resultFileName ?? 'report.$_format', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
@@ -82,7 +120,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
-        Text('Reports & Exports', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('Reports & Exports', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            OutlinedButton.icon(onPressed: _loadJobs, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh History')),
+          ],
+        ),
         const SizedBox(height: 6),
         const Text('Async server-generated CSV/XLSX exports with formula injection neutralization and audit logging.'),
         if (_statusMsg != null) ...[
@@ -129,24 +176,26 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         if (_jobs.isNotEmpty)
           Card(
             child: Column(
-              children: _jobs.map((j) => ListTile(
-                    leading: const Icon(Icons.bar_chart_outlined, color: OmegaTheme.primaryNavy),
-                    title: Text(j.resultFileName ?? j.jobType),
-                    subtitle: Text('Job ${j.id} • ${j.status}'),
-                    trailing: Wrap(
-                      spacing: 6,
-                      children: [
-                        if (j.status != 'Completed')
-                          IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
-                        if (j.status == 'Completed')
-                          OutlinedButton.icon(
-                            onPressed: () => _downloadJob(j),
-                            icon: const Icon(Icons.download_outlined, size: 16),
-                            label: const Text('Export'),
-                          ),
-                      ],
-                    ),
-                  )).toList(),
+              children: _jobs
+                  .map((j) => ListTile(
+                        leading: const Icon(Icons.bar_chart_outlined, color: OmegaTheme.primaryNavy),
+                        title: Text(j.resultFileName ?? j.jobType),
+                        subtitle: Text('Job ${j.id} • ${j.status}'),
+                        trailing: Wrap(
+                          spacing: 6,
+                          children: [
+                            if (j.status != 'Completed')
+                              IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
+                            if (j.status == 'Completed')
+                              OutlinedButton.icon(
+                                onPressed: () => _downloadJob(j),
+                                icon: const Icon(Icons.download_outlined, size: 16),
+                                label: const Text('Export'),
+                              ),
+                          ],
+                        ),
+                      ))
+                  .toList(),
             ),
           ),
       ],

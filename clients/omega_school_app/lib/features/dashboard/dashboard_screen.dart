@@ -15,8 +15,10 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _studentCount = 482;
   int _noticeCount = 4;
+  int _pendingApps = 2;
   num _receivablesTotal = 348500;
   String _dbStatus = 'up';
+  String _backupStatus = 'verified';
   bool _loading = false;
   String? _syncFeedback;
 
@@ -33,22 +35,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
     setState(() => _loading = true);
     try {
-      final health = await notifier.client!.getHealthReady();
-      final students = await notifier.client!.getStudents(pageSize: 200);
-      final notices = await notifier.client!.getNotices();
-      num totalDue = 0;
-      try {
-        final invoices = await notifier.client!.getInvoices();
-        for (final i in invoices) {
-          totalDue += i.balanceAmount;
-        }
-      } catch (_) {}
+      final summary = await notifier.client!.getDashboardSummary();
       if (!mounted) return;
       setState(() {
-        _dbStatus = health['database']?.toString() ?? 'up';
-        _studentCount = students.length;
-        _noticeCount = notices.length;
-        _receivablesTotal = totalDue;
+        _dbStatus = summary['dbStatus']?.toString() ?? 'up';
+        _studentCount = (summary['activeStudents'] as num?)?.toInt() ?? 0;
+        _noticeCount = (summary['activeNotices'] as num?)?.toInt() ?? 0;
+        _pendingApps = (summary['pendingApplications'] as num?)?.toInt() ?? 0;
+        _receivablesTotal = (summary['totalReceivables'] as num?) ?? 0;
+        _backupStatus = summary['lastBackupVerified'] == true
+            ? 'verified'
+            : (summary['lastBackupStatus']?.toString() ?? 'none');
       });
     } catch (_) {
       if (mounted) setState(() => _dbStatus = 'unreachable');
@@ -86,7 +83,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   : (_dbStatus == 'up' ? OmegaHealthLevel.normal : OmegaHealthLevel.failed),
               label: session.isOffline ? 'Offline Cache Active' : (session.isDemoMode ? 'Demo Workspace' : 'DB: $_dbStatus'),
             ),
-            StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Backup: ${session.backupHealthLabel}'),
+            StatusIndicatorBadge(
+              level: _backupStatus == 'verified' ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
+              label: 'Backup: $_backupStatus',
+            ),
             OutlinedButton.icon(
               onPressed: _loading ? null : _refreshMetrics,
               icon: const Icon(Icons.refresh, size: 16),
@@ -107,8 +107,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               childAspectRatio: 2.0,
               children: [
                 _KpiCard(title: 'Active Students', value: '$_studentCount', subtitle: 'Session ${session.academicYear}', icon: Icons.people),
-                _KpiCard(title: 'Active Notices', value: '$_noticeCount', subtitle: 'Sanitized push enabled', icon: Icons.campaign),
-                _KpiCard(title: 'Fee Balance / Month', value: formatInr(_receivablesTotal), subtitle: 'Double-entry INR', icon: Icons.payments),
+                _KpiCard(title: 'Pending Admissions', value: '$_pendingApps', subtitle: '$_noticeCount active notice(s)', icon: Icons.how_to_reg_outlined),
+                _KpiCard(title: 'Open Receivables', value: formatInr(_receivablesTotal), subtitle: 'Double-entry INR', icon: Icons.payments),
                 _KpiCard(
                   title: 'Offline Queue',
                   value: '${session.pendingSyncCount}',
@@ -136,27 +136,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Text('Simulate Offline Mode'),
-                        Switch(
-                          value: session.isOffline,
-                          onChanged: (v) => ref.read(appSessionProvider.notifier).setOfflineMode(v),
-                        ),
-                      ],
-                    ),
-                    FilledButton.icon(
-                      onPressed: session.isOffline ? null : _syncNow,
-                      icon: const Icon(Icons.cloud_sync_outlined, size: 18),
-                      label: const Text('Sync Queue Now'),
-                    ),
-                  ],
+                FilledButton.icon(
+                  onPressed: session.isOffline ? null : _syncNow,
+                  icon: const Icon(Icons.cloud_sync_outlined, size: 18),
+                  label: const Text('Sync Queue Now'),
                 ),
                 if (_syncFeedback != null) ...[
                   const SizedBox(height: 8),
