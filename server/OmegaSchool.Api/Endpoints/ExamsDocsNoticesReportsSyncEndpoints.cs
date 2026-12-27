@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using QRCoder;
+using OmegaSchool.Api.Hosting;
 using OmegaSchool.Application.Common;
 using OmegaSchool.Domain.Attendance;
 using OmegaSchool.Domain.Common;
@@ -117,7 +119,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         });
 
         // Principal-only immutable result publication & versioned correction
-        api.MapPost("/results/{examId:guid}/publish", async (Guid examId, PublishResultRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
+        api.MapPost("/results/{examId:guid}/publish", async (Guid examId, PublishResultRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit, IHubContext<SchoolHub> hub) =>
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
@@ -195,6 +197,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             exam.Status = "Published";
             await db.SaveChangesAsync();
             await audit.RecordAsync("ResultsPublished", "Exam", examId.ToString(), reason: req.CorrectionReason, detailsRedacted: new { count = published.Count });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.ResultsPublished, new { examId, publishedCount = published.Count, publishedAtUtc = DateTimeOffset.UtcNow });
             return Results.Ok(new { examId, publishedRevisionIds = published });
         });
 
@@ -413,7 +416,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 .Take(100)
                 .ToListAsync()));
 
-        api.MapPost("/notices", async (CreateNoticeRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed) =>
+        api.MapPost("/notices", async (CreateNoticeRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed, IHubContext<SchoolHub> hub) =>
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher))
@@ -452,6 +455,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             });
             await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Title, notice.Priority });
             await db.SaveChangesAsync();
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, notice.Title, notice.Priority, notice.PublishedAtUtc });
             return Results.Created($"/api/v1/notices/{notice.Id}", notice);
         });
 

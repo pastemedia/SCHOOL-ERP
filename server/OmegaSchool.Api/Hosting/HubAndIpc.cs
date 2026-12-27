@@ -23,6 +23,26 @@ public sealed class SchoolHub : Hub
     }
 }
 
+public static class SchoolHubEvents
+{
+    public const string NoticePublished = "NoticePublished";
+    public const string PaymentRecorded = "PaymentRecorded";
+    public const string AttendanceUpdated = "AttendanceUpdated";
+    public const string ResultsPublished = "ResultsPublished";
+    public const string BackupCompleted = "BackupCompleted";
+}
+
+public static class SchoolHubExtensions
+{
+    public static Task BroadcastSchoolEventAsync(
+        this IHubContext<SchoolHub> hub,
+        Guid schoolId,
+        string eventName,
+        object payload,
+        CancellationToken ct = default) =>
+        hub.Clients.Group($"school:{schoolId}").SendAsync(eventName, payload, ct);
+}
+
 /// <summary>
 /// Restricted local IPC endpoint for Omega Server Manager.
 /// Uses Windows Named Pipe on Windows (with current user/admin pipe options) and Unix Domain Socket on Linux.

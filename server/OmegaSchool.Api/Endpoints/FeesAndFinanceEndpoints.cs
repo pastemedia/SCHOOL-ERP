@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using OmegaSchool.Api.Hosting;
 using OmegaSchool.Application.Common;
 using OmegaSchool.Domain.Common;
 using OmegaSchool.Domain.Fees;
@@ -270,7 +272,8 @@ public static class FeesAndFinanceEndpoints
             IResourceAuthorizationService authz,
             OmegaSchoolDbContext db,
             INumberingService numbering,
-            IAuditService audit) =>
+            IAuditService audit,
+            IHubContext<SchoolHub> hub) =>
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
@@ -371,6 +374,7 @@ public static class FeesAndFinanceEndpoints
             await tx.CommitAsync();
 
             await audit.RecordAsync("PaymentRecorded", "Payment", payment.Id.ToString(), detailsRedacted: new { payment.Amount, payment.Method, receipt.ReceiptNumber });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.PaymentRecorded, new { paymentId = payment.Id, receipt.ReceiptNumber, method = payment.Method.ToString(), occurredAtUtc = DateTimeOffset.UtcNow });
             return Results.Created($"/api/v1/payments/{payment.Id}", new
             {
                 paymentId = payment.Id,

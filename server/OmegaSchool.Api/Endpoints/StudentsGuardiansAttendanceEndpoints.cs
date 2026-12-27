@@ -1,4 +1,6 @@
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
+using OmegaSchool.Api.Hosting;
 using OmegaSchool.Application.Common;
 using OmegaSchool.Domain.Attendance;
 using OmegaSchool.Domain.Common;
@@ -402,7 +404,8 @@ public static class StudentsGuardiansAttendanceEndpoints
             IResourceAuthorizationService authz,
             OmegaSchoolDbContext db,
             IChangeFeedWriter feed,
-            IAuditService audit) =>
+            IAuditService audit,
+            IHubContext<SchoolHub> hub) =>
         {
             await authz.EnsureCanAccessSectionAsync(req.SectionId, requireWrite: true);
             var slot = string.IsNullOrWhiteSpace(req.SessionSlot) ? "Morning" : req.SessionSlot.Trim();
@@ -465,6 +468,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             await db.SaveChangesAsync();
             await tx.CommitAsync();
             await audit.RecordAsync("AttendanceBatchSaved", "AttendanceSession", session.Id.ToString(), detailsRedacted: new { count = req.Items.Length });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.AttendanceUpdated, new { sessionId = session.Id, session.SectionId, session.SessionDate, recordCount = session.Records.Count });
             return Results.Ok(new { sessionId = session.Id, recordCount = session.Records.Count, session.RowVersion });
         });
 

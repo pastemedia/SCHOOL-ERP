@@ -3,9 +3,11 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using OtpNet;
 using QRCoder;
+using OmegaSchool.Api.Hosting;
 using OmegaSchool.Api.Middleware;
 using OmegaSchool.Api.Security;
 using OmegaSchool.Application.Common;
@@ -546,6 +548,7 @@ public static class AuthAndPairingEndpoints
             BackupRestoreService backupService,
             IConfiguration config,
             IAuditService audit,
+            IHubContext<SchoolHub> hub,
             CancellationToken ct) =>
         {
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
@@ -601,6 +604,7 @@ public static class AuthAndPairingEndpoints
 
                 await audit.RecordAsync("BackupCreated", "BackupRun", run.Id.ToString(),
                     detailsRedacted: new { run.SizeBytes, run.BundleSha256 });
+                await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.BackupCompleted, new { backupRunId = run.Id, run.Status, run.IsVerified, run.CompletedAtUtc }, ct);
 
                 return Results.Created($"/api/v1/backups/{run.Id}", new
                 {
