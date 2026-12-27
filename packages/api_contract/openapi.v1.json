@@ -44,6 +44,30 @@
         }
       }
     },
+    "/board": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/board/frame": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/health/live": {
       "get": {
         "tags": [
@@ -4056,6 +4080,221 @@
         }
       }
     },
+    "/api/v1/smartboards/files": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndintAndDateTimeOffset"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/files/{id}": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BoardSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/files/{id}/{revision}": {
+      "delete": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/displays": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndstringAndbooleanAndbooleanAndbooleanAndboolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDisplay"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/displays/{id}/{command}": {
+      "patch": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "command",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/cast/{id}": {
+      "patch": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CastUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/office/overview": {
       "get": {
         "tags": [
@@ -4431,6 +4670,81 @@
   },
   "components": {
     "schemas": {
+      "AnonymousTypeOfGuidAndstringAndintAndDateTimeOffset": {
+        "required": [
+          "id",
+          "title",
+          "revision",
+          "updated"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "revision": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "updated": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AnonymousTypeOfGuidAndstringAndstringAndbooleanAndbooleanAndbooleanAndboolean": {
+        "required": [
+          "id",
+          "room",
+          "asset",
+          "blanked",
+          "maintenance",
+          "online",
+          "presenting"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "room": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "asset": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "blanked": {
+            "type": "boolean"
+          },
+          "maintenance": {
+            "type": "boolean"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "presenting": {
+            "type": "boolean"
+          }
+        }
+      },
       "ApplicationDecisionRequest": {
         "type": "object",
         "properties": {
@@ -4644,6 +4958,55 @@
       "AttendanceStatus": {
         "type": "integer"
       },
+      "BoardPages": {
+        "required": [
+          "portrait",
+          "grid",
+          "pages"
+        ],
+        "type": "object",
+        "properties": {
+          "portrait": {
+            "type": "boolean"
+          },
+          "grid": {
+            "type": "boolean"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/InkLine"
+              }
+            }
+          }
+        }
+      },
+      "BoardSave": {
+        "required": [
+          "title",
+          "revision",
+          "drawing"
+        ],
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "drawing": {
+            "$ref": "#/components/schemas/BoardPages"
+          }
+        }
+      },
       "BootstrapRequest": {
         "required": [
           "bootstrapToken",
@@ -4733,6 +5096,33 @@
           },
           "notes": {
             "type": "string"
+          }
+        }
+      },
+      "CastUpdate": {
+        "required": [
+          "session",
+          "drawing"
+        ],
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "drawing": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BoardPages"
+              }
+            ]
+          },
+          "heartbeat": {
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -6318,6 +6708,34 @@
           }
         }
       },
+      "InkLine": {
+        "required": [
+          "color",
+          "points"
+        ],
+        "type": "object",
+        "properties": {
+          "color": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "uint32"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+              "type": [
+                "number",
+                "string"
+              ],
+              "format": "double"
+            }
+          }
+        }
+      },
       "IssueLoanRequest": {
         "required": [
           "copyId",
@@ -6790,6 +7208,21 @@
         "type": "object",
         "properties": {
           "refreshToken": {
+            "type": "string"
+          }
+        }
+      },
+      "RegisterDisplay": {
+        "required": [
+          "room",
+          "asset"
+        ],
+        "type": "object",
+        "properties": {
+          "room": {
+            "type": "string"
+          },
+          "asset": {
             "type": "string"
           }
         }

@@ -175,6 +175,17 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     protected override void OnModelCreating(ModelBuilder b)
     {
         base.OnModelCreating(b);
+        b.Entity<BoardFile>(e => {
+            e.ToTable("board_files", "lms");
+            e.HasIndex(x => new { x.SchoolId, x.OwnerId, x.Updated });
+            e.Property(x => x.Revision).IsConcurrencyToken();
+        });
+        b.Entity<ClassroomDisplay>(e => {
+            e.ToTable("classroom_displays", "lms");
+            e.HasIndex(x => new { x.SchoolId, x.Asset }).IsUnique();
+            e.HasIndex(x => x.TokenHash).IsUnique();
+            e.Property(x => x.Version).IsConcurrencyToken();
+        });
 
         // Configure Identity tables under schema 'identity'
         b.Entity<AppUser>().ToTable("users", "identity");

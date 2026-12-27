@@ -117,7 +117,7 @@ ScreenGuide guideForRoute(String route) {
         steps: [
           'Open a blank board or choose Present on smartboard inside a course lesson.',
           'Use Ctrl+Z to undo, Ctrl+Y to redo and Ctrl+S to export the current page.',
-          'Export each page before closing. Boards stay in memory only.',
+          'Save all pages with Ctrl+Shift+S on the school server or use the folder icon for an editable cloud drive file. Cast sends only the current drawing.',
         ],
       ),
     '/lms' => const ScreenGuide(

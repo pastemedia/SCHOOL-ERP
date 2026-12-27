@@ -124,6 +124,56 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             doc.GetProperty("adminUserId").GetGuid());
     }
 
+    [Fact]
+    public async Task Smartboards_PrivateRevisions_And_ReceiverLifecycle()
+    {
+        var (admin, _, _, _) = await BootstrapSchoolAsync();
+        SetBearer(admin);
+        var teacher = await CreateUserAndLoginAsync("Teacher", "board@kvps.test", "Password123", [RoleNames.Teacher]);
+        var student = await CreateUserAndLoginAsync("Student", "reader@kvps.test", "Password123", [RoleNames.Student]);
+        const string root = "/api/v1/smartboards";
+        var file = $"{root}/files/{Guid.NewGuid()}";
+        var drawing = new { portrait = false, grid = true,
+            pages = new[] { new[] { new { color = 4278190080u, points = new[] { 1, 2, 3, 4 } } } } };
+        var save = new { revision = 0, title = "Geometry", drawing };
+        (await _client.PutAsJsonAsync(file, save)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PutAsJsonAsync(file, save)).StatusCode);
+        Assert.Contains("4278190080", await _client.GetStringAsync(file));
+        var display = new { room = "Lab", asset = "Panel 1" };
+        var registration = await _client.PatchAsJsonAsync(root + "/displays", display);
+        registration.EnsureSuccessStatusCode();
+        var data = await registration.Content.ReadFromJsonAsync<JsonElement>();
+        var id = data.GetProperty("id").GetGuid();
+        var token = data.GetProperty("token").GetString();
+        using var receiver = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await receiver.GetAsync("/board/frame")).StatusCode);
+        receiver.DefaultRequestHeaders.Add("X-Board-Key", token);
+        Assert.Contains("ready", await receiver.GetStringAsync("/board/frame"));
+        SetBearer(student);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(root + "/files")).StatusCode);
+        SetBearer(teacher);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(file)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(root + "/displays", display)).StatusCode);
+        var cast = $"{root}/cast/{id}";
+        var session = Guid.NewGuid();
+        (await _client.PatchAsJsonAsync(cast, new { session, drawing })).EnsureSuccessStatusCode();
+        Assert.Contains("4278190080", await receiver.GetStringAsync("/board/frame"));
+        (await _client.PatchAsJsonAsync(cast, new { session, heartbeat = true })).EnsureSuccessStatusCode();
+        SetBearer(admin);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
+        async Task Command(string cmd) =>
+            (await _client.PatchAsJsonAsync($"{root}/displays/{id}/{cmd}", new { })).EnsureSuccessStatusCode();
+        await Command("blank");
+        Assert.Contains("blank", await receiver.GetStringAsync("/board/frame"));
+        await Command("resume");
+        Assert.Contains("live", await receiver.GetStringAsync("/board/frame"));
+        await Command("maintenance");
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
+        await Command("revoke");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await receiver.GetAsync("/board/frame")).StatusCode);
+        (await _client.DeleteAsync(file + "/1")).EnsureSuccessStatusCode();
+    }
+
     private void SetBearer(string token) =>
         _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 

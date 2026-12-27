@@ -1101,6 +1101,17 @@ class OmegaApiClient {
   Future<Map<String, dynamic>> publishCourse(String id) => _saveCourse('courses/$id/publish');
   Future<Map<String, dynamic>> completeLesson(String id, String studentId) => _saveCourse('lessons/$id/complete/$studentId');
 
+  Future<List<Map<String,dynamic>>> boardList(String path) => _guard(() async {
+    final res = await _dio.get<List<dynamic>>('/api/v1/smartboards/$path');
+    return res.data!.cast<Map<String,dynamic>>();
+  });
+
+  Future<Map<String,dynamic>> boardRequest(String path, {String method='GET', Map<String,dynamic>? body}) => _guard(() async {
+    final res = await _dio.request<Map<String,dynamic>>('/api/v1/smartboards/$path',
+        data: body, options: Options(method: method));
+    return res.data!;
+  });
+
   Future<List<Map<String, dynamic>>> getLmsAssignments({String? sectionId}) => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/lms/assignments', queryParameters: {
           if (sectionId != null) 'sectionId': sectionId,

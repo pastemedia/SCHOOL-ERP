@@ -820,7 +820,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         children:[
           if(author && l['locked']!=true && ref.read(appSessionProvider).hasAnyRole(['Teacher','Principal','SchoolAdmin']))
             OutlinedButton.icon(icon:const Icon(Icons.co_present_outlined),label:const Text('Present on smartboard'),
-              onPressed:()=>openBoard(context,title:l['title'].toString(),lesson:l['content']?.toString()??'')),
+              onPressed:()=>openBoard(context,client:_isLive ? ref.read(appSessionProvider.notifier).client : null,title:l['title'].toString(),lesson:l['content']?.toString()??'')),
           SelectableText(l['content']?.toString()??''),
           if((l['resourceUrl']??'').toString().isNotEmpty)
             FilledButton.tonalIcon(icon:const Icon(Icons.open_in_new), label:Text(l['competency']=='Live class'?'Join live class':'Open resource'),
