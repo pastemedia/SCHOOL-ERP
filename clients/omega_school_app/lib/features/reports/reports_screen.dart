@@ -19,6 +19,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
   String _reportType = 'StudentStrength';
   String _format = 'csv';
   List<ReportJobDto> _jobs = [];
+  Map<String, dynamic>? _complianceSummary;
   Timer? _pollTimer;
   String? _statusMsg;
 
@@ -51,12 +52,45 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   Future<void> _loadJobs() async {
     if (!_isLive) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
     try {
-      final list = await ref.read(appSessionProvider.notifier).client!.getReportJobs();
+      final list = await client.getReportJobs();
+      Map<String, dynamic>? comp;
+      try {
+        comp = await client.getComplianceSummary();
+      } catch (_) {}
       if (!mounted) return;
-      setState(() => _jobs = list);
+      setState(() {
+        _jobs = list;
+        if (comp != null) _complianceSummary = comp;
+      });
       _syncPolling();
     } catch (_) {}
+  }
+
+  Future<void> _exportDirect(String kind) async {
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Generated $kind export (demo preview).');
+      return;
+    }
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      if (kind == 'tally') {
+        final bytes = await client.downloadTallyXml();
+        final saved = await saveExportBytes(fileName: 'TallyExport.xml', bytes: bytes);
+        if (mounted) setState(() => _statusMsg = 'Tally XML saved (${bytes.length} bytes) → $saved');
+      } else if (kind == 'udise') {
+        final bytes = await client.downloadUdiseStudentsCsv();
+        final saved = await saveExportBytes(fileName: 'UDISE-Students.csv', bytes: bytes);
+        if (mounted) setState(() => _statusMsg = 'UDISE+ CSV saved (${bytes.length} bytes) → $saved');
+      } else if (kind == 'apaar') {
+        final bytes = await client.downloadApaarRosterCsv();
+        final saved = await saveExportBytes(fileName: 'APAAR-Roster.csv', bytes: bytes);
+        if (mounted) setState(() => _statusMsg = 'APAAR Roster CSV saved (${bytes.length} bytes) → $saved');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Export failed: $e');
+    }
   }
 
   Future<void> _queueReport() async {
@@ -117,6 +151,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final comp = _complianceSummary;
+    final formats = _reportType == 'TallyXml' ? ['xml'] : ['csv', 'xlsx'];
+    final safeFormat = formats.contains(_format) ? _format : formats.first;
+
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -131,11 +169,67 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        const Text('Async server-generated CSV/XLSX exports with formula injection neutralization and audit logging.'),
+        const Text('Async server-generated CSV/XLSX/XML exports with formula injection neutralization and audit logging.'),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
         ],
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Compliance & Accounting Exports (Tally / UDISE+ / APAAR)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                const SizedBox(height: 6),
+                if (comp != null)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'UDISE+: ${(comp['udiseCode'] ?? '').toString().isEmpty ? 'Unset' : comp['udiseCode']}'),
+                      StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Active: ${comp['totalActiveStudents'] ?? 0}'),
+                      StatusIndicatorBadge(
+                        level: ((comp['missingPenCount'] as num?) ?? 0) > 0 ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal,
+                        label: 'PEN Linked: ${comp['penLinkedCount'] ?? 0}',
+                      ),
+                      StatusIndicatorBadge(
+                        level: ((comp['missingApaarCount'] as num?) ?? 0) > 0 ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal,
+                        label: 'APAAR Valid: ${comp['apaarValidFormatCount'] ?? 0}',
+                      ),
+                      StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Consents: ${comp['apaarConsentCount'] ?? 0}'),
+                    ],
+                  )
+                else
+                  const Text('Direct one-click statutory exports formatted for Tally Prime, UDISE+ portal upload, and APAAR readiness.',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () => _exportDirect('tally'),
+                      icon: const Icon(Icons.account_balance_outlined, size: 16),
+                      label: const Text('Export Tally XML'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _exportDirect('udise'),
+                      icon: const Icon(Icons.school_outlined, size: 16),
+                      label: const Text('Export UDISE+ CSV'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: () => _exportDirect('apaar'),
+                      icon: const Icon(Icons.badge_outlined, size: 16),
+                      label: const Text('Export APAAR Roster CSV'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
         const SizedBox(height: 12),
         Card(
           child: Padding(
@@ -151,20 +245,27 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                     isExpanded: true,
                     initialValue: _reportType,
                     decoration: const InputDecoration(labelText: 'Report Type'),
-                    items: ['StudentStrength', 'FeeDues', 'TrialBalance', 'CollectionRegister']
+                    items: ['StudentStrength', 'FeeDues', 'TrialBalance', 'CollectionRegister', 'UdiseStudents', 'ApaarRoster', 'TallyXml']
                         .map((t) => DropdownMenuItem(value: t, child: Text(t, overflow: TextOverflow.ellipsis)))
                         .toList(),
-                    onChanged: (v) => setState(() => _reportType = v ?? 'StudentStrength'),
+                    onChanged: (v) {
+                      final next = v ?? 'StudentStrength';
+                      setState(() {
+                        _reportType = next;
+                        _format = next == 'TallyXml' ? 'xml' : (_format == 'xml' ? 'csv' : _format);
+                      });
+                    },
                   ),
                 ),
                 SizedBox(
                   width: 140,
                   child: DropdownButtonFormField<String>(
+                    key: ValueKey('fmt-$_reportType'),
                     isExpanded: true,
-                    initialValue: _format,
+                    initialValue: safeFormat,
                     decoration: const InputDecoration(labelText: 'Format'),
-                    items: ['csv', 'xlsx'].map((f) => DropdownMenuItem(value: f, child: Text(f.toUpperCase()))).toList(),
-                    onChanged: (v) => setState(() => _format = v ?? 'csv'),
+                    items: formats.map((f) => DropdownMenuItem(value: f, child: Text(f.toUpperCase()))).toList(),
+                    onChanged: (v) => setState(() => _format = v ?? safeFormat),
                   ),
                 ),
                 FilledButton.icon(onPressed: _queueReport, icon: const Icon(Icons.play_arrow), label: const Text('Generate Report')),

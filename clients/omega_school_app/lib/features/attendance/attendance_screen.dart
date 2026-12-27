@@ -260,6 +260,115 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     );
   }
 
+  Future<void> _biometricImportDialog() async {
+    final csvCtrl = TextEditingController(
+      text: 'admission_number,date,in_time\nADM-2026-00001,${_dateCtrl.text.trim()},08:15\nADM-2026-00002,${_dateCtrl.text.trim()},08:45',
+    );
+    final cutoffCtrl = TextEditingController(text: '08:30');
+    String previewSummary = '';
+    bool busy = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('Biometric Attendance CSV Import'),
+          content: SizedBox(
+            width: 500,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Supports eSSL / ZKTeco / generic CSV exports (columns: admission_number, date, in_time, optional status/session_slot).',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: cutoffCtrl,
+                    decoration: const InputDecoration(labelText: 'Late Cutoff (HH:mm)'),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: csvCtrl,
+                    maxLines: 6,
+                    decoration: const InputDecoration(labelText: 'Biometric CSV Data', border: OutlineInputBorder()),
+                  ),
+                  if (previewSummary.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Card(child: Padding(padding: const EdgeInsets.all(8), child: Text(previewSummary, style: const TextStyle(fontSize: 12)))),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            OutlinedButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (!_isLive) {
+                        setModal(() => previewSummary = 'Dry-run preview (demo): 2 rows parsed against cutoff ${cutoffCtrl.text.trim()}.');
+                        return;
+                      }
+                      setModal(() => busy = true);
+                      try {
+                        final res = await ref.read(appSessionProvider.notifier).client!.importBiometricAttendanceCsv(
+                              csvCtrl.text,
+                              lateCutoff: cutoffCtrl.text.trim(),
+                              sessionSlot: _slot,
+                              dryRun: true,
+                            );
+                        setModal(() => previewSummary =
+                            'Preview: ${res['totalPunches']} punches • ${res['matchedStudents']} matched • ${res['unmatchedIdentifiers']} unmatched.');
+                      } catch (e) {
+                        setModal(() => previewSummary = 'Preview failed: $e');
+                      } finally {
+                        setModal(() => busy = false);
+                      }
+                    },
+              child: const Text('Preview (Dry Run)'),
+            ),
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      if (!_isLive) {
+                        Navigator.pop(ctx);
+                        if (mounted) setState(() => _statusMsg = 'Imported biometric CSV punches (demo).');
+                        return;
+                      }
+                      setModal(() => busy = true);
+                      try {
+                        final res = await ref.read(appSessionProvider.notifier).client!.importBiometricAttendanceCsv(
+                              csvCtrl.text,
+                              lateCutoff: cutoffCtrl.text.trim(),
+                              sessionSlot: _slot,
+                              dryRun: false,
+                            );
+                        if (ctx.mounted) Navigator.pop(ctx);
+                        await _loadRoster();
+                        if (mounted) {
+                          setState(() => _statusMsg =
+                              'Biometric import complete: ${res['matchedStudents']} matched, ${res['sessionsUpdated']} session(s) updated, ${res['skippedLockedSessions']} locked skipped.');
+                        }
+                      } catch (e) {
+                        setModal(() {
+                          busy = false;
+                          previewSummary = 'Import failed: $e';
+                        });
+                      }
+                    },
+              child: const Text('Commit Import'),
+            ),
+          ],
+        ),
+      ),
+    );
+    csvCtrl.dispose();
+    cutoffCtrl.dispose();
+  }
+
   Future<void> _correctRecordDialog(_RosterEntry entry) async {
     if (entry.recordId == null) return;
     String newStatus = entry.status;
@@ -482,6 +591,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
               spacing: 8,
               runSpacing: 6,
               children: [
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _biometricImportDialog,
+                  icon: const Icon(Icons.fingerprint, size: 16),
+                  label: const Text('Biometric CSV'),
+                ),
                 OutlinedButton.icon(
                   onPressed: _loading ? null : _showMonthlySummaryDialog,
                   icon: const Icon(Icons.calendar_month_outlined, size: 16),

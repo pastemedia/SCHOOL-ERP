@@ -487,4 +487,80 @@ void main() {
     expect(attempts.single['autoScore'], 10);
     await client.gradeAssessmentAttempt('at-1', {'finalScore': 9.5});
   });
+
+  test('calls Milestone 12 Tally XML, UDISE+/APAAR, online payment gateway, biometric import, and report card format endpoints', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/finance/exports/tally-xml' ||
+          opts.path == '/api/v1/exports/udise-students' ||
+          opts.path == '/api/v1/exports/apaar-roster' ||
+          opts.path == '/api/v1/results/rev-1/report-card/pdf') {
+        return ResponseBody.fromBytes(
+          utf8.encode('OK-BYTES'),
+          200,
+          headers: {'content-type': ['application/octet-stream']},
+        );
+      }
+      if (opts.path == '/api/v1/fees/gateway-config' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'provider': 'Razorpay', 'isEnabled': true, 'hasWebhookSecret': true}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/fees/online-orders' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'ord-1', 'orderNumber': 'PGO-2026-000001', 'status': 'Created'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/attendance/biometric/devices' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'deviceCode': 'GATE-01', 'name': 'Main Gate'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/attendance/biometric/logs' && opts.method == 'GET') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'log-1', 'matchedStudents': 2}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'ok': true, 'matchedStudents': 2, 'status': 'reconciled', 'totalActiveStudents': 10}),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+    client.setTokens('tok', 'ref');
+
+    expect(await client.downloadTallyXml(fromDate: '2026-04-01'), isNotEmpty);
+    expect(await client.downloadUdiseStudentsCsv(), isNotEmpty);
+    expect(await client.downloadApaarRosterCsv(onlyMissing: true), isNotEmpty);
+    expect(adapter.captured.last.queryParameters['onlyMissing'], isTrue);
+    expect((await client.getComplianceSummary())['totalActiveStudents'], 10);
+
+    expect((await client.getPaymentGatewayConfigs()).single['provider'], 'Razorpay');
+    await client.savePaymentGatewayConfig({'provider': 'Razorpay', 'isEnabled': true});
+    await client.createOnlinePaymentOrder({'studentId': 's1', 'invoiceId': 'i1'});
+    expect((await client.getOnlinePaymentOrders()).single['orderNumber'], 'PGO-2026-000001');
+    final rec = await client.reconcileOnlinePaymentOrder('ord-1', externalReference: 'UTR123');
+    expect(rec['status'], 'reconciled');
+
+    expect((await client.getBiometricDevices()).single['deviceCode'], 'GATE-01');
+    await client.saveBiometricDevice({'deviceCode': 'GATE-01', 'name': 'Gate'});
+    final imp = await client.importBiometricAttendanceCsv('admission_number,date,in_time\nA1,2026-04-01,08:15', dryRun: true);
+    expect(imp['matchedStudents'], 2);
+    expect((await client.getBiometricImportLogs()).single['matchedStudents'], 2);
+
+    expect(await client.downloadReportCardPdf('rev-1', format: 'nep2020'), isNotEmpty);
+    expect(adapter.captured.last.queryParameters['format'], 'nep2020');
+  });
 }
+

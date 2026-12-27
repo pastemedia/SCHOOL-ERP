@@ -777,13 +777,20 @@ class OmegaApiClient {
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 
-  Future<Uint8List> _downloadBytes(String path) => _guard(() async {
-        final res = await _dio.get<List<int>>(path, options: Options(responseType: ResponseType.bytes));
+  Future<Uint8List> _downloadBytes(String path, {Map<String, dynamic>? queryParameters}) => _guard(() async {
+        final res = await _dio.get<List<int>>(
+          path,
+          queryParameters: queryParameters,
+          options: Options(responseType: ResponseType.bytes),
+        );
         return Uint8List.fromList(res.data ?? []);
       });
 
   Future<Uint8List> downloadReceiptPdf(String receiptId) => _downloadBytes('/api/v1/receipts/$receiptId/pdf');
-  Future<Uint8List> downloadReportCardPdf(String revisionId) => _downloadBytes('/api/v1/results/$revisionId/report-card/pdf');
+  Future<Uint8List> downloadReportCardPdf(String revisionId, {String? format}) => _downloadBytes(
+        '/api/v1/results/$revisionId/report-card/pdf',
+        queryParameters: format != null && format.isNotEmpty ? {'format': format} : null,
+      );
   Future<Uint8List> downloadIdCardPdf(String studentId) => _downloadBytes('/api/v1/students/$studentId/id-card/pdf');
 
   // ---- Notices & Reports (MSG / RPT) ----
@@ -1230,5 +1237,114 @@ class OmegaApiClient {
   Future<Map<String, dynamic>> gradeAssessmentAttempt(String attemptId, Map<String, dynamic> body) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/assessments/attempts/$attemptId/grade', data: body);
         return res.data ?? {};
+      });
+
+  // ---- Milestone 12: Tally XML, UDISE+ & APAAR Compliance Exports ----
+  Future<Uint8List> downloadTallyXml({String? fromDate, String? toDate}) => _downloadBytes(
+        '/api/v1/finance/exports/tally-xml',
+        queryParameters: {
+          if (fromDate != null && fromDate.isNotEmpty) 'fromDate': fromDate,
+          if (toDate != null && toDate.isNotEmpty) 'toDate': toDate,
+        },
+      );
+
+  Future<Uint8List> downloadUdiseStudentsCsv({String? academicYearId}) => _downloadBytes(
+        '/api/v1/exports/udise-students',
+        queryParameters: {
+          if (academicYearId != null && academicYearId.isNotEmpty) 'academicYearId': academicYearId,
+        },
+      );
+
+  Future<Uint8List> downloadApaarRosterCsv({String? academicYearId, bool onlyMissing = false}) => _downloadBytes(
+        '/api/v1/exports/apaar-roster',
+        queryParameters: {
+          if (academicYearId != null && academicYearId.isNotEmpty) 'academicYearId': academicYearId,
+          if (onlyMissing) 'onlyMissing': true,
+        },
+      );
+
+  Future<Map<String, dynamic>> getComplianceSummary({String? academicYearId}) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/exports/compliance-summary', queryParameters: {
+          if (academicYearId != null && academicYearId.isNotEmpty) 'academicYearId': academicYearId,
+        });
+        return res.data ?? {};
+      });
+
+  // ---- Milestone 12: Online Payment Gateway (UPI / Razorpay) & Reconciliation ----
+  Future<List<Map<String, dynamic>>> getPaymentGatewayConfigs() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/gateway-config');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> savePaymentGatewayConfig(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.put<Map<String, dynamic>>('/api/v1/fees/gateway-config', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createOnlinePaymentOrder(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/online-orders', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getOnlinePaymentOrders({String? studentId, String? status}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/online-orders', queryParameters: {
+          if (studentId != null && studentId.isNotEmpty) 'studentId': studentId,
+          if (status != null && status.isNotEmpty) 'status': status,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> reconcileOnlinePaymentOrder(
+    String id, {
+    required String externalReference,
+    String? notes,
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/fees/online-orders/$id/reconcile',
+          data: {
+            'externalReference': externalReference,
+            if (notes != null && notes.isNotEmpty) 'notes': notes,
+          },
+        );
+        return res.data ?? {};
+      });
+
+  // ---- Milestone 12: Biometric Attendance Devices, CSV Import & Logs ----
+  Future<List<Map<String, dynamic>>> getBiometricDevices() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/attendance/biometric/devices');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> saveBiometricDevice(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/attendance/biometric/devices', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> importBiometricAttendanceCsv(
+    String csvBody, {
+    String lateCutoff = '08:30',
+    String sessionSlot = 'Morning',
+    String? deviceCode,
+    bool dryRun = false,
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/attendance/biometric/import-csv',
+          data: csvBody,
+          queryParameters: {
+            'lateCutoff': lateCutoff,
+            'sessionSlot': sessionSlot,
+            if (deviceCode != null && deviceCode.isNotEmpty) 'deviceCode': deviceCode,
+            'dryRun': dryRun,
+          },
+          options: Options(contentType: 'text/csv'),
+        );
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getBiometricImportLogs() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/attendance/biometric/logs');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 }

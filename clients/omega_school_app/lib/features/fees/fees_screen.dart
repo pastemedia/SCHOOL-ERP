@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
@@ -59,6 +61,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   List<Map<String, dynamic>> _concessions = [];
   List<Map<String, dynamic>> _cashSessions = [];
   List<Map<String, dynamic>> _fiscalPeriods = [];
+  List<Map<String, dynamic>> _onlineOrders = [];
   List<Map<String, dynamic>> _receipts = const [
     {'id': 'rcp-demo-1', 'receiptNumber': 'RCP-2026-00001', 'amount': 1500, 'method': 'UPI', 'issuedAtUtc': '2026-04-05', 'isVoided': false},
   ];
@@ -127,6 +130,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final concessions = await client.getConcessions();
       final cashSessions = await client.getCashSessions();
       final periods = await client.getFiscalPeriods();
+      List<Map<String, dynamic>> orders = [];
+      try {
+        orders = await client.getOnlinePaymentOrders();
+      } catch (_) {}
       Map<String, dynamic> tb = {'accounts': const [], 'isBalanced': true};
       try {
         tb = await client.getTrialBalance();
@@ -149,6 +156,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _concessions = concessions;
         _cashSessions = cashSessions;
         _fiscalPeriods = periods;
+        _onlineOrders = orders;
         _trialBalanceRows = (tb['accounts'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
         _isBalanced = tb['isBalanced'] == true;
       });
@@ -658,6 +666,195 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  Future<void> _configureGatewayDialog() async {
+    String provider = 'Razorpay';
+    final merchantCtrl = TextEditingController();
+    final vpaCtrl = TextEditingController(text: 'school@upi');
+    final payeeCtrl = TextEditingController();
+    final secretCtrl = TextEditingController();
+    bool enabled = true;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: const Text('Configure Payment Gateway'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: provider,
+                  decoration: const InputDecoration(labelText: 'Provider'),
+                  items: const [
+                    DropdownMenuItem(value: 'Razorpay', child: Text('Razorpay (Signed Webhook)')),
+                    DropdownMenuItem(value: 'UpiIntent', child: Text('Direct UPI Intent / QR')),
+                  ],
+                  onChanged: (v) => setModal(() => provider = v ?? 'Razorpay'),
+                ),
+                const SizedBox(height: 8),
+                TextField(controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Merchant / Key ID (optional)')),
+                const SizedBox(height: 8),
+                TextField(controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
+                const SizedBox(height: 8),
+                TextField(controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: secretCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Webhook Secret (encrypted at rest)'),
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Enabled'),
+                  value: enabled,
+                  onChanged: (v) => setModal(() => enabled = v),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Save Config')),
+          ],
+        ),
+      ),
+    );
+    final merchant = merchantCtrl.text.trim();
+    final vpa = vpaCtrl.text.trim();
+    final payee = payeeCtrl.text.trim();
+    final secret = secretCtrl.text.trim();
+    merchantCtrl.dispose();
+    vpaCtrl.dispose();
+    payeeCtrl.dispose();
+    secretCtrl.dispose();
+    if (ok != true || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Saved $provider payment gateway config (demo).');
+      return;
+    }
+    try {
+      await ref.read(appSessionProvider.notifier).client!.savePaymentGatewayConfig({
+        'provider': provider,
+        if (merchant.isNotEmpty) 'merchantId': merchant,
+        if (vpa.isNotEmpty) 'upiVpa': vpa,
+        if (payee.isNotEmpty) 'payeeName': payee,
+        if (secret.isNotEmpty) 'webhookSecret': secret,
+        'isEnabled': enabled,
+        'isLiveMode': false,
+      });
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Saved $provider gateway configuration (secrets encrypted).');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Gateway save failed: $e');
+    }
+  }
+
+  Future<void> _createOnlineOrderDialog({String? studentId, InvoiceSummary? invoice}) async {
+    final targetStudent = studentId ?? _selectedStudentId;
+    final targetInv = invoice ?? _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
+    if (targetStudent == null || targetInv == null) {
+      setState(() => _statusMsg = 'Select a student and an open invoice first.');
+      return;
+    }
+    if (targetInv.balanceAmount <= 0) {
+      setState(() => _statusMsg = 'Selected invoice has no open balance.');
+      return;
+    }
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Generated online UPI QR order for ${targetInv.invoiceNumber} (${formatInr(targetInv.balanceAmount)}, demo).');
+      return;
+    }
+    try {
+      final order = await ref.read(appSessionProvider.notifier).client!.createOnlinePaymentOrder({
+        'studentId': targetStudent,
+        'invoiceId': targetInv.id,
+        'provider': 'Razorpay',
+        'amount': targetInv.balanceAmount,
+      });
+      await _loadAll();
+      if (!mounted) return;
+      final qrDataUri = order['qrCodeDataUri']?.toString();
+      final upiUri = order['upiIntentUri']?.toString();
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Online Payment Order ${order['orderNumber']}'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text('Invoice: ${order['invoiceNumber'] ?? targetInv.invoiceNumber} • ${formatInr((order['amount'] as num?) ?? targetInv.balanceAmount)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                if (qrDataUri != null && qrDataUri.contains(','))
+                  Image.memory(
+                    base64Decode(qrDataUri.split(',').last),
+                    width: 180,
+                    height: 180,
+                    fit: BoxFit.contain,
+                  )
+                else
+                  const Text('Configure a School UPI VPA to render an inline QR code.', textAlign: TextAlign.center),
+                if (upiUri != null && upiUri.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  SelectableText(upiUri, style: const TextStyle(fontSize: 11, color: Color(0xFF334155))),
+                ],
+                const SizedBox(height: 8),
+                Text('Provider Order: ${order['providerOrderId'] ?? '-'}', style: const TextStyle(fontSize: 11)),
+              ],
+            ),
+          ),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
+        ),
+      );
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Create online order failed: $e');
+    }
+  }
+
+  Future<void> _reconcileOrderDialog(Map<String, dynamic> order) async {
+    final utrCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Reconcile ${order['orderNumber']}'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Amount: ${formatInr((order['amount'] as num?) ?? 0)}'),
+            const SizedBox(height: 8),
+            TextField(controller: utrCtrl, decoration: const InputDecoration(labelText: 'UTR / Bank / Gateway Payment ID *')),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Reconcile & Issue Receipt')),
+        ],
+      ),
+    );
+    final utr = utrCtrl.text.trim();
+    utrCtrl.dispose();
+    if (ok != true || utr.isEmpty || !mounted) return;
+    if (!_isLive) {
+      setState(() => _statusMsg = 'Reconciled ${order['orderNumber']} with UTR $utr (demo).');
+      return;
+    }
+    try {
+      final res = await ref.read(appSessionProvider.notifier).client!.reconcileOnlinePaymentOrder(
+            order['id'].toString(),
+            externalReference: utr,
+          );
+      await _loadAll();
+      if (mounted) setState(() => _statusMsg = 'Reconciled ${order['orderNumber']} → Receipt ${res['receiptNumber']}.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Reconciliation failed: $e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
@@ -725,12 +922,24 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                       subtitle: Text(
                                         'Total ${formatInr(inv.totalAmount)} • Concession ${formatInr(inv.concessionAmount)} • Paid ${formatInr(inv.paidAmount)}',
                                       ),
-                                      trailing: Column(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        crossAxisAlignment: CrossAxisAlignment.end,
+                                      trailing: Wrap(
+                                        spacing: 8,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
                                         children: [
-                                          InrMoneyText(amount: inv.balanceAmount, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                          Text(inv.status, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                          Column(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            crossAxisAlignment: CrossAxisAlignment.end,
+                                            children: [
+                                              InrMoneyText(amount: inv.balanceAmount, style: const TextStyle(fontWeight: FontWeight.w700)),
+                                              Text(inv.status, style: const TextStyle(fontSize: 11, color: Color(0xFF64748B))),
+                                            ],
+                                          ),
+                                          if (inv.balanceAmount > 0 && safeStudentId != null)
+                                            OutlinedButton.icon(
+                                              onPressed: () => _createOnlineOrderDialog(studentId: safeStudentId, invoice: inv),
+                                              icon: const Icon(Icons.qr_code_2, size: 16),
+                                              label: const Text('Pay UPI'),
+                                            ),
                                         ],
                                       ),
                                     ),
@@ -926,6 +1135,65 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               ),
                             ],
                           ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Card(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.spaceBetween,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  const Text('Online Payments (UPI / Razorpay)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15)),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: _configureGatewayDialog,
+                                        icon: const Icon(Icons.settings_outlined, size: 16),
+                                        label: const Text('Configure Gateway'),
+                                      ),
+                                      OutlinedButton.icon(
+                                        onPressed: () => _createOnlineOrderDialog(),
+                                        icon: const Icon(Icons.qr_code_2, size: 16),
+                                        label: const Text('Generate UPI QR Order'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (_onlineOrders.isEmpty)
+                              const Padding(
+                                padding: EdgeInsets.all(14),
+                                child: Text('No online payment orders created yet. Webhook endpoint: /api/v1/fees/webhooks/razorpay',
+                                    style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
+                              )
+                            else
+                              ..._onlineOrders.take(15).map((o) {
+                                final isCaptured = o['status'] == 'Captured';
+                                return ListTile(
+                                  dense: true,
+                                  leading: Icon(isCaptured ? Icons.check_circle_outline : Icons.pending_outlined,
+                                      color: isCaptured ? OmegaTheme.secondaryTeal : OmegaTheme.primaryNavy),
+                                  title: Text('${o['orderNumber']} • ${formatInr((o['amount'] as num?) ?? 0)}'),
+                                  subtitle: Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
+                                  trailing: isCaptured
+                                      ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Reconciled')
+                                      : OutlinedButton(
+                                          onPressed: () => _reconcileOrderDialog(o),
+                                          child: const Text('Reconcile UTR'),
+                                        ),
+                                );
+                              }),
+                          ],
                         ),
                       ),
                     ],

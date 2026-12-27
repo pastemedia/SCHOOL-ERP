@@ -75,6 +75,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   bool _published = false;
   List<String> _publishedRevisionIds = [];
   List<Map<String, dynamic>> _questionPapers = const [];
+  String _reportFormat = 'standard';
   String? _statusMsg;
 
   @override
@@ -581,8 +582,8 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     }
     try {
       final revId = _publishedRevisionIds.first;
-      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId);
-      final saved = await saveExportBytes(fileName: 'ReportCard-$revId.pdf', bytes: bytes);
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId, format: _reportFormat);
+      final saved = await saveExportBytes(fileName: 'ReportCard-$revId-$_reportFormat.pdf', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Report card PDF failed: $e');
@@ -597,16 +598,33 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
 
   Future<void> _downloadRevisionPdf(String revId) async {
     if (!_isLive) {
-      setState(() => _statusMsg = 'Report Card A4 PDF generated for $revId (demo).');
+      setState(() => _statusMsg = 'Report Card PDF ($_reportFormat) generated for $revId (demo).');
       return;
     }
     try {
-      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId);
-      final saved = await saveExportBytes(fileName: 'ReportCard-$revId.pdf', bytes: bytes);
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadReportCardPdf(revId, format: _reportFormat);
+      final saved = await saveExportBytes(fileName: 'ReportCard-$revId-$_reportFormat.pdf', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Report card PDF failed: $e');
     }
+  }
+
+  Widget _reportFormatDropdown() {
+    return SizedBox(
+      width: 190,
+      child: DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: _reportFormat,
+        decoration: const InputDecoration(labelText: 'Report Card Format', isDense: true),
+        items: const [
+          DropdownMenuItem(value: 'standard', child: Text('Standard A4')),
+          DropdownMenuItem(value: 'cbse', child: Text('CBSE 8-Point')),
+          DropdownMenuItem(value: 'nep2020', child: Text('NEP-2020 HPC')),
+        ],
+        onChanged: (v) => setState(() => _reportFormat = v ?? 'standard'),
+      ),
+    );
   }
 
   @override
@@ -626,7 +644,15 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text('Published Exam Results', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-              OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _reportFormatDropdown(),
+                  OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
+                ],
+              ),
             ],
           ),
           if (_linkedChildren.isNotEmpty) ...[
@@ -747,11 +773,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             Wrap(
               spacing: 8,
               runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 StatusIndicatorBadge(
                   level: _published ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
                   label: _published ? 'Published (Rev $_revision)' : 'Draft Marks',
                 ),
+                _reportFormatDropdown(),
                 if (canPublish)
                   OutlinedButton.icon(onPressed: _createExamDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Create Exam')),
                 OutlinedButton.icon(onPressed: _saveDraftMarks, icon: const Icon(Icons.save_outlined, size: 16), label: const Text('Save Draft')),
