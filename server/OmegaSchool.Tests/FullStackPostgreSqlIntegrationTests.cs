@@ -441,6 +441,13 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             schemeId = (await db.GradingSchemes.FirstAsync(g => g.SchoolId == schoolId && g.IsDefault)).Id;
         }
 
+        var certificates = await _client.GetByteArrayAsync($"/api/v1/sections/{sectionId}/enrolment-certificates/pdf");
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(certificates[..4]));
+        var customScheme = await _client.PostAsJsonAsync("/api/v1/exams/grading-schemes", new {
+            name = "Two bands", code = "TWO", board = "Test", bands = new[] {
+                new { grade = "A", minPercentage = 60m }, new { grade = "B", minPercentage = 0m } } });
+        customScheme.EnsureSuccessStatusCode();
+        Assert.Contains("59.99", await customScheme.Content.ReadAsStringAsync());
         var examCreate = await _client.PostAsJsonAsync("/api/v1/exams", new
         {
             academicYearId = yearId,
@@ -483,6 +490,9 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.False(zeroEntry.GetProperty("isAbsent").GetBoolean());
         Assert.Equal(0m, zeroEntry.GetProperty("marksObtained").GetDecimal());
 
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { })).StatusCode);
+        (await _client.PostAsJsonAsync($"/api/v1/exams/{examId}/marks", new { sectionId, entries = new[] {
+            new { examSubjectId = examSub2Id, enrolmentId = enrolmentBId, studentId = studentBId, isExempt = true } } })).EnsureSuccessStatusCode();
         var pubResp = await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { });
         pubResp.EnsureSuccessStatusCode();
         var revIds = (await pubResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("publishedRevisionIds");

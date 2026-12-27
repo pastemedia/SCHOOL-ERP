@@ -750,6 +750,13 @@ class OmegaApiClient {
       });
 
   // ---- Exams (EXM) ----
+  Future<void> createGradingScheme(Map<String,dynamic> data) => _guard(() async {
+        await _dio.post('/api/v1/exams/grading-schemes',data:data);
+      });
+
+  Future<Uint8List> enrolmentCertificates(String sectionId) =>
+      _downloadBytes('/api/v1/sections/$sectionId/enrolment-certificates/pdf');
+
   Future<List<Map<String, dynamic>>> getGradingSchemes() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/exams/grading-schemes');
         return (res.data ?? []).cast<Map<String, dynamic>>();

@@ -87,9 +87,10 @@ class _OfficeState extends ConsumerState<OfficeScreen> {
                         child: const Text('Close'))
                   ]));
     } catch (e) {
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('Brief unavailable: $e')));
+      }
     } finally {
       if (mounted) setState(() => _generating = false);
     }
