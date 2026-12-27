@@ -32,6 +32,7 @@ class AttendanceScreen extends ConsumerStatefulWidget {
 
 class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   final _dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
+  final _rosterFilterCtrl = TextEditingController();
   String _slot = 'Morning';
   List<Map<String, dynamic>> _sections = [
     {'id': 'demo-sec', 'name': 'VIII-A (Demo)', 'academicYearId': 'demo-year'},
@@ -67,6 +68,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   @override
   void dispose() {
     _dateCtrl.dispose();
+    _rosterFilterCtrl.dispose();
     super.dispose();
   }
 
@@ -641,12 +643,39 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                     ),
                   ),
                 SizedBox(
-                  width: 150,
+                  width: 185,
                   child: TextField(
                     controller: _dateCtrl,
-                    decoration: const InputDecoration(labelText: 'Date (YYYY-MM-DD)'),
+                    decoration: InputDecoration(
+                      labelText: 'Date (YYYY-MM-DD)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Pick date',
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        onPressed: () async {
+                          final initial = DateTime.tryParse(_dateCtrl.text.trim()) ?? DateTime.now();
+                          final picked = await showDatePicker(
+                            context: context,
+                            initialDate: initial,
+                            firstDate: DateTime(2020),
+                            lastDate: DateTime.now().add(const Duration(days: 30)),
+                          );
+                          if (picked != null && mounted) {
+                            setState(() => _dateCtrl.text = picked.toIso8601String().substring(0, 10));
+                            await _loadRoster();
+                          }
+                        },
+                      ),
+                    ),
                     onSubmitted: (_) => _loadRoster(),
                   ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.today, size: 16),
+                  label: const Text('Today'),
+                  onPressed: () {
+                    setState(() => _dateCtrl.text = DateTime.now().toIso8601String().substring(0, 10));
+                    _loadRoster();
+                  },
                 ),
                 SizedBox(
                   width: 140,
@@ -670,68 +699,96 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             ),
           ),
         ),
+        const SizedBox(height: 8),
+        const OmegaStepHint(
+          text: 'Tap P / A / L / E for each student, or tap "Mark All Present" first and mark only absentees. Offline drafts sync automatically.',
+        ),
         if (_roster.isNotEmpty) ...[
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Present: $presentCount'),
               StatusIndicatorBadge(level: absentCount > 0 ? OmegaHealthLevel.failed : OmegaHealthLevel.normal, label: 'Absent: $absentCount'),
               StatusIndicatorBadge(level: lateCount > 0 ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal, label: 'Late: $lateCount'),
               StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Excused: $excusedCount'),
+              SizedBox(
+                width: 240,
+                child: TextField(
+                  controller: _rosterFilterCtrl,
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    prefixIcon: Icon(Icons.search, size: 18),
+                    hintText: 'Filter student by name / ADM...',
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
             ],
           ),
         ],
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
         ],
         const SizedBox(height: 12),
         Card(
           child: _roster.isEmpty
               ? const Padding(padding: EdgeInsets.all(16), child: Text('No students loaded for this section.'))
-              : Column(
-                  children: _roster
-                      .map((entry) => Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            child: Wrap(
-                              alignment: WrapAlignment.spaceBetween,
-                              crossAxisAlignment: WrapCrossAlignment.center,
-                              spacing: 8,
-                              runSpacing: 6,
-                              children: [
-                                Text(entry.label, style: const TextStyle(fontWeight: FontWeight.w500)),
-                                Wrap(
-                                  spacing: 8,
+              : Builder(
+                  builder: (_) {
+                    final fq = _rosterFilterCtrl.text.trim().toLowerCase();
+                    final visible = fq.isEmpty
+                        ? _roster
+                        : _roster.where((e) => e.label.toLowerCase().contains(fq)).toList();
+                    if (visible.isEmpty) {
+                      return const Padding(padding: EdgeInsets.all(16), child: Text('No students match your filter.'));
+                    }
+                    return Column(
+                      children: visible
+                          .map((entry) => Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
                                   crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  runSpacing: 6,
                                   children: [
-                                    SegmentedButton<String>(
-                                      segments: const [
-                                        ButtonSegment(value: 'Present', label: Text('P')),
-                                        ButtonSegment(value: 'Absent', label: Text('A')),
-                                        ButtonSegment(value: 'Late', label: Text('L')),
-                                        ButtonSegment(value: 'Excused', label: Text('E')),
+                                    Text(entry.label, style: const TextStyle(fontWeight: FontWeight.w500)),
+                                    Wrap(
+                                      spacing: 8,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: [
+                                        SegmentedButton<String>(
+                                          segments: const [
+                                            ButtonSegment(value: 'Present', label: Text('P')),
+                                            ButtonSegment(value: 'Absent', label: Text('A')),
+                                            ButtonSegment(value: 'Late', label: Text('L')),
+                                            ButtonSegment(value: 'Excused', label: Text('E')),
+                                          ],
+                                          selected: {entry.status},
+                                          onSelectionChanged: entry.isLocked
+                                              ? null
+                                              : (sel) => setState(() => entry.status = sel.first),
+                                        ),
+                                        if (entry.isLocked && canCorrectLocked && entry.recordId != null)
+                                          TextButton.icon(
+                                            onPressed: () => _correctRecordDialog(entry),
+                                            icon: const Icon(Icons.edit_note, size: 16),
+                                            label: const Text('Correct'),
+                                          )
+                                        else if (entry.isLocked)
+                                          const StatusIndicatorBadge(level: OmegaHealthLevel.degraded, label: 'Locked'),
                                       ],
-                                      selected: {entry.status},
-                                      onSelectionChanged: entry.isLocked
-                                          ? null
-                                          : (sel) => setState(() => entry.status = sel.first),
                                     ),
-                                    if (entry.isLocked && canCorrectLocked && entry.recordId != null)
-                                      TextButton.icon(
-                                        onPressed: () => _correctRecordDialog(entry),
-                                        icon: const Icon(Icons.edit_note, size: 16),
-                                        label: const Text('Correct'),
-                                      )
-                                    else if (entry.isLocked)
-                                      const StatusIndicatorBadge(level: OmegaHealthLevel.degraded, label: 'Locked'),
                                   ],
                                 ),
-                              ],
-                            ),
-                          ))
-                      .toList(),
+                              ))
+                          .toList(),
+                    );
+                  },
                 ),
         ),
         if (cache.commands.isNotEmpty) ...[

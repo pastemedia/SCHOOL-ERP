@@ -493,6 +493,19 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   }
 
   Future<void> _saveDraftMarks() async {
+    final activeExam = _exams.where((e) => e['id'].toString() == _selectedExamId).firstOrNull;
+    final examSubs = (activeExam?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final activeSub = examSubs.where((s) => s['id'].toString() == _selectedExamSubjectId).firstOrNull;
+    final maxMarks = ((activeSub?['maxMarks'] as num?) ?? 100).toDouble();
+
+    for (final r in _rows) {
+      if (r.isAbsent || r.isExempt || r.score == null) continue;
+      if (r.score! < 0 || r.score! > maxMarks) {
+        setState(() => _statusMsg = 'Invalid mark for ${r.student}: score must be between 0 and ${maxMarks.toStringAsFixed(0)} (or tap AB / EX).');
+        return;
+      }
+    }
+
     if (!_isLive) {
       setState(() => _statusMsg = 'Saved ${_rows.length} draft mark entries (demo).');
       return;
@@ -518,7 +531,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       });
       if (mounted) setState(() => _statusMsg = 'Saved ${entries.length} draft marks to server.');
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Save marks failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Save marks failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -530,8 +543,9 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         title: Text(_published ? 'Publish Corrected Revision (Rev ${_revision + 1})' : 'Publish Official Results'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Published ResultRevisions are immutable. Peer rank is hidden by default.'),
+            const Text('Published results become official and visible to parents. Any future changes will create a new audited revision.'),
             if (_published) ...[
               const SizedBox(height: 10),
               TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Correction Reason')),
@@ -540,7 +554,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish Results')),
         ],
       ),
     );
@@ -570,7 +584,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         _statusMsg = 'Published ${ids.length} immutable ResultRevision(s).';
       });
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Publish failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Publish failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -586,7 +600,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       final saved = await saveExportBytes(fileName: 'ReportCard-$revId-$_reportFormat.pdf', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Report card PDF failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Report card PDF failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -861,7 +875,32 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
+        ],
+        if (_rows.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              StatusIndicatorBadge(
+                level: OmegaHealthLevel.normal,
+                label: 'Entered: ${_rows.where((r) => !r.isAbsent && !r.isExempt && r.score != null).length}',
+              ),
+              StatusIndicatorBadge(
+                level: _rows.any((r) => r.isAbsent) ? OmegaHealthLevel.failed : OmegaHealthLevel.normal,
+                label: 'AB: ${_rows.where((r) => r.isAbsent).length}',
+              ),
+              StatusIndicatorBadge(
+                level: OmegaHealthLevel.maintenance,
+                label: 'EX: ${_rows.where((r) => r.isExempt).length}',
+              ),
+              StatusIndicatorBadge(
+                level: _rows.any((r) => !r.isAbsent && !r.isExempt && r.score == null) ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal,
+                label: 'Pending: ${_rows.where((r) => !r.isAbsent && !r.isExempt && r.score == null).length}',
+              ),
+            ],
+          ),
         ],
         const SizedBox(height: 12),
         Card(

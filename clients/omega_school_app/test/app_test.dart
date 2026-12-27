@@ -280,4 +280,70 @@ void main() {
       container.dispose();
     }
   });
+
+  testWidgets('Milestone 13 UX: Quick Tasks, Quick Jump search, Contextual Help, High-Contrast toggle, and Safe Logout', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final container = ProviderContainer(overrides: [
+      secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+    ]);
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(container: container, child: const OmegaSchoolApp()),
+    );
+    await tester.pumpAndSettle();
+
+    // Enter Principal Demo
+    final principalChip = find.text('Principal Demo');
+    await tester.ensureVisible(principalChip);
+    await tester.tap(principalChip);
+    await tester.pumpAndSettle();
+    expect(find.text('Quick Tasks'), findsOneWidget);
+
+    // Quick Jump search -> type "tally" -> navigate to ReportsScreen
+    await tester.tap(find.byTooltip('Find feature'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, 'tally');
+    await tester.pumpAndSettle();
+    final reportsTile = find.descendant(of: find.byType(AlertDialog), matching: find.textContaining('Reports'));
+    expect(reportsTile, findsWidgets);
+    await tester.tap(reportsTile.first);
+    await tester.pumpAndSettle();
+    expect(find.text('Reports & Exports'), findsOneWidget);
+
+    // Contextual Help & High-Contrast Mode toggle
+    await tester.tap(find.byTooltip('Help & Guide'));
+    await tester.pumpAndSettle();
+    expect(find.text('High-Contrast Mode'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    expect(container.read(appSessionProvider).highContrast, isTrue);
+    await tester.tap(find.text('Got it'));
+    await tester.pumpAndSettle();
+
+    // Safe Logout warning when offline drafts exist, Cancel stays signed in
+    await container.read(appSessionProvider.notifier).enqueueOfflineAttendanceDraft({'sectionId': 'sec-1'});
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.logout));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign out of Omega School ERP?'), findsOneWidget);
+    expect(find.textContaining('1 unsaved offline draft(s)'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(container.read(appSessionProvider).isAuthenticated, isTrue);
+    expect(find.text('Reports & Exports'), findsOneWidget);
+
+    // Confirm Sign Out returns to Onboarding
+    await tester.tap(find.byIcon(Icons.logout));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Sign Out'));
+    await tester.pumpAndSettle();
+    expect(container.read(appSessionProvider).isAuthenticated, isFalse);
+    expect(find.text('Pair QR'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

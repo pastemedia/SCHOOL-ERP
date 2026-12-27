@@ -222,6 +222,31 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       setState(() => _statusMsg = 'Enter a positive payment amount.');
       return;
     }
+    final activeInv = _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
+    if (activeInv != null && amount > activeInv.balanceAmount) {
+      setState(() => _statusMsg =
+          'Amount (${formatInr(amount)}) is more than the open balance (${formatInr(activeInv.balanceAmount)}). Tap "Exact Balance" to fix.');
+      return;
+    }
+    if (_isLive && (_selectedStudentId == null || _selectedInvoiceId == null)) {
+      setState(() => _statusMsg = 'Select a student with an open invoice first.');
+      return;
+    }
+    final activeStudent = _students.where((s) => s.id == _selectedStudentId).firstOrNull;
+    final confirmed = await confirmActionDialog(
+      context,
+      title: 'Confirm Fee Payment',
+      message: 'Please double-check these details before issuing an official numbered receipt:',
+      details: [
+        'Student: ${activeStudent?.fullName ?? '-'}',
+        'Invoice: ${activeInv?.invoiceNumber ?? '-'}',
+        'Amount: ${formatInr(amount)}',
+        'Mode: ${_method == 'BankTransfer' ? 'Bank Transfer' : _method}',
+      ],
+      confirmLabel: 'Confirm & Issue Receipt',
+    );
+    if (!confirmed || !mounted) return;
+
     if (!_isLive) {
       setState(() {
         _lastPaymentId = 'demo-pay';
@@ -229,10 +254,6 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _lastReceiptNo = 'RCP-2026-00001';
         _statusMsg = 'Collected ${formatInr(amount)} via $_method. Receipt: $_lastReceiptNo (demo).';
       });
-      return;
-    }
-    if (_selectedStudentId == null || _selectedInvoiceId == null) {
-      setState(() => _statusMsg = 'Select a student with an open invoice first.');
       return;
     }
     final openSessionId = _cashSessions.where((c) => c['closedAtUtc'] == null).firstOrNull?['id']?.toString();
@@ -256,7 +277,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       });
       await _loadAll();
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Payment failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Payment failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -1012,7 +1033,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
             ),
             if (_statusMsg != null) ...[
               const SizedBox(height: 10),
-              Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+              OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
             ],
             const SizedBox(height: 12),
             Expanded(
@@ -1020,6 +1041,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                 children: [
                   ListView(
                     children: [
+                      const OmegaStepHint(
+                        text: 'Step 1: Pick Student & Invoice  •  Step 2: Confirm Amount & Payment Mode  •  Step 3: Collect & Print PDF Receipt.',
+                      ),
+                      const SizedBox(height: 10),
                       Card(
                         child: Padding(
                           padding: const EdgeInsets.all(16),
@@ -1076,6 +1101,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               Wrap(
                                 spacing: 12,
                                 runSpacing: 10,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
                                   SizedBox(
                                     width: 180,
@@ -1085,6 +1111,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                       decoration: const InputDecoration(labelText: 'Payment Amount (INR)'),
                                     ),
                                   ),
+                                  if (activeInv != null && activeInv.balanceAmount > 0)
+                                    ActionChip(
+                                      avatar: const Icon(Icons.done, size: 16),
+                                      label: const Text('Exact Balance'),
+                                      onPressed: () => setState(() => _amountCtrl.text = activeInv.balanceAmount.toStringAsFixed(2)),
+                                    ),
                                   SizedBox(
                                     width: 240,
                                     child: TextField(

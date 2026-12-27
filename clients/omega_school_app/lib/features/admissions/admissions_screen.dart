@@ -61,6 +61,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
     String gender = 'Female';
     String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
     String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
+    String? modalError;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -73,11 +74,36 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (modalError != null) ...[
+                    OmegaFeedbackBanner(message: modalError!, kind: OmegaFeedbackKind.error),
+                    const SizedBox(height: 8),
+                  ],
                   TextField(controller: fullNameCtrl, decoration: const InputDecoration(labelText: 'Applicant Full Name *')),
                   const SizedBox(height: 8),
                   TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (optional)')),
                   const SizedBox(height: 8),
-                  TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
+                  TextField(
+                    controller: dobCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Date of Birth (YYYY-MM-DD)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Pick date',
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        onPressed: () async {
+                          final initial = DateTime.tryParse(dobCtrl.text.trim()) ?? DateTime(2014, 5, 10);
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: initial,
+                            firstDate: DateTime(1995),
+                            lastDate: DateTime.now(),
+                          );
+                          if (picked != null) {
+                            dobCtrl.text = picked.toIso8601String().substring(0, 10);
+                          }
+                        },
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     isExpanded: true,
@@ -109,14 +135,23 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                   const SizedBox(height: 8),
                   TextField(controller: guardianCtrl, decoration: const InputDecoration(labelText: 'Guardian Name *')),
                   const SizedBox(height: 8),
-                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                  TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Guardian Phone')),
                 ],
               ),
             ),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Submit')),
+            FilledButton(
+              onPressed: () {
+                if (fullNameCtrl.text.trim().isEmpty || guardianCtrl.text.trim().isEmpty) {
+                  setModal(() => modalError = 'Please enter both Applicant Full Name and Guardian Name.');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Submit'),
+            ),
           ],
         ),
       ),
@@ -294,7 +329,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
       await _load();
       if (mounted) setState(() => _statusMsg = 'Application approved on server.');
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Approve failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Approve failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -320,29 +355,40 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
             ),
           ],
         ),
+        const SizedBox(height: 8),
+        const OmegaStepHint(text: 'Record walk-in applicants or bulk-import a CSV, then tap Approve / Enrol to assign a class section and admission number.'),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
         ],
         const SizedBox(height: 12),
-        Card(
-          child: Column(
-            children: _apps.map((a) {
-              final applicant = a['applicant'] as Map? ?? {};
-              final name = applicant['fullName']?.toString() ?? 'Applicant';
-              final status = a['status']?.toString() ?? 'Applied';
-              final isPending = status == 'Applied' || status == '1' || status == 'Enquiry' || status == '0';
-              return ListTile(
-                leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
-                title: Text('${a['applicationNumber']} • $name'),
-                subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),
-                trailing: isPending
-                    ? OutlinedButton(onPressed: () => _approveAndEnrol(a['id'].toString(), name), child: const Text('Approve / Enrol'))
-                    : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: status),
-              );
-            }).toList(),
+        if (_apps.isEmpty)
+          OmegaEmptyState(
+            icon: Icons.how_to_reg_outlined,
+            title: 'No admission applications yet',
+            subtitle: 'Start by adding a walk-in student inquiry or uploading a CSV file.',
+            actionLabel: 'New Application',
+            onAction: _newWalkInDialog,
+          )
+        else
+          Card(
+            child: Column(
+              children: _apps.map((a) {
+                final applicant = a['applicant'] as Map? ?? {};
+                final name = applicant['fullName']?.toString() ?? 'Applicant';
+                final status = a['status']?.toString() ?? 'Applied';
+                final isPending = status == 'Applied' || status == '1' || status == 'Enquiry' || status == '0';
+                return ListTile(
+                  leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
+                  title: Text('${a['applicationNumber']} • $name'),
+                  subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),
+                  trailing: isPending
+                      ? OutlinedButton(onPressed: () => _approveAndEnrol(a['id'].toString(), name), child: const Text('Approve / Enrol'))
+                      : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: status),
+                );
+              }).toList(),
+            ),
           ),
-        ),
       ],
     );
   }

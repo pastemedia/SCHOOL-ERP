@@ -31,6 +31,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final _adminPassCtrl = TextEditingController();
 
   bool _busy = false;
+  bool _obscureSignInPass = true;
+  bool _obscureAdminPass = true;
+  bool _showMfaInput = false;
   String? _statusMessage;
   bool _isError = false;
 
@@ -47,57 +50,88 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   Future<void> _probeServer() async {
+    final ep = _endpointCtrl.text.trim();
+    if (ep.isEmpty) {
+      setState(() { _statusMessage = 'Please enter your school server address first.'; _isError = true; });
+      return;
+    }
     setState(() { _busy = true; _statusMessage = null; _isError = false; });
     try {
-      final res = await ref.read(appSessionProvider.notifier).probeHealth(_endpointCtrl.text.trim());
+      final res = await ref.read(appSessionProvider.notifier).probeHealth(ep);
       if (!mounted) return;
+      final bootstrapped = res['bootstrapped'] == true;
       setState(() {
-        _statusMessage = 'Server ${res['status'] ?? 'ok'} (DB: ${res['database'] ?? 'unknown'}, bootstrapped: ${res['bootstrapped']})';
+        _statusMessage = bootstrapped
+            ? 'School server is online and ready to sign in.'
+            : 'School server is online! Go to the Bootstrap tab for first-time setup.';
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() { _statusMessage = 'Probe failed: $e'; _isError = true; });
+      setState(() { _statusMessage = friendlyErrorMessage(e); _isError = true; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _loginLive() async {
+    final ep = _endpointCtrl.text.trim();
+    final email = _emailCtrl.text.trim();
+    final pass = _passCtrl.text;
+    if (ep.isEmpty || email.isEmpty || pass.isEmpty) {
+      setState(() { _statusMessage = 'Please enter server address, email, and password.'; _isError = true; });
+      return;
+    }
     setState(() { _busy = true; _statusMessage = null; _isError = false; });
     try {
       await ref.read(appSessionProvider.notifier).loginLive(
-            endpoint: _endpointCtrl.text.trim(),
-            email: _emailCtrl.text.trim(),
-            password: _passCtrl.text,
-            totpCode: _totpCtrl.text.trim(),
+            endpoint: ep,
+            email: email,
+            password: pass,
+            totpCode: _showMfaInput ? _totpCtrl.text.trim() : '',
           );
     } catch (e) {
       if (!mounted) return;
-      setState(() { _statusMessage = '$e'; _isError = true; });
+      setState(() { _statusMessage = friendlyErrorMessage(e); _isError = true; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _pairQr() async {
+    final qr = _qrCtrl.text.trim();
+    if (qr.isEmpty) {
+      setState(() { _statusMessage = 'Paste the pairing QR code text shown in Server Manager first.'; _isError = true; });
+      return;
+    }
     setState(() { _busy = true; _statusMessage = null; _isError = false; });
     try {
       final parsed = await ref.read(appSessionProvider.notifier).redeemPairingQr(
-            _qrCtrl.text.trim(),
+            qr,
             deviceName: _deviceNameCtrl.text.trim().isEmpty ? 'Omega Device' : _deviceNameCtrl.text.trim(),
           );
       if (!mounted) return;
       _endpointCtrl.text = parsed.endpoint;
-      setState(() { _statusMessage = 'Paired securely with ${parsed.endpoint}'; });
+      setState(() { _statusMessage = 'Device paired securely with ${parsed.endpoint}. You can sign in now.'; });
     } catch (e) {
       if (!mounted) return;
-      setState(() { _statusMessage = '$e'; _isError = true; });
+      setState(() { _statusMessage = friendlyErrorMessage(e); _isError = true; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _bootstrapServer() async {
+    if (_endpointCtrl.text.trim().isEmpty ||
+        _bootTokenCtrl.text.trim().isEmpty ||
+        _schoolNameCtrl.text.trim().isEmpty ||
+        _adminEmailCtrl.text.trim().isEmpty) {
+      setState(() { _statusMessage = 'Please fill in server address, setup token, school name, and admin email.'; _isError = true; });
+      return;
+    }
+    if (_adminPassCtrl.text.length < 8) {
+      setState(() { _statusMessage = 'Admin password must be at least 8 characters long.'; _isError = true; });
+      return;
+    }
     setState(() { _busy = true; _statusMessage = null; _isError = false; });
     try {
       await ref.read(appSessionProvider.notifier).bootstrapLiveServer(
@@ -116,7 +150,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           );
     } catch (e) {
       if (!mounted) return;
-      setState(() { _statusMessage = '$e'; _isError = true; });
+      setState(() { _statusMessage = friendlyErrorMessage(e); _isError = true; });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -131,218 +165,262 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       length: 3,
       child: Scaffold(
         body: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 620),
-            child: Card(
-              margin: const EdgeInsets.all(20),
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 8,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 620),
+              child: Card(
+                margin: const EdgeInsets.symmetric(horizontal: 20),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.school, size: 30, color: OmegaTheme.primaryNavy),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  l10n.t('appTitle'),
+                                  overflow: TextOverflow.ellipsis,
+                                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                            ],
+                          ),
+                          DropdownButton<Locale>(
+                            value: session.locale,
+                            underline: const SizedBox.shrink(),
+                            items: AppLocalizations.supportedLocales
+                                .map((loc) => DropdownMenuItem(
+                                      value: loc,
+                                      child: Text(AppLocalizations.localeDisplayName(loc), style: const TextStyle(fontSize: 12)),
+                                    ))
+                                .toList(),
+                            onChanged: (loc) {
+                              if (loc != null) ref.read(appSessionProvider.notifier).setLocale(loc);
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text('Offline-ready school ERP. Sign in over your school Wi-Fi or try Demo Mode below.'),
+                      const SizedBox(height: 12),
+                      const TabBar(
+                        isScrollable: true,
+                        tabAlignment: TabAlignment.start,
+                        tabs: [
+                          Tab(icon: Icon(Icons.login), text: 'Sign In'),
+                          Tab(icon: Icon(Icons.qr_code_scanner), text: 'Pair QR'),
+                          Tab(icon: Icon(Icons.rocket_launch_outlined), text: 'Bootstrap'),
+                        ],
+                      ),
+                      if (_statusMessage != null) ...[
+                        const SizedBox(height: 10),
+                        OmegaFeedbackBanner(
+                          message: _statusMessage!,
+                          kind: _isError ? OmegaFeedbackKind.error : OmegaFeedbackKind.success,
+                          onDismiss: () => setState(() => _statusMessage = null),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 330,
+                        child: TabBarView(
                           children: [
-                            const Icon(Icons.school, size: 30, color: OmegaTheme.primaryNavy),
-                            const SizedBox(width: 10),
-                            Flexible(
-                              child: Text(
-                                l10n.t('appTitle'),
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
+                            SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  TextField(
+                                    controller: _endpointCtrl,
+                                    decoration: const InputDecoration(labelText: 'School Server Address'),
+                                  ),
+                                  Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton.icon(
+                                      onPressed: _busy ? null : _probeServer,
+                                      icon: const Icon(Icons.network_check, size: 16),
+                                      label: const Text('Test Server Connection'),
+                                    ),
+                                  ),
+                                  TextField(
+                                    controller: _emailCtrl,
+                                    keyboardType: TextInputType.emailAddress,
+                                    decoration: const InputDecoration(labelText: 'Email / Username'),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: _passCtrl,
+                                    obscureText: _obscureSignInPass,
+                                    decoration: InputDecoration(
+                                      labelText: 'Password',
+                                      suffixIcon: IconButton(
+                                        tooltip: _obscureSignInPass ? 'Show password' : 'Hide password',
+                                        icon: Icon(_obscureSignInPass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                                        onPressed: () => setState(() => _obscureSignInPass = !_obscureSignInPass),
+                                      ),
+                                    ),
+                                  ),
+                                  CheckboxListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    dense: true,
+                                    controlAffinity: ListTileControlAffinity.leading,
+                                    title: const Text('I have a 2-step authenticator code', style: TextStyle(fontSize: 12.5)),
+                                    value: _showMfaInput,
+                                    onChanged: (v) => setState(() => _showMfaInput = v ?? false),
+                                  ),
+                                  if (_showMfaInput) ...[
+                                    TextField(
+                                      controller: _totpCtrl,
+                                      keyboardType: TextInputType.number,
+                                      decoration: const InputDecoration(labelText: '6-Digit Authenticator Code'),
+                                    ),
+                                    const SizedBox(height: 10),
+                                  ],
+                                  const SizedBox(height: 6),
+                                  FilledButton(
+                                    onPressed: _busy ? null : _loginLive,
+                                    child: Text(_busy ? 'Signing in...' : l10n.t('login')),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const OmegaStepHint(
+                                    text: 'Open Server Manager on the school office PC, copy the one-time QR pairing text, and paste it here.',
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: _deviceNameCtrl,
+                                    decoration: const InputDecoration(labelText: 'Name for this Device (e.g. Front Desk PC)'),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  TextField(
+                                    controller: _qrCtrl,
+                                    maxLines: 4,
+                                    decoration: InputDecoration(
+                                      labelText: l10n.t('pairQr'),
+                                      hintText: 'Paste pairing QR text here...',
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  FilledButton.icon(
+                                    onPressed: _busy ? null : _pairQr,
+                                    icon: const Icon(Icons.verified_user_outlined),
+                                    label: const Text('Verify & Pair Device'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  const OmegaStepHint(
+                                    text: 'One-time setup for a brand new school server. Find your setup token in config/bootstrap.token.',
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextField(
+                                    controller: _endpointCtrl,
+                                    decoration: const InputDecoration(labelText: 'Local Server Address'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextField(
+                                    controller: _bootTokenCtrl,
+                                    decoration: const InputDecoration(labelText: 'One-Time Setup Token *'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextField(
+                                    controller: _schoolNameCtrl,
+                                    decoration: const InputDecoration(labelText: 'School Name *'),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      SizedBox(width: 140, child: TextField(controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board'))),
+                                      SizedBox(width: 140, child: TextField(controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City'))),
+                                      SizedBox(width: 140, child: TextField(controller: _yearCodeCtrl, decoration: const InputDecoration(labelText: 'Session'))),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  TextField(controller: _adminNameCtrl, decoration: const InputDecoration(labelText: 'Admin Full Name')),
+                                  const SizedBox(height: 8),
+                                  TextField(controller: _adminEmailCtrl, keyboardType: TextInputType.emailAddress, decoration: const InputDecoration(labelText: 'Admin Email *')),
+                                  const SizedBox(height: 8),
+                                  TextField(
+                                    controller: _adminPassCtrl,
+                                    obscureText: _obscureAdminPass,
+                                    decoration: InputDecoration(
+                                      labelText: 'Admin Password (min 8 chars) *',
+                                      suffixIcon: IconButton(
+                                        tooltip: _obscureAdminPass ? 'Show password' : 'Hide password',
+                                        icon: Icon(_obscureAdminPass ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                                        onPressed: () => setState(() => _obscureAdminPass = !_obscureAdminPass),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  FilledButton(
+                                    onPressed: _busy ? null : _bootstrapServer,
+                                    child: const Text('Initialize School Server'),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
                         ),
-                        DropdownButton<Locale>(
-                          value: session.locale,
-                          underline: const SizedBox.shrink(),
-                          items: AppLocalizations.supportedLocales
-                              .map((loc) => DropdownMenuItem(
-                                    value: loc,
-                                    child: Text(AppLocalizations.localeDisplayName(loc), style: const TextStyle(fontSize: 12)),
-                                  ))
-                              .toList(),
-                          onChanged: (loc) {
-                            if (loc != null) ref.read(appSessionProvider.notifier).setLocale(loc);
-                          },
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    const Text('Local-first, offline-capable school ERP. Connect via LAN HTTPS or first-run setup.'),
-                    const SizedBox(height: 12),
-                    const TabBar(
-                      isScrollable: true,
-                      tabAlignment: TabAlignment.start,
-                      tabs: [
-                        Tab(icon: Icon(Icons.login), text: 'Sign In'),
-                        Tab(icon: Icon(Icons.qr_code_scanner), text: 'Pair QR'),
-                        Tab(icon: Icon(Icons.rocket_launch_outlined), text: 'Bootstrap'),
-                      ],
-                    ),
-                    if (_statusMessage != null) ...[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: _isError ? const Color(0xFFFEF3F2) : const Color(0xFFECFDF3),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          _statusMessage!,
-                          style: TextStyle(color: _isError ? OmegaTheme.dangerRed : OmegaTheme.successGreen, fontSize: 12),
-                        ),
                       ),
-                    ],
-                    const SizedBox(height: 12),
-                    SizedBox(
-                      height: 310,
-                      child: TabBarView(
+                      const Divider(height: 20),
+                      const Text(
+                        'First time? Try Demo Mode (no server needed)',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF475569)),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
                         children: [
-                          SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                TextField(
-                                  controller: _endpointCtrl,
-                                  decoration: const InputDecoration(labelText: 'Server Endpoint'),
-                                ),
-                                const SizedBox(height: 8),
-                                Align(
-                                  alignment: Alignment.centerRight,
-                                  child: TextButton.icon(
-                                    onPressed: _busy ? null : _probeServer,
-                                    icon: const Icon(Icons.network_check, size: 16),
-                                    label: const Text('Probe /health/ready'),
-                                  ),
-                                ),
-                                TextField(
-                                  controller: _emailCtrl,
-                                  decoration: const InputDecoration(labelText: 'Email / Username'),
-                                ),
-                                const SizedBox(height: 10),
-                                TextField(
-                                  controller: _passCtrl,
-                                  obscureText: true,
-                                  decoration: const InputDecoration(labelText: 'Password'),
-                                ),
-                                const SizedBox(height: 10),
-                                TextField(
-                                  controller: _totpCtrl,
-                                  decoration: const InputDecoration(labelText: 'TOTP MFA Code (optional)'),
-                                ),
-                                const SizedBox(height: 14),
-                                FilledButton(
-                                  onPressed: _busy ? null : _loginLive,
-                                  child: Text(_busy ? 'Signing in...' : l10n.t('login')),
-                                ),
-                              ],
-                            ),
+                          ActionChip(
+                            avatar: const Icon(Icons.admin_panel_settings_outlined, size: 16),
+                            label: const Text('Principal Demo'),
+                            onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['SchoolAdmin', 'Principal'], userName: 'Principal Demo'),
                           ),
-                          SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                TextField(
-                                  controller: _deviceNameCtrl,
-                                  decoration: const InputDecoration(labelText: 'Device Label'),
-                                ),
-                                const SizedBox(height: 10),
-                                TextField(
-                                  controller: _qrCtrl,
-                                  maxLines: 5,
-                                  decoration: InputDecoration(
-                                    labelText: l10n.t('pairQr'),
-                                    hintText: '{"v":1,"instanceId":"...","endpoint":"https://...","certPinSha256":"...","token":"...","expiresAtUtc":"..."}',
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                FilledButton.icon(
-                                  onPressed: _busy ? null : _pairQr,
-                                  icon: const Icon(Icons.verified_user_outlined),
-                                  label: const Text('Verify Pin & Pair Device'),
-                                ),
-                              ],
-                            ),
+                          ActionChip(
+                            avatar: const Icon(Icons.school_outlined, size: 16),
+                            label: const Text('Teacher Demo'),
+                            onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Teacher'], userName: 'Teacher Demo'),
                           ),
-                          SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                TextField(
-                                  controller: _endpointCtrl,
-                                  decoration: const InputDecoration(labelText: 'Local Server Endpoint'),
-                                ),
-                                const SizedBox(height: 8),
-                                TextField(
-                                  controller: _bootTokenCtrl,
-                                  decoration: const InputDecoration(labelText: 'One-Time Bootstrap Token'),
-                                ),
-                                const SizedBox(height: 8),
-                                TextField(
-                                  controller: _schoolNameCtrl,
-                                  decoration: const InputDecoration(labelText: 'School Name'),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    SizedBox(width: 140, child: TextField(controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board'))),
-                                    SizedBox(width: 140, child: TextField(controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City'))),
-                                    SizedBox(width: 140, child: TextField(controller: _yearCodeCtrl, decoration: const InputDecoration(labelText: 'Session'))),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                TextField(controller: _adminNameCtrl, decoration: const InputDecoration(labelText: 'Admin Full Name')),
-                                const SizedBox(height: 8),
-                                TextField(controller: _adminEmailCtrl, decoration: const InputDecoration(labelText: 'Admin Email')),
-                                const SizedBox(height: 8),
-                                TextField(controller: _adminPassCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Admin Password (min 8 chars)')),
-                                const SizedBox(height: 12),
-                                FilledButton(
-                                  onPressed: _busy ? null : _bootstrapServer,
-                                  child: const Text('Initialize School Server'),
-                                ),
-                              ],
-                            ),
+                          ActionChip(
+                            avatar: const Icon(Icons.payments_outlined, size: 16),
+                            label: const Text('Cashier Demo'),
+                            onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Cashier'], userName: 'Cashier Demo'),
+                          ),
+                          ActionChip(
+                            avatar: const Icon(Icons.family_restroom_outlined, size: 16),
+                            label: const Text('Parent Demo'),
+                            onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Guardian'], userName: 'Parent Demo'),
                           ),
                         ],
                       ),
-                    ),
-                    const Divider(height: 20),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        TextButton(
-                          onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['SchoolAdmin', 'Principal'], userName: 'Admin Demo'),
-                          child: const Text('Preview Admin'),
-                        ),
-                        TextButton(
-                          onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Teacher'], userName: 'Teacher Demo'),
-                          child: const Text('Preview Teacher'),
-                        ),
-                        TextButton(
-                          onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Cashier'], userName: 'Cashier Demo'),
-                          child: const Text('Preview Cashier'),
-                        ),
-                        TextButton(
-                          onPressed: () => ref.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Guardian'], userName: 'Guardian Demo'),
-                          child: const Text('Preview Parent'),
-                        ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -352,3 +430,4 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     );
   }
 }
+

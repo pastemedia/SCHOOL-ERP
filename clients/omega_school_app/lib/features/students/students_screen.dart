@@ -91,6 +91,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
     String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+    String? modalError;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -103,13 +104,38 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (modalError != null) ...[
+                    OmegaFeedbackBanner(message: modalError!, kind: OmegaFeedbackKind.error),
+                    const SizedBox(height: 8),
+                  ],
                   TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
                   const SizedBox(height: 8),
                   TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (Hindi / Bengali)')),
                   const SizedBox(height: 8),
                   TextField(controller: mayekCtrl, decoration: const InputDecoration(labelText: 'Meitei Mayek Name')),
                   const SizedBox(height: 8),
-                  TextField(controller: dobCtrl, decoration: const InputDecoration(labelText: 'Date of Birth (YYYY-MM-DD)')),
+                  TextField(
+                    controller: dobCtrl,
+                    decoration: InputDecoration(
+                      labelText: 'Date of Birth (YYYY-MM-DD)',
+                      suffixIcon: IconButton(
+                        tooltip: 'Pick date',
+                        icon: const Icon(Icons.calendar_today_outlined, size: 18),
+                        onPressed: () async {
+                          final initial = DateTime.tryParse(dobCtrl.text.trim()) ?? DateTime(2014, 5, 10);
+                          final picked = await showDatePicker(
+                            context: ctx,
+                            initialDate: initial,
+                            firstDate: DateTime(1995),
+                            lastDate: DateTime.now(),
+                          );
+                          if (picked != null) {
+                            dobCtrl.text = picked.toIso8601String().substring(0, 10);
+                          }
+                        },
+                      ),
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     isExpanded: true,
@@ -160,7 +186,16 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Enrol Student')),
+            FilledButton(
+              onPressed: () {
+                if (nameCtrl.text.trim().isEmpty) {
+                  setModal(() => modalError = 'Please enter the student Full Name.');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Enrol Student'),
+            ),
           ],
         ),
       ),
@@ -494,41 +529,50 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
         ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
         ],
         const SizedBox(height: 12),
-        Card(
-          child: Column(
-            children: _students
-                .map((s) => ListTile(
-                      onTap: () => _openStudentProfile(s),
-                      leading: const CircleAvatar(child: Icon(Icons.person_outline)),
-                      title: Text('${s.admissionNumber} • ${s.fullName}'),
-                      subtitle: Text([
-                        s.localScriptName,
-                        s.meiteiMayekName,
-                        if (s.emergencyPhone != null && s.emergencyPhone!.isNotEmpty) 'Emergency: ${s.emergencyPhone}',
-                      ].where((x) => x != null && x.isNotEmpty).join(' • ')),
-                      trailing: Wrap(
-                        spacing: 4,
-                        children: [
-                          IconButton(
-                            tooltip: 'CR80 ID Card PDF',
-                            icon: const Icon(Icons.badge_outlined),
-                            onPressed: () => _downloadIdCard(s),
-                          ),
-                          if (canManageStudents)
+        if (_students.isEmpty)
+          OmegaEmptyState(
+            icon: Icons.people_outline,
+            title: 'No matching students found',
+            subtitle: 'Try a different name or admission number, or add a new student.',
+            actionLabel: canManageStudents ? 'Add Student' : null,
+            onAction: canManageStudents ? _addStudentDialog : null,
+          )
+        else
+          Card(
+            child: Column(
+              children: _students
+                  .map((s) => ListTile(
+                        onTap: () => _openStudentProfile(s),
+                        leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+                        title: Text('${s.admissionNumber} • ${s.fullName}'),
+                        subtitle: Text([
+                          s.localScriptName,
+                          s.meiteiMayekName,
+                          if (s.emergencyPhone != null && s.emergencyPhone!.isNotEmpty) 'Emergency: ${s.emergencyPhone}',
+                        ].where((x) => x != null && x.isNotEmpty).join(' • ')),
+                        trailing: Wrap(
+                          spacing: 4,
+                          children: [
                             IconButton(
-                              tooltip: 'Withdraw / TC',
-                              icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
-                              onPressed: () => _confirmWithdraw(s),
+                              tooltip: 'CR80 ID Card PDF',
+                              icon: const Icon(Icons.badge_outlined),
+                              onPressed: () => _downloadIdCard(s),
                             ),
-                        ],
-                      ),
-                    ))
-                .toList(),
+                            if (canManageStudents)
+                              IconButton(
+                                tooltip: 'Withdraw / TC',
+                                icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
+                                onPressed: () => _confirmWithdraw(s),
+                              ),
+                          ],
+                        ),
+                      ))
+                  .toList(),
+            ),
           ),
-        ),
       ],
     );
   }

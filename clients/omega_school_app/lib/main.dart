@@ -5,6 +5,7 @@ import 'package:omega_design_system/omega_design_system.dart';
 
 import 'core/role_navigation.dart';
 import 'core/state/app_state.dart';
+import 'core/ux/screen_help_guide.dart';
 import 'features/admissions/admissions_screen.dart';
 import 'features/attendance/attendance_screen.dart';
 import 'features/dashboard/dashboard_screen.dart';
@@ -52,7 +53,7 @@ class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> {
     return MaterialApp(
       title: 'Omega School ERP',
       debugShowCheckedModeBanner: false,
-      theme: OmegaTheme.light(),
+      theme: session.highContrast ? OmegaTheme.highContrast() : OmegaTheme.light(),
       highContrastTheme: OmegaTheme.highContrast(),
       locale: session.locale,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -79,6 +80,104 @@ class _WorkspaceHost extends ConsumerStatefulWidget {
 class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
   int _selectedIndex = 0;
 
+  void _navigateToRoute(String route, List<OmegaNavItem> navItems) {
+    final idx = navItems.indexWhere((n) => n.route == route);
+    if (idx >= 0) {
+      setState(() => _selectedIndex = idx);
+    }
+  }
+
+  Future<void> _openQuickJumpDialog(List<OmegaNavItem> navItems) async {
+    final chosenIndex = await showDialog<int>(
+      context: context,
+      builder: (_) => _QuickJumpDialog(navItems: navItems),
+    );
+    if (chosenIndex != null && mounted) {
+      setState(() => _selectedIndex = chosenIndex);
+    }
+  }
+
+  Future<void> _openHelpDialog(String activeRoute) async {
+    final guide = guideForRoute(activeRoute);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Consumer(
+        builder: (ctx, ref, _) {
+          final session = ref.watch(appSessionProvider);
+          return AlertDialog(
+            title: Row(
+              children: [
+                const Icon(Icons.help_outline, color: OmegaTheme.primaryNavy),
+                const SizedBox(width: 8),
+                Expanded(child: Text(guide.title, overflow: TextOverflow.ellipsis)),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(guide.summary, style: const TextStyle(color: Color(0xFF475569), fontSize: 13)),
+                    const SizedBox(height: 12),
+                    ...guide.steps.asMap().entries.map(
+                          (e) => Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                CircleAvatar(
+                                  radius: 10,
+                                  backgroundColor: const Color(0xFFE6F0F8),
+                                  child: Text('${e.key + 1}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: OmegaTheme.primaryNavy)),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(child: Text(e.value, style: const TextStyle(fontSize: 13))),
+                              ],
+                            ),
+                          ),
+                        ),
+                    const Divider(height: 20),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('High-Contrast Mode', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                      subtitle: const Text('Stronger borders and text contrast for bright offices.', style: TextStyle(fontSize: 11.5)),
+                      value: session.highContrast,
+                      onChanged: (v) => ref.read(appSessionProvider.notifier).setHighContrast(v),
+                    ),
+                    Text(
+                      'Signed in as: ${session.userName.isEmpty ? 'User' : session.userName} (${session.roles.join(', ')})',
+                      style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Got it')),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmLogout(AppSessionState session) async {
+    final hasPending = session.pendingSyncCount > 0;
+    final ok = await confirmDestructiveDialog(
+      context,
+      title: 'Sign out of Omega School ERP?',
+      message: hasPending
+          ? 'You have ${session.pendingSyncCount} unsaved offline draft(s). Signing out will permanently delete them from this device. Sync first or cancel!'
+          : 'Your session and cached data on this device will be cleared safely.',
+      confirmLabel: 'Sign Out',
+    );
+    if (ok && mounted) {
+      await ref.read(appSessionProvider.notifier).logout();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
@@ -88,7 +187,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
     final activeRoute = navItems[safeIndex].route;
 
     final Widget body = switch (activeRoute) {
-      '/dashboard' => const DashboardScreen(),
+      '/dashboard' => DashboardScreen(onNavigateRoute: (r) => _navigateToRoute(r, navItems)),
       '/school' => const SchoolConfigScreen(),
       '/admissions' => const AdmissionsScreen(),
       '/students' => const StudentsScreen(),
@@ -106,7 +205,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/reports' => const ReportsScreen(),
       '/server' => const ServerManagerScreen(),
       '/parent' => const ParentPortalScreen(),
-      _ => const DashboardScreen(),
+      _ => DashboardScreen(onNavigateRoute: (r) => _navigateToRoute(r, navItems)),
     };
 
     return OmegaShellScaffold(
@@ -122,6 +221,16 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
         onSyncPressed: () => ref.read(appSessionProvider.notifier).runLiveSync(),
       ),
       actions: [
+        IconButton(
+          tooltip: 'Find feature',
+          icon: const Icon(Icons.search),
+          onPressed: () => _openQuickJumpDialog(navItems),
+        ),
+        IconButton(
+          tooltip: 'Help & Guide',
+          icon: const Icon(Icons.help_outline),
+          onPressed: () => _openHelpDialog(activeRoute),
+        ),
         PopupMenuButton<Locale>(
           tooltip: l10n.t('language'),
           icon: const Icon(Icons.translate),
@@ -133,10 +242,93 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
         IconButton(
           tooltip: l10n.t('logout'),
           icon: const Icon(Icons.logout),
-          onPressed: () => ref.read(appSessionProvider.notifier).logout(),
+          onPressed: () => _confirmLogout(session),
         ),
       ],
       body: body,
+    );
+  }
+}
+
+class _QuickJumpDialog extends StatefulWidget {
+  final List<OmegaNavItem> navItems;
+  const _QuickJumpDialog({required this.navItems});
+
+  @override
+  State<_QuickJumpDialog> createState() => _QuickJumpDialogState();
+}
+
+class _QuickJumpDialogState extends State<_QuickJumpDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final matches = <int>[];
+    for (var i = 0; i < widget.navItems.length; i++) {
+      final item = widget.navItems[i];
+      final haystack = '${item.label} ${item.route} ${keywordsForRoute(item.route).join(' ')}'.toLowerCase();
+      if (q.isEmpty || haystack.contains(q)) {
+        matches.add(i);
+      }
+    }
+
+    return AlertDialog(
+      title: const Text('Find Feature'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _searchCtrl,
+              autofocus: true,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: 'Try "tally", "bus", "quiz", "backup", "fee"...',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: matches.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('No matching module for your account role.'),
+                    )
+                  : SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: matches.map((navIdx) {
+                          final item = widget.navItems[navIdx];
+                          return ListTile(
+                            dense: true,
+                            leading: Icon(item.icon, color: OmegaTheme.primaryNavy),
+                            title: Text(item.label, style: const TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: Text(
+                              guideForRoute(item.route).summary,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => Navigator.of(context).pop(navIdx),
+                          );
+                        }).toList(),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close')),
+      ],
     );
   }
 }

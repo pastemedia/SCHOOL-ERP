@@ -26,6 +26,7 @@ class AppSessionState {
   final int conflictSyncCount;
   final String? lastSyncLabel;
   final String backupHealthLabel;
+  final bool highContrast;
 
   const AppSessionState({
     this.isPaired = false,
@@ -46,6 +47,7 @@ class AppSessionState {
     this.conflictSyncCount = 0,
     this.lastSyncLabel,
     this.backupHealthLabel = 'Verified',
+    this.highContrast = false,
   });
 
   bool hasAnyRole(List<String> required) =>
@@ -70,6 +72,7 @@ class AppSessionState {
     int? conflictSyncCount,
     String? lastSyncLabel,
     String? backupHealthLabel,
+    bool? highContrast,
   }) =>
       AppSessionState(
         isPaired: isPaired ?? this.isPaired,
@@ -90,6 +93,7 @@ class AppSessionState {
         conflictSyncCount: conflictSyncCount ?? this.conflictSyncCount,
         lastSyncLabel: lastSyncLabel ?? this.lastSyncLabel,
         backupHealthLabel: backupHealthLabel ?? this.backupHealthLabel,
+        highContrast: highContrast ?? this.highContrast,
       );
 }
 
@@ -102,6 +106,14 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
 
   void setLocale(Locale locale) {
     state = state.copyWith(locale: locale);
+  }
+
+  void setHighContrast(bool enabled) {
+    state = state.copyWith(highContrast: enabled);
+  }
+
+  void toggleHighContrast() {
+    state = state.copyWith(highContrast: !state.highContrast);
   }
 
   void setOfflineMode(bool offline) {

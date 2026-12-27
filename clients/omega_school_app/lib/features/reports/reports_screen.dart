@@ -89,7 +89,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         if (mounted) setState(() => _statusMsg = 'APAAR Roster CSV saved (${bytes.length} bytes) → $saved');
       }
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Export failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Export failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -118,7 +118,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       });
       _syncPolling();
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Report queue failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Report queue failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -145,7 +145,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
       final saved = await saveExportBytes(fileName: job.resultFileName ?? 'report.$_format', bytes: bytes);
       if (mounted) setState(() => _statusMsg = saved);
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Download failed: $e');
+      if (mounted) setState(() => _statusMsg = 'Download failed: ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -168,11 +168,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
             OutlinedButton.icon(onPressed: _loadJobs, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh History')),
           ],
         ),
-        const SizedBox(height: 6),
-        const Text('Async server-generated CSV/XLSX/XML exports with formula injection neutralization and audit logging.'),
+        const SizedBox(height: 8),
+        const OmegaStepHint(
+          text: 'Use the buttons below for instant Tally XML, UDISE+, or APAAR files. All CSV/Excel exports neutralize spreadsheet formulas automatically.',
+        ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
+          OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
         ],
         const SizedBox(height: 12),
         Card(
