@@ -61,21 +61,21 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Add Staff Employee'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Employee Code')),
+              TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Employee Code')),
               const SizedBox(height: 8),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
+              TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), labelText: 'Full Name *')),
               const SizedBox(height: 8),
-              TextField(controller: deptCtrl, decoration: const InputDecoration(labelText: 'Department')),
+              TextField(textInputAction: TextInputAction.next, controller: deptCtrl, decoration: const InputDecoration(labelText: 'Department')),
               const SizedBox(height: 8),
-              TextField(controller: desigCtrl, decoration: const InputDecoration(labelText: 'Designation')),
+              TextField(textInputAction: TextInputAction.next, controller: desigCtrl, decoration: const InputDecoration(labelText: 'Designation')),
               const SizedBox(height: 8),
-              TextField(controller: salaryCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Basic Monthly Salary (INR)')),
+              TextField(textInputAction: TextInputAction.next, controller: salaryCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Basic Monthly Salary (INR)')),
             ],
           ),
         ),
@@ -119,9 +119,9 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Create Payroll Run'),
-        content: TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Pay Period (YYYY-MM)')),
+        content: TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Pay Period (YYYY-MM)')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Generate Run')),
@@ -170,9 +170,9 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     final reasonCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: Text('Reverse Payroll Run $runNo'),
-        content: TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
+        content: TextField(textInputAction: TextInputAction.next, controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(style: FilledButton.styleFrom(backgroundColor: OmegaTheme.dangerRed), onPressed: () => Navigator.pop(ctx, true), child: const Text('Reverse')),
@@ -198,10 +198,10 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
   @override
   Widget build(BuildContext context) {
     final isDemo = ref.watch(appSessionProvider).isDemoMode;
-    return DefaultTabController(
+    return ModuleTabs(
       length: 2,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -210,7 +210,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Staff HR & Double-Entry Payroll', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Staff HR & Double-Entry Payroll', icon: Icons.account_balance_wallet_outlined, color: const Color(0xFFAF451C)),
                 StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: isDemo ? 'Payroll Demo' : 'GL Linked'),
                 OutlinedButton.icon(onPressed: _addEmployeeDialog, icon: const Icon(Icons.person_add, size: 16), label: const Text('Add Employee')),
                 FilledButton.icon(onPressed: _createPayrollRunDialog, icon: const Icon(Icons.playlist_add, size: 16), label: const Text('New Payroll Run')),
@@ -231,9 +231,10 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       ..._employees.map((e) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const CircleAvatar(child: Icon(Icons.badge_outlined)),
                               title: Text('${e['employeeCode']} • ${e['fullName']}'),
                               subtitle: Text('${e['department']} • ${e['designation']}'),
@@ -244,7 +245,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                         const SizedBox(height: 12),
                         const Text('Leave Requests', style: TextStyle(fontWeight: FontWeight.w700)),
                         ..._leaves.map((l) => Card(
-                              child: ListTile(
+                              child: ModuleRecord(
                                 title: Text('${l['leaveType']} • ${l['startDate']} → ${l['endDate']}'),
                                 subtitle: Text('${l['reason']} • Status: ${l['status']}'),
                                 trailing: l['status'] == 'Pending' || l['status'] == 0
@@ -274,6 +275,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: _runs.map((r) {
                       final status = r['status']?.toString() ?? 'Draft';
                       final isPosted = status == 'Posted';

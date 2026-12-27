@@ -101,13 +101,13 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
           title: const Text('New Homework Assignment'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
                 const SizedBox(height: 8),
                 TextField(controller: descCtrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Description')),
                 if (_sections.isNotEmpty) ...[
@@ -131,9 +131,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 const SizedBox(height: 8),
-                TextField(controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score')),
+                TextField(textInputAction: TextInputAction.next, controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score')),
               ],
             ),
           ),
@@ -206,7 +206,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
           title: Text('Submissions • ${assignment['title']}'),
           content: SizedBox(
             width: 520,
@@ -226,7 +226,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                           final submit = await showDialog<bool>(
                             context: ctx,
                             builder: (sCtx) => StatefulBuilder(
-                              builder: (sCtx, setSubModal) => AlertDialog(
+                              builder: (sCtx, setSubModal) => ModuleDialog(icon: Icons.menu_book_outlined,
                                 title: Text('Submit Homework • ${assignment['title']}'),
                                 content: Column(
                                   mainAxisSize: MainAxisSize.min,
@@ -311,13 +311,12 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                         final isGraded = s['status']?.toString() == 'Graded';
                         return Card(
                           margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
+                          child: ModuleRecord(
                             title: Text('${s['admissionNumber'] ?? ''} • ${s['studentName'] ?? 'Student'}'),
                             subtitle: Text(
                               '${s['responseText'] ?? ''}\n'
                               '${isGraded ? 'Score: ${s['score']} / $maxScore • ${s['feedback'] ?? ''}' : 'Pending review'}',
                             ),
-                            isThreeLine: true,
                             trailing: canGrade
                                 ? OutlinedButton(
                                     onPressed: () async {
@@ -325,12 +324,12 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                       final fbCtrl = TextEditingController(text: s['feedback']?.toString() ?? '');
                                       final save = await showDialog<bool>(
                                         context: ctx,
-                                        builder: (gCtx) => AlertDialog(
+                                        builder: (gCtx) => ModuleDialog(icon: Icons.menu_book_outlined,
                                           title: Text('Grade • ${s['studentName'] ?? ''}'),
                                           content: Column(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              TextField(
+                                              TextField(textInputAction: TextInputAction.next,
                                                 controller: scoreCtrl,
                                                 keyboardType: TextInputType.number,
                                                 decoration: InputDecoration(labelText: 'Score (Max $maxScore)'),
@@ -415,13 +414,13 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
           title: const Text('New Assessment / Quiz'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   initialValue: type,
@@ -452,27 +451,23 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(child: TextField(controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score'))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: wtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Weight %'))),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
-                const SizedBox(height: 10),
-                TextField(controller: qPromptCtrl, decoration: const InputDecoration(labelText: 'MCQ Question 1')),
-                const SizedBox(height: 6),
-                Row(children: [
-                  Expanded(child: TextField(controller: optACtrl, decoration: const InputDecoration(labelText: 'Option A'))),
-                  const SizedBox(width: 6),
-                  Expanded(child: TextField(controller: optBCtrl, decoration: const InputDecoration(labelText: 'Option B'))),
+                FieldGroup(fields: [
+                    TextField(textInputAction: TextInputAction.next, controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score')),
+                    TextField(textInputAction: TextInputAction.next, controller: wtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Weight %')),
                 ]),
-                Row(children: [
-                  Expanded(child: TextField(controller: optCCtrl, decoration: const InputDecoration(labelText: 'Option C'))),
-                  const SizedBox(width: 6),
-                  Expanded(child: TextField(controller: optDCtrl, decoration: const InputDecoration(labelText: 'Option D'))),
+                const SizedBox(height: 8),
+                ModuleDateField(controller: dueCtrl, label: 'Due Date'),
+                const SizedBox(height: 10),
+                TextField(textInputAction: TextInputAction.next, controller: qPromptCtrl, decoration: const InputDecoration(labelText: 'MCQ Question 1')),
+                const SizedBox(height: 6),
+                FieldGroup(fields: [
+                  TextField(textInputAction: TextInputAction.next, controller: optACtrl, decoration: const InputDecoration(labelText: 'Option A')),
+                  TextField(textInputAction: TextInputAction.next, controller: optBCtrl, decoration: const InputDecoration(labelText: 'Option B')),
+                ]),
+                const SizedBox(height: 10),
+                FieldGroup(fields: [
+                  TextField(textInputAction: TextInputAction.next, controller: optCCtrl, decoration: const InputDecoration(labelText: 'Option C')),
+                  TextField(textInputAction: TextInputAction.next, controller: optDCtrl, decoration: const InputDecoration(labelText: 'Option D')),
                 ]),
                 const SizedBox(height: 6),
                 DropdownButtonFormField<int>(
@@ -567,7 +562,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.menu_book_outlined,
           title: Text('${assessment['title']}'),
           content: SizedBox(
             width: 480,
@@ -647,10 +642,10 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final canCreate = session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
     final isParentOrStudent = _isParentOrStudent(session);
 
-    return DefaultTabController(
+    return ModuleTabs(
       length: 2,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -660,7 +655,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Homework, Assessments & Quizzes', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Homework, Assessments & Quizzes', icon: Icons.menu_book_outlined, color: const Color(0xFF315FB1)),
                 if (canCreate)
                   Wrap(
                     spacing: 8,
@@ -677,6 +672,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
             ],
             const SizedBox(height: 8),
             const TabBar(
+              isScrollable: true, tabAlignment: TabAlignment.start,
               tabs: [
                 Tab(text: 'Homework'),
                 Tab(text: 'Assessments & Quizzes'),
@@ -687,8 +683,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: _assignments.map((a) => Card(
-                          child: ListTile(
+                          child: ModuleRecord(
                             onTap: () => _openSubmissionsDialog(a),
                             leading: const Icon(Icons.assignment_turned_in_outlined, color: OmegaTheme.primaryNavy),
                             title: Text('${a['title']}'),
@@ -698,12 +695,13 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                         )).toList(),
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: _assessments.isEmpty
                         ? const [Padding(padding: EdgeInsets.all(16), child: Text('No assessments or quizzes yet.'))]
                         : _assessments.map((a) {
                             final published = a['isPublished'] == true;
                             return Card(
-                              child: ListTile(
+                              child: ModuleRecord(
                                 leading: const Icon(Icons.quiz_outlined, color: OmegaTheme.primaryNavy),
                                 title: Text('${a['title']}'),
                                 subtitle: Text('${a['assessmentType']} • Max: ${a['maxScore']} • Weight: ${a['weightagePercent']}% • Due: ${a['dueDate']}'),

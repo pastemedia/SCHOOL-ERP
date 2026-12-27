@@ -156,7 +156,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final safeFormat = formats.contains(_format) ? _format : formats.first;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -164,7 +165,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Reports & Exports', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('Reports & Exports', icon: Icons.bar_chart_outlined, color: const Color(0xFF315FB1)),
             OutlinedButton.icon(onPressed: _loadJobs, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh History')),
           ],
         ),
@@ -280,7 +281,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           Card(
             child: Column(
               children: _jobs
-                  .map((j) => ListTile(
+                  .map((j) => ModuleRecord(
                         leading: const Icon(Icons.bar_chart_outlined, color: OmegaTheme.primaryNavy),
                         title: Text(j.resultFileName ?? j.jobType),
                         subtitle: Text('Job ${j.id} • ${j.status}'),

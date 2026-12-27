@@ -136,19 +136,19 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final endCtrl = TextEditingController(text: '2028-03-31');
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.settings_outlined,
         title: const Text('Add Academic Year'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. 2027-28)')),
+              TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. 2027-28)')),
               const SizedBox(height: 8),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
+              TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name')),
               const SizedBox(height: 8),
-              TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Start Date (YYYY-MM-DD)')),
+              ModuleDateField(controller: startCtrl, label: 'Start Date'),
               const SizedBox(height: 8),
-              TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'End Date (YYYY-MM-DD)')),
+              ModuleDateField(controller: endCtrl, label: 'End Date'),
             ],
           ),
         ),
@@ -216,17 +216,17 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final orderCtrl = TextEditingController(text: '${_grades.length + 1}');
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.settings_outlined,
         title: const Text('Add Grade Level'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. IX)')),
+              TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. IX)')),
               const SizedBox(height: 8),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. Class IX)')),
+              TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. Class IX)')),
               const SizedBox(height: 8),
-              TextField(controller: orderCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Sort Order')),
+              TextField(textInputAction: TextInputAction.next, controller: orderCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Sort Order')),
             ],
           ),
         ),
@@ -272,7 +272,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
           title: const Text('Add Section'),
           content: SingleChildScrollView(
             child: Column(
@@ -294,11 +294,11 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
                   onChanged: (v) => setModal(() => gradeId = v ?? gradeId),
                 ),
                 const SizedBox(height: 8),
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Name (e.g. A, B)')),
+                TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Section Name (e.g. A, B)')),
                 const SizedBox(height: 8),
-                TextField(controller: capCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Capacity')),
+                TextField(textInputAction: TextInputAction.next, controller: capCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Capacity')),
                 const SizedBox(height: 8),
-                TextField(controller: roomCtrl, decoration: const InputDecoration(labelText: 'Room Number')),
+                TextField(textInputAction: TextInputAction.next, controller: roomCtrl, decoration: const InputDecoration(labelText: 'Room Number')),
               ],
             ),
           ),
@@ -343,15 +343,15 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
           title: const Text('Add Subject'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. SCI)')),
+                TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. SCI)')),
                 const SizedBox(height: 8),
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. General Science)')),
+                TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. General Science)')),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Optional / Elective'),
@@ -398,17 +398,17 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     final created = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.settings_outlined,
           title: const Text('Provision Staff / Portal User'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name')),
+                TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), labelText: 'Full Name')),
                 const SizedBox(height: 8),
-                TextField(controller: emailCtrl, decoration: const InputDecoration(labelText: 'Email')),
+                TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.emailAddress, controller: emailCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.alternate_email), labelText: 'Email')),
                 const SizedBox(height: 8),
-                TextField(controller: passCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Initial Password')),
+                TextField(textInputAction: TextInputAction.next, controller: passCtrl, obscureText: true, decoration: const InputDecoration(prefixIcon: Icon(Icons.lock_outline), labelText: 'Initial Password')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   isExpanded: true,
@@ -463,7 +463,8 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -471,7 +472,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('School Configuration', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('School Configuration', icon: Icons.settings_outlined, color: const Color(0xFF006F65)),
             FilledButton.icon(onPressed: _addUserDialog, icon: const Icon(Icons.person_add_outlined), label: const Text('Add User')),
           ],
         ),
@@ -488,21 +489,21 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
               children: [
                 const Text('School Identity & Board', style: TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
-                TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'School Name')),
+                TextField(textInputAction: TextInputAction.next, controller: _nameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.school_outlined), labelText: 'School Name')),
                 const SizedBox(height: 8),
                 Wrap(
                   spacing: 10,
                   runSpacing: 8,
                   children: [
-                    SizedBox(width: 180, child: TextField(controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board (BSEM/COHSEM/CBSE)'))),
-                    SizedBox(width: 180, child: TextField(controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City'))),
-                    SizedBox(width: 180, child: TextField(controller: _stateCtrl, decoration: const InputDecoration(labelText: 'State'))),
-                    SizedBox(width: 180, child: TextField(controller: _phoneCtrl, decoration: const InputDecoration(labelText: 'Phone'))),
-                    SizedBox(width: 220, child: TextField(controller: _emailCtrl, decoration: const InputDecoration(labelText: 'Office Email'))),
+                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _boardCtrl, decoration: const InputDecoration(labelText: 'Board (BSEM/COHSEM/CBSE)'))),
+                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _cityCtrl, decoration: const InputDecoration(labelText: 'City'))),
+                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, controller: _stateCtrl, decoration: const InputDecoration(labelText: 'State'))),
+                    SizedBox(width: 180, child: TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.phone, controller: _phoneCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Phone'))),
+                    SizedBox(width: 220, child: TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.emailAddress, controller: _emailCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.alternate_email), labelText: 'Office Email'))),
                   ],
                 ),
                 const SizedBox(height: 8),
-                TextField(controller: _addressCtrl, decoration: const InputDecoration(labelText: 'Address')),
+                TextField(textInputAction: TextInputAction.next, controller: _addressCtrl, decoration: const InputDecoration(labelText: 'Address')),
                 const SizedBox(height: 12),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -517,11 +518,11 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ListTile(
+              ModuleRecord(
                 title: const Text('Academic Years', style: TextStyle(fontWeight: FontWeight.w700)),
                 trailing: OutlinedButton.icon(onPressed: _addYearDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Year')),
               ),
-              ..._years.map((y) => ListTile(
+              ..._years.map((y) => ModuleRecord(
                     leading: const Icon(Icons.calendar_today_outlined, size: 18),
                     title: Text('${y['name']} (${y['code']})'),
                     trailing: Wrap(
@@ -619,8 +620,8 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ListTile(title: Text('Users & Roles', style: TextStyle(fontWeight: FontWeight.w700))),
-              ..._users.map((u) => ListTile(
+              const ModuleRecord(title: Text('Users & Roles', style: TextStyle(fontWeight: FontWeight.w700))),
+              ..._users.map((u) => ModuleRecord(
                     leading: const Icon(Icons.manage_accounts_outlined),
                     title: Text('${u['fullName']} • ${u['email']}'),
                     subtitle: Text('Roles: ${(u['roles'] as List<dynamic>? ?? []).join(', ')}'),

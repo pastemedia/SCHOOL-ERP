@@ -122,6 +122,8 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                   children: [
                     Text(guide.summary, style: const TextStyle(color: Color(0xFF475569), fontSize: 13)),
                     const SizedBox(height: 12),
+                    const Text('Ctrl / ⌘ K   Find a feature    •    F1   Help\nAlt + Page Up / Down   Switch tabs\nTab / Shift + Tab   Move between controls'),
+                    const SizedBox(height: 12),
                     ...guide.steps.asMap().entries.map(
                           (e) => Padding(
                             padding: const EdgeInsets.only(bottom: 8),

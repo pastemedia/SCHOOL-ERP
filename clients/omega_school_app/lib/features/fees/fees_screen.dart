@@ -303,14 +303,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final reasonCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: Text('Reverse Receipt $_lastReceiptNo'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             const Text('Posts an immutable mirror reversal journal. Original entry is never deleted.'),
             const SizedBox(height: 8),
-            TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
+            TextField(textInputAction: TextInputAction.next, controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Reversal Reason *')),
           ],
         ),
         actions: [
@@ -340,14 +340,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final nameCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Add Fee Head'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. LAB)')),
+            TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Code (e.g. LAB)')),
             const SizedBox(height: 8),
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. Science Lab Fee)')),
+            TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Name (e.g. Science Lab Fee)')),
           ],
         ),
         actions: [
@@ -391,7 +391,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
           title: const Text('Run Monthly Invoice Batch'),
           content: SingleChildScrollView(
             child: Column(
@@ -416,9 +416,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (YYYY-MM)')),
+                TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (YYYY-MM)')),
                 const SizedBox(height: 8),
-                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Preview Only (dry run)'),
@@ -463,9 +463,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final openCtrl = TextEditingController(text: '2000');
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Open Cashier Cash Session'),
-        content: TextField(controller: openCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Opening Cash (INR)')),
+        content: TextField(textInputAction: TextInputAction.next, controller: openCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Opening Cash (INR)')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Open')),
@@ -504,7 +504,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
           title: Text('Bill Active $label'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -518,9 +518,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   onChanged: (v) => setModal(() => yearId = v),
                 ),
               const SizedBox(height: 8),
-              TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (e.g. 2026-04-HST)')),
+              TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period (e.g. 2026-04-HST)')),
               const SizedBox(height: 8),
-              TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+              ModuleDateField(controller: dueCtrl, label: 'Due Date'),
             ],
           ),
           actions: [
@@ -572,7 +572,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
           title: const Text('New Ad-Hoc Student Invoice'),
           content: SingleChildScrollView(
             child: Column(
@@ -597,13 +597,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                TextField(controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period')),
+                TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Billing Period')),
                 const SizedBox(height: 8),
-                TextField(controller: amountCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Amount (INR)')),
+                TextField(textInputAction: TextInputAction.next, controller: amountCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Amount (INR)')),
                 const SizedBox(height: 8),
-                TextField(controller: dueCtrl, decoration: const InputDecoration(labelText: 'Due Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 const SizedBox(height: 8),
-                TextField(controller: descCtrl, decoration: const InputDecoration(labelText: 'Description (optional)')),
+                TextField(textInputAction: TextInputAction.next, controller: descCtrl, decoration: const InputDecoration(labelText: 'Description (optional)')),
               ],
             ),
           ),
@@ -653,14 +653,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final notesCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: const Text('Close & Reconcile Cash Session'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: countedCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Physical Counted Cash (INR)')),
+            TextField(textInputAction: TextInputAction.next, controller: countedCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Physical Counted Cash (INR)')),
             const SizedBox(height: 8),
-            TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
+            TextField(textInputAction: TextInputAction.next, controller: notesCtrl, decoration: const InputDecoration(labelText: 'Notes (optional)')),
           ],
         ),
         actions: [
@@ -698,7 +698,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.payments_outlined,
           title: const Text('Configure Payment Gateway'),
           content: SingleChildScrollView(
             child: Column(
@@ -715,13 +715,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   onChanged: (v) => setModal(() => provider = v ?? 'Razorpay'),
                 ),
                 const SizedBox(height: 8),
-                TextField(controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Merchant / Key ID (optional)')),
+                TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Merchant / Key ID (optional)')),
                 const SizedBox(height: 8),
-                TextField(controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
+                TextField(textInputAction: TextInputAction.next, controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
                 const SizedBox(height: 8),
-                TextField(controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
+                TextField(textInputAction: TextInputAction.next, controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
                 const SizedBox(height: 8),
-                TextField(
+                TextField(textInputAction: TextInputAction.next,
                   controller: secretCtrl,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: 'Webhook Secret (encrypted at rest)'),
@@ -801,7 +801,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final upiUri = order['upiIntentUri']?.toString();
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
+        builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
           title: Text('Online Payment Order ${order['orderNumber']}'),
           content: SingleChildScrollView(
             child: Column(
@@ -841,14 +841,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final utrCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.payments_outlined,
         title: Text('Reconcile ${order['orderNumber']}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             Text('Amount: ${formatInr((order['amount'] as num?) ?? 0)}'),
             const SizedBox(height: 8),
-            TextField(controller: utrCtrl, decoration: const InputDecoration(labelText: 'UTR / Bank / Gateway Payment ID *')),
+            TextField(textInputAction: TextInputAction.next, controller: utrCtrl, decoration: const InputDecoration(labelText: 'UTR / Bank / Gateway Payment ID *')),
           ],
         ),
         actions: [
@@ -884,10 +884,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         : (_students.isNotEmpty ? _students.first.id : null);
 
     if (_isParentOrStudent(session)) {
-      return DefaultTabController(
+      return ModuleTabs(
         length: 2,
         child: Padding(
-          padding: const EdgeInsets.all(20),
+          padding: moduleInsets(context),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -897,7 +897,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Text('Child Fees & Receipts', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                  ModuleHeading('Child Fees & Receipts', icon: Icons.payments_outlined, color: const Color(0xFF315FB1)),
                   OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
                 ],
               ),
@@ -933,11 +933,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                 child: TabBarView(
                   children: [
                     ListView(
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                       children: _invoices.isEmpty
                           ? [const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No invoices found for this child.')))]
                           : _invoices
                               .map((inv) => Card(
-                                    child: ListTile(
+                                    child: ModuleRecord(
                                       leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
                                       title: Text('${inv.invoiceNumber} • ${inv.billingPeriod}'),
                                       subtitle: Text(
@@ -968,11 +969,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               .toList(),
                     ),
                     ListView(
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                       children: _receipts.isEmpty
                           ? [const Card(child: Padding(padding: EdgeInsets.all(16), child: Text('No payment receipts issued yet.')))]
                           : _receipts
                               .map((rc) => Card(
-                                    child: ListTile(
+                                    child: ModuleRecord(
                                       leading: const Icon(Icons.receipt_long_outlined, color: OmegaTheme.secondaryTeal),
                                       title: Text('${rc['receiptNumber']} • ${formatInr((rc['amount'] as num?) ?? 0)}'),
                                       subtitle: Text('${rc['method'] ?? ''} • ${rc['issuedAtUtc']?.toString().substring(0, (rc['issuedAtUtc'].toString().length).clamp(0, 10)) ?? ''}'),
@@ -1001,10 +1003,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         : (_invoices.isNotEmpty ? _invoices.first.id : null);
     final activeInv = _invoices.where((i) => i.id == safeInvoiceId).firstOrNull;
 
-    return DefaultTabController(
+    return ModuleTabs(
       length: 3,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1013,7 +1015,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Fees & Double-Entry Ledger', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Fees & Double-Entry Ledger', icon: Icons.payments_outlined, color: const Color(0xFF315FB1)),
                 StatusIndicatorBadge(
                   level: _isBalanced ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
                   label: _isBalanced ? 'Ledger Balanced' : 'Ledger Imbalance!',
@@ -1040,6 +1042,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       const OmegaStepHint(
                         text: 'Step 1: Pick Student & Invoice  •  Step 2: Confirm Amount & Payment Mode  •  Step 3: Collect & Print PDF Receipt.',
@@ -1105,10 +1108,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                 children: [
                                   SizedBox(
                                     width: 180,
-                                    child: TextField(
+                                    child: TextField(textInputAction: TextInputAction.next,
                                       controller: _amountCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(labelText: 'Payment Amount (INR)'),
+                                      decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Payment Amount (INR)'),
                                     ),
                                   ),
                                   if (activeInv != null && activeInv.balanceAmount > 0)
@@ -1119,7 +1122,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                     ),
                                   SizedBox(
                                     width: 240,
-                                    child: TextField(
+                                    child: TextField(textInputAction: TextInputAction.next,
                                       controller: _refCtrl,
                                       decoration: const InputDecoration(labelText: 'UPI / Bank Ref (optional)'),
                                     ),
@@ -1211,7 +1214,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                             else
                               ..._onlineOrders.take(15).map((o) {
                                 final isCaptured = o['status'] == 'Captured';
-                                return ListTile(
+                                return ModuleRecord(
                                   dense: true,
                                   leading: Icon(isCaptured ? Icons.check_circle_outline : Icons.pending_outlined,
                                       color: isCaptured ? OmegaTheme.secondaryTeal : OmegaTheme.primaryNavy),
@@ -1231,12 +1234,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Card(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            ListTile(
+                            ModuleRecord(
                               title: const Text('Configured Fee Heads & Invoice Runs', style: TextStyle(fontWeight: FontWeight.w700)),
                               trailing: Wrap(
                                 spacing: 8,
@@ -1246,7 +1250,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                 ],
                               ),
                             ),
-                            ..._feeHeads.map((h) => ListTile(
+                            ..._feeHeads.map((h) => ModuleRecord(
                                   dense: true,
                                   leading: const Icon(Icons.label_outline),
                                   title: Text('${h['code']} • ${h['name']}'),
@@ -1298,10 +1302,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const ListTile(title: Text('Concessions Queue', style: TextStyle(fontWeight: FontWeight.w700))),
+                            const ModuleRecord(title: Text('Concessions Queue', style: TextStyle(fontWeight: FontWeight.w700))),
                             if (_concessions.isEmpty)
                               const Padding(padding: EdgeInsets.all(14), child: Text('No concession requests.')),
-                            ..._concessions.map((c) => ListTile(
+                            ..._concessions.map((c) => ModuleRecord(
                                   dense: true,
                                   title: Text('${c['reason']}'),
                                   subtitle: Text('Status: ${c['status']}'),
@@ -1321,6 +1325,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Card(
                         child: SingleChildScrollView(
@@ -1357,7 +1362,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            ListTile(
+                            ModuleRecord(
                               title: const Text('Cash Sessions & Day-End Close', style: TextStyle(fontWeight: FontWeight.w700)),
                               trailing: OutlinedButton.icon(onPressed: _openCashSessionDialog, icon: const Icon(Icons.point_of_sale, size: 16), label: const Text('Open Session')),
                             ),
@@ -1365,7 +1370,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               const Padding(padding: EdgeInsets.all(14), child: Text('No cash sessions recorded.')),
                             ..._cashSessions.map((cs) {
                               final isOpen = cs['closedAtUtc'] == null && cs['status'] != 'Closed';
-                              return ListTile(
+                              return ModuleRecord(
                                 dense: true,
                                 title: Text('Opening: ${formatInr((cs['openingCash'] as num?) ?? 0)}'),
                                 subtitle: Text(isOpen ? 'Open' : 'Closed • Variance: ${formatInr((cs['varianceAmount'] as num?) ?? 0)}'),
@@ -1382,12 +1387,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const ListTile(title: Text('Fiscal Periods', style: TextStyle(fontWeight: FontWeight.w700))),
+                            const ModuleRecord(title: Text('Fiscal Periods', style: TextStyle(fontWeight: FontWeight.w700))),
                             if (_fiscalPeriods.isEmpty)
                               const Padding(padding: EdgeInsets.all(14), child: Text('Fiscal period auto-created on first posting.')),
                             ..._fiscalPeriods.map((fp) {
                               final locked = fp['isLocked'] == true;
-                              return ListTile(
+                              return ModuleRecord(
                                 dense: true,
                                 title: Text('${fp['name']}'),
                                 subtitle: Text('${fp['startDate']} → ${fp['endDate']}'),

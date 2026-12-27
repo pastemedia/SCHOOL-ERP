@@ -65,13 +65,13 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.campaign_outlined,
           title: const Text('Publish Notice'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+                TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
                 const SizedBox(height: 8),
                 TextField(controller: bodyCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Message')),
                 const SizedBox(height: 8),
@@ -138,11 +138,15 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     }
   }
 
+  bool _pendingOnly = false;
+
   @override
   Widget build(BuildContext context) {
     final canWrite = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+    final pending = _notices.where((n) => !n.isAcknowledgedByMe && !_ackedIds.contains(n.id));
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -150,7 +154,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Notices & Announcements', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('Notices & Announcements', icon: Icons.campaign_outlined, color: const Color(0xFF006F65)),
             if (canWrite)
               FilledButton.icon(onPressed: _createNoticeDialog, icon: const Icon(Icons.add_comment_outlined), label: const Text('New Notice')),
           ],
@@ -160,14 +164,20 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
         ],
         const SizedBox(height: 12),
-        ..._notices.map((n) {
+        Align(alignment: Alignment.centerLeft, child: FilterChip(
+          selected: _pendingOnly,
+          label: Text('Needs acknowledgement (${pending.length})'),
+          onSelected: (value) => setState(() => _pendingOnly = value),
+        )),
+        if (_pendingOnly && pending.isEmpty)
+          const Padding(padding: EdgeInsets.all(16), child: Text('All notices acknowledged.')),
+        ...(_pendingOnly ? pending : _notices).map((n) {
               final isAcked = n.isAcknowledgedByMe || _ackedIds.contains(n.id);
               return Card(
-                child: ListTile(
+                child: ModuleRecord(
                   leading: Icon(Icons.campaign_outlined, color: n.priority == 'High' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy),
                   title: Text(n.title, style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text('${n.body}\n${n.publishedAtUtc}'),
-                  isThreeLine: true,
                   trailing: isAcked
                       ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Acknowledged')
                       : TextButton(
@@ -183,7 +193,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
                               });
                             }
                           },
-                          child: const Text('Ack'),
+                          child: const Text('Acknowledge'),
                         ),
                 ),
               );

@@ -94,7 +94,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.badge_outlined,
           title: const Text('Apply for Leave'),
           content: SingleChildScrollView(
             child: Column(
@@ -110,9 +110,9 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
                   onChanged: (v) => setModal(() => leaveType = v ?? 'Casual'),
                 ),
                 const SizedBox(height: 8),
-                TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Start Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: startCtrl, label: 'Start Date'),
                 const SizedBox(height: 8),
-                TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'End Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: endCtrl, label: 'End Date'),
                 const SizedBox(height: 8),
                 TextField(
                   controller: reasonCtrl,
@@ -198,10 +198,10 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
 
   @override
   Widget build(BuildContext context) {
-    return DefaultTabController(
+    return ModuleTabs(
       length: 2,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -211,10 +211,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text(
-                  'My Leave & Payslips',
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
-                ),
+                ModuleHeading('My Leave & Payslips', icon: Icons.badge_outlined, color: const Color(0xFF006F65)),
                 OutlinedButton.icon(
                   onPressed: _loading ? null : _load,
                   icon: const Icon(Icons.refresh, size: 16),
@@ -240,6 +237,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
@@ -261,7 +259,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
                         ..._leaves.map((l) {
                           final st = _leaveStatusLabel(l['status']);
                           return Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.event_note_outlined, color: OmegaTheme.primaryNavy),
                               title: Text('${l['leaveType']} • ${l['startDate']} to ${l['endDate']}'),
                               subtitle: Text('${l['reason'] ?? ''}'),
@@ -272,6 +270,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (_payslips.isEmpty)
                         const Card(
@@ -286,7 +285,7 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
                           final gross = ((p['basicPay'] as num?) ?? 0) + ((p['totalAllowances'] as num?) ?? 0);
                           final ded = (p['totalDeductions'] as num?) ?? 0;
                           return Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.receipt_long_outlined, color: OmegaTheme.secondaryTeal),
                               title: Text('Period ${p['payPeriodCode']} • Net ${formatInr(net)}'),
                               subtitle: Text('Gross ${formatInr(gross)} • Deductions ${formatInr(ded)} • ${p['runNumber'] ?? ''}'),

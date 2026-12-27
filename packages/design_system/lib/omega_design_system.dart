@@ -1,6 +1,9 @@
 library omega_design_system;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+part 'module_widgets.dart';
 
 /// Core color and typography tokens for Omega School ERP.
 /// Designed for readability, high-contrast options, and multi-script legibility.
@@ -31,6 +34,21 @@ class OmegaTheme {
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
+      tabBarTheme: TabBarThemeData(
+        indicatorSize: TabBarIndicatorSize.tab,
+        indicator: BoxDecoration(color: const Color(0xFFD1F4EB), borderRadius: BorderRadius.circular(12)),
+        labelColor: secondaryTeal,
+        unselectedLabelColor: const Color(0xFF475569),
+        dividerColor: Colors.transparent,
+        labelStyle: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(48, 48),
+          side: const BorderSide(color: Color(0xFFB7C7D6)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
       navigationBarTheme: const NavigationBarThemeData(
         backgroundColor: Colors.white,
         indicatorColor: Color(0xFFD1F4EB),
@@ -57,7 +75,12 @@ class OmegaTheme {
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: Colors.white,
+        fillColor: const Color(0xFFF8FAFD),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Color(0xFFBECDDC)),
+        ),
+        floatingLabelStyle: const TextStyle(color: secondaryTeal, fontWeight: FontWeight.w600),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(10),
           borderSide: const BorderSide(color: secondaryTeal, width: 2),

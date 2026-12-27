@@ -91,7 +91,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.calendar_month_outlined,
           title: const Text('Add Timetable Slot'),
           content: SingleChildScrollView(
             child: Column(
@@ -134,13 +134,13 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                TextField(controller: periodCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Period Number')),
+                TextField(textInputAction: TextInputAction.next, controller: periodCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Period Number')),
                 const SizedBox(height: 8),
-                TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Start (HH:MM:SS)')),
+                TextField(textInputAction: TextInputAction.next, controller: startCtrl, decoration: const InputDecoration(labelText: 'Start (HH:MM:SS)')),
                 const SizedBox(height: 8),
-                TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'End (HH:MM:SS)')),
+                TextField(textInputAction: TextInputAction.next, controller: endCtrl, decoration: const InputDecoration(labelText: 'End (HH:MM:SS)')),
                 const SizedBox(height: 8),
-                TextField(controller: roomCtrl, decoration: const InputDecoration(labelText: 'Room Number')),
+                TextField(textInputAction: TextInputAction.next, controller: roomCtrl, decoration: const InputDecoration(labelText: 'Room Number')),
               ],
             ),
           ),
@@ -190,14 +190,14 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.calendar_month_outlined,
           title: const Text('Add School Event'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+              TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
               const SizedBox(height: 8),
-              TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Date (YYYY-MM-DD)')),
+              ModuleDateField(controller: dateCtrl, label: 'Date'),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Mark as Holiday'),
@@ -246,7 +246,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     );
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.calendar_month_outlined,
         title: const Text('Import Holidays / Events CSV'),
         content: SizedBox(
           width: 480,
@@ -299,10 +299,10 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final isTeacherOnly = session.hasAnyRole(['Teacher']) && !isAdmin;
     final isParentOrStudent = session.hasAnyRole(['Guardian', 'Student']) && !isAdmin && !session.hasAnyRole(['Teacher', 'Auditor']);
 
-    return DefaultTabController(
+    return ModuleTabs(
       length: 2,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -311,7 +311,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Timetable & School Calendar', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Timetable & School Calendar', icon: Icons.calendar_month_outlined, color: const Color(0xFF74419B)),
                 StatusIndicatorBadge(
                   level: OmegaHealthLevel.normal,
                   label: isParentOrStudent
@@ -335,6 +335,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (isAdmin) ...[
                         Align(
@@ -348,7 +349,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                         final subject = _subjectName(s['subjectId']?.toString());
                         final section = _sectionName(s['sectionId']?.toString());
                         return Card(
-                          child: ListTile(
+                          child: ModuleRecord(
                             leading: const Icon(Icons.schedule, color: OmegaTheme.primaryNavy),
                             title: Text('$day • P${s['periodNumber'] ?? '-'} • $subject (${s['startTime']}–${s['endTime']})'),
                             subtitle: Text('Section: $section • Room: ${s['roomNumber'] ?? '-'}'),
@@ -358,6 +359,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (isAdmin) ...[
                         Wrap(
@@ -371,7 +373,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                         const SizedBox(height: 10),
                       ],
                       ..._events.map((e) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: Icon(e['isHoliday'] == true ? Icons.beach_access : Icons.event, color: OmegaTheme.secondaryTeal),
                               title: Text('${e['title']}'),
                               subtitle: Text('${e['startDate']} • ${e['category']}'),

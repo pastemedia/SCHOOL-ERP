@@ -161,7 +161,7 @@ void main() {
       'ParentPortal': const ParentPortalScreen(),
     };
 
-    for (final size in [const Size(1280, 800), const Size(420, 840)]) {
+    for (final size in [const Size(1280, 800), const Size(420, 840), const Size(360, 740)]) {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
 

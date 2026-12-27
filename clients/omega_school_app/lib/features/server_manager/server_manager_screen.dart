@@ -276,7 +276,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
-    return DefaultTabController(
+    return ModuleTabs(
       length: 3,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -291,10 +291,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                   runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text(
-                      'Omega Server Manager',
-                      style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
-                    ),
+                    ModuleHeading('Omega Server Manager', icon: Icons.dns_outlined, color: const Color(0xFF74419B)),
                     StatusIndicatorBadge(
                       level: _dbState == 'up' ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
                       label: 'DB: $_dbState',
@@ -343,7 +340,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
 
   Widget _buildHealthPairingTab(String endpoint) {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Card(
           child: Padding(
@@ -380,8 +378,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ListTile(title: Text('Paired Devices', style: TextStyle(fontWeight: FontWeight.w700))),
-              ..._devices.map((d) => ListTile(
+              const ModuleRecord(title: Text('Paired Devices', style: TextStyle(fontWeight: FontWeight.w700))),
+              ..._devices.map((d) => ModuleRecord(
                     leading: const Icon(Icons.smartphone_outlined),
                     title: Text('${d['deviceName']} (${d['platform']})'),
                     subtitle: Text(d['isActive'] == false || d['revokedAtUtc'] != null ? 'Revoked' : 'Active'),
@@ -417,7 +415,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
 
   Widget _buildSecurityAuditTab() {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Card(
           child: Padding(
@@ -460,7 +459,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                     children: [
                       SizedBox(
                         width: 180,
-                        child: TextField(
+                        child: TextField(textInputAction: TextInputAction.next,
                           controller: _totpCtrl,
                           keyboardType: TextInputType.number,
                           decoration: const InputDecoration(labelText: '6-digit TOTP Code'),
@@ -511,7 +510,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 ..._auditEvents.map((e) {
                   final hash = e['entryHash']?.toString() ?? '';
                   final shortHash = hash.length > 12 ? hash.substring(0, 12) : hash;
-                  return ListTile(
+                  return ModuleRecord(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.history, size: 18),
@@ -529,7 +528,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
 
   Widget _buildBackupsTab() {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Card(
           child: Padding(
@@ -541,7 +541,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 const SizedBox(height: 6),
                 const Text('AES-256-GCM encrypted pg_dump + attachment hashes. The passphrase is never stored on the server.'),
                 const SizedBox(height: 12),
-                TextField(
+                TextField(textInputAction: TextInputAction.next,
                   controller: _backupPassCtrl,
                   obscureText: true,
                   decoration: const InputDecoration(
@@ -563,7 +563,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const ListTile(title: Text('Backup History', style: TextStyle(fontWeight: FontWeight.w700))),
+              const ModuleRecord(title: Text('Backup History', style: TextStyle(fontWeight: FontWeight.w700))),
               if (_backups.isEmpty)
                 const Padding(
                   padding: EdgeInsets.all(16),
@@ -575,7 +575,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                 final sha = b['bundleSha256']?.toString() ?? '';
                 final shortSha = sha.length > 12 ? '${sha.substring(0, 12)}...' : sha;
                 final verified = b['isVerified'] == true;
-                return ListTile(
+                return ModuleRecord(
                   leading: Icon(
                     verified ? Icons.verified_outlined : Icons.archive_outlined,
                     color: verified ? OmegaTheme.successGreen : OmegaTheme.primaryNavy,
