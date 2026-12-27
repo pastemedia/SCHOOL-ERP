@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:uuid/uuid.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -165,7 +166,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  int _invoiceRequest = 0;
+  bool _collecting = false;
+  final _paymentKeys = <String,String>{};
+
   Future<void> _loadAll() async {
+    final request = ++_invoiceRequest;
     if (!_isLive) return;
     setState(() {
       _isBalanced = null;
@@ -191,7 +197,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
             policyMsg = 'Fee details are restricted for this linked child by school policy.';
           }
         }
-        if (!mounted) return;
+        if (!mounted || request != _invoiceRequest) return;
         setState(() {
           _students = students;
           _selectedStudentId = selectedSt;
@@ -203,13 +209,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         return;
       }
 
-      final heads = await client.getFeeHeads();
-      final plans = await client.getFeePlans();
-      final years = await client.getAcademicYears();
-      final concessions = await client.getConcessions();
-      final refunds = await client.getRefunds();
-      final cashSessions = await client.getCashSessions();
-      final periods = await client.getFiscalPeriods();
+      final (heads, plans, years, concessions, refunds, cashSessions, periods) = await (
+        client.getFeeHeads(), client.getFeePlans(), client.getAcademicYears(), client.getConcessions(),
+        client.getRefunds(), client.getCashSessions(), client.getFiscalPeriods(),
+      ).wait;
       List<Map<String, dynamic>> orders = [];
       try {
         orders = await client.getOnlinePaymentOrders();
@@ -228,13 +231,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         invs = await client.getInvoices(studentId: selectedSt);
       }
       final openInv = invs.where((i) => i.balanceAmount > 0).firstOrNull ?? (invs.isNotEmpty ? invs.first : null);
-      if (!mounted) return;
+      if (!mounted || request != _invoiceRequest) return;
       setState(() {
         _students = students;
         _selectedStudentId = selectedSt;
         _invoices = invs;
         _selectedInvoiceId = openInv?.id;
-        if (openInv != null) _amountCtrl.text = openInv.balanceAmount.toStringAsFixed(2);
+        _amountCtrl.text = openInv?.balanceAmount.toStringAsFixed(2) ?? '';
         _feeHeads = heads;
         _feePlans = plans;
         _academicYears = years;
@@ -248,7 +251,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _isBalanced = tb['isBalanced'] as bool?;
       });
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+      if (mounted && request == _invoiceRequest) setState(() => _statusMsg = 'Load failed: $e');
     }
   }
 
@@ -257,13 +260,25 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       setState(() => _selectedStudentId = studentId);
       return;
     }
+    if (_collecting) return;
+    final request = ++_invoiceRequest;
+    setState(() {
+      _selectedStudentId = studentId;
+      _selectedInvoiceId = null;
+      _invoices = const [];
+      _receipts = const [];
+      _lastPaymentId = _lastReceiptId = _lastReceiptNo = null;
+      _amountCtrl.clear();
+      _refCtrl.clear();
+      _statusMsg = null;
+    });
     final isParent = _isParentOrStudent(ref.read(appSessionProvider));
     try {
       final client = ref.read(appSessionProvider.notifier).client!;
       final invs = await client.getInvoices(studentId: studentId);
       final receipts = isParent ? await client.getStudentReceipts(studentId) : _receipts;
       final openInv = invs.where((i) => i.balanceAmount > 0).firstOrNull ?? (invs.isNotEmpty ? invs.first : null);
-      if (!mounted) return;
+      if (!mounted || request != _invoiceRequest) return;
       setState(() {
         _selectedStudentId = studentId;
         _invoices = invs;
@@ -273,7 +288,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _statusMsg = null;
       });
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _invoiceRequest) {
         setState(() {
           _selectedStudentId = studentId;
           _invoices = const [];
@@ -299,6 +314,17 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   }
 
   Future<void> _collectPayment() async {
+    if (_collecting) return;
+    setState(() => _collecting = true);
+    try {
+      await _confirmPayment();
+    } finally {
+      if (mounted) setState(() => _collecting = false);
+    }
+  }
+
+  Future<void> _confirmPayment() async {
+    final request = _invoiceRequest;
     final session = ref.read(appSessionProvider);
     if (session.isOffline) {
       setState(() => _statusMsg = 'Blocked: Official fee receipts require a live server connection.');
@@ -316,7 +342,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
           'Amount (${formatInr(amount)}) is more than the open balance (${formatInr(activeInv.balanceAmount)}). Tap "Exact Balance" to fix.');
       return;
     }
-    if (_isLive && (_selectedStudentId == null || _selectedInvoiceId == null)) {
+    if (_isLive && (_selectedStudentId == null || activeInv == null || activeInv.balanceAmount <= 0 || (activeInv.studentId != null && activeInv.studentId != _selectedStudentId))) {
       setState(() => _statusMsg = 'Select a student with an open invoice first.');
       return;
     }
@@ -344,9 +370,15 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       });
       return;
     }
-    final openSessionId = _cashSessions.where((c) => c['closedAtUtc'] == null).firstOrNull?['id']?.toString();
+    if (request != _invoiceRequest || activeInv?.id != _selectedInvoiceId || activeStudent?.id != _selectedStudentId) {
+      setState(() => _statusMsg = 'The selected invoice changed. Check the amount and confirm again.');
+      return;
+    }
+    final openSessionId = _cashSessions.where((c) => c['closedAtUtc'] == null &&
+      c['status'] == 'Open' && c['cashierUserId'] == session.userId).firstOrNull?['id']?.toString();
+    final method = _method;
     try {
-      final res = await ref.read(appSessionProvider.notifier).client!.recordPayment({
+      final body = <String,dynamic>{
         'studentId': _selectedStudentId,
         'method': _methodToInt[_method] ?? 0,
         'amount': amount,
@@ -355,17 +387,25 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         'allocations': [
           {'invoiceId': _selectedInvoiceId, 'amount': amount},
         ],
-      });
+      };
+      final fingerprint = jsonEncode(body);
+      final key = _paymentKeys.putIfAbsent(fingerprint, () => const Uuid().v4());
+      final res = await ref.read(appSessionProvider.notifier).client!.recordPayment(body,idempotencyKey:key);
+      _paymentKeys.remove(fingerprint);
+      if (!mounted) return;
+      _selectedInvoiceId = null;
+      _invoices = const [];
+      _amountCtrl.clear();
       _refCtrl.clear();
       setState(() {
         _lastPaymentId = res['paymentId']?.toString();
         _lastReceiptId = res['receiptId']?.toString();
         _lastReceiptNo = res['receiptNumber']?.toString();
-        _statusMsg = 'Posted ${formatInr(amount)} via $_method. Receipt: $_lastReceiptNo';
+        _statusMsg = 'Posted ${formatInr(amount)} via $method. Receipt: $_lastReceiptNo';
       });
       await _loadAll();
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Payment failed: ${friendlyErrorMessage(e)}');
+      if (mounted) setState(() => _statusMsg = 'Payment unconfirmed. Check the receipt register before retrying. ${friendlyErrorMessage(e)}');
     }
   }
 
@@ -1228,7 +1268,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                   items: _students
                                       .map((s) => DropdownMenuItem(value: s.id, child: Text('${s.admissionNumber} • ${s.fullName}', overflow: TextOverflow.ellipsis)))
                                       .toList(),
-                                  onChanged: (v) {
+                                  onChanged: _collecting ? null : (v) {
                                     if (v != null) _loadStudentInvoices(v);
                                   },
                                 ),
@@ -1236,6 +1276,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               if (_invoices.isNotEmpty)
                                 DropdownButtonFormField<String>(
                                   isExpanded: true,
+                                  key: ValueKey('invoice-$safeStudentId-$safeInvoiceId'),
                                   initialValue: safeInvoiceId,
                                   decoration: const InputDecoration(labelText: 'Open Invoice'),
                                   items: _invoices
@@ -1245,7 +1286,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                                 overflow: TextOverflow.ellipsis),
                                           ))
                                       .toList(),
-                                  onChanged: (v) {
+                                  onChanged: _collecting ? null : (v) {
                                     final inv = _invoices.where((x) => x.id == v).firstOrNull;
                                     setState(() {
                                       _selectedInvoiceId = v;
@@ -1312,7 +1353,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                 runSpacing: 8,
                                 children: [
                                   FilledButton.icon(
-                                    onPressed: _collectPayment,
+                                    onPressed: _collecting || session.roles.contains('Auditor') ||
+                                        (_isLive && (activeInv == null || activeInv.balanceAmount <= 0)) ? null : _collectPayment,
                                     icon: const Icon(Icons.receipt_long),
                                     label: const Text('Collect & Issue Receipt'),
                                   ),
@@ -1600,7 +1642,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                 dense: true,
                                 title: Text('Opening: ${formatInr((cs['openingCash'] as num?) ?? 0)}'),
                                 subtitle: Text(isOpen ? 'Open' : 'Closed • Variance: ${formatInr((cs['varianceAmount'] as num?) ?? 0)}'),
-                                trailing: isOpen
+                                trailing: isOpen && (session.isDemoMode || cs['cashierUserId'] == session.userId || session.hasAnyRole(['SchoolAdmin','Principal','Accountant']))
                                     ? OutlinedButton(onPressed: () => _closeCashSessionDialog(cs['id'].toString()), child: const Text('Close'))
                                     : const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Closed'),
                               );

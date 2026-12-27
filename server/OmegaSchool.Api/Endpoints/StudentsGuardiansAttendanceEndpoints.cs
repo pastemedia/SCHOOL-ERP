@@ -471,7 +471,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                 throw DomainException.Validation("Attendance must match the active class roster.");
             var session = await db.AttendanceSessions
                 .Include(s => s.Records)
-                .FirstOrDefaultAsync(s => s.SectionId == req.SectionId && s.SessionDate == req.SessionDate && s.SessionSlot == slot);
+                .FirstOrDefaultAsync(s => s.SchoolId == current.SchoolId && s.SectionId == req.SectionId && s.SessionDate == req.SessionDate && s.SessionSlot == slot);
 
             if (req.BaseVersion.HasValue && req.BaseVersion != (session?.RowVersion ?? 0))
                 throw DomainException.Conflict("Attendance changed. Reload the roster before saving.");
@@ -499,9 +499,10 @@ public static class StudentsGuardiansAttendanceEndpoints
             session.SubmittedByUserId = current.UserId;
             session.SubmittedAtUtc = DateTimeOffset.UtcNow;
             session.UpdatedBy = current.UserId;
+            var records = session.Records.ToDictionary(r => r.EnrolmentId);
             foreach (var item in req.Items.DistinctBy(i => i.EnrolmentId))
             {
-                var existing = session.Records.FirstOrDefault(r => r.EnrolmentId == item.EnrolmentId);
+                records.TryGetValue(item.EnrolmentId, out var existing);
                 if (existing is null)
                 {
                     existing = new AttendanceRecord
@@ -525,7 +526,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                 }
             }
 
-            await feed.AppendAsync("AttendanceSession", session.Id, "Upsert", session.RowVersion + 1,
+            await feed.AppendAsync("AttendanceSession", session.Id, "Upsert", db.Entry(session).State == EntityState.Added ? 1 : session.RowVersion + 1,
                 new { session.Id, session.SectionId, session.SessionDate, count = req.Items.Length },
                 scopeSectionId: req.SectionId);
             await db.SaveChangesAsync();
@@ -1358,11 +1359,12 @@ public static class StudentsGuardiansAttendanceEndpoints
                     db.AttendanceSessions.Add(session);
                 }
 
+                var records = session.Records.ToDictionary(r => r.EnrolmentId);
                 // Deduplicate by enrolment keeping latest punch
                 foreach (var item in items.GroupBy(x => x.EnrolmentId).Select(g => g.Last()))
                 {
                     var remark = item.PunchTime is not null ? $"Biometric {deviceCode} @ {item.PunchTime:HH:mm}" : $"Biometric {deviceCode}";
-                    var existingRec = session.Records.FirstOrDefault(r => r.EnrolmentId == item.EnrolmentId);
+                    records.TryGetValue(item.EnrolmentId, out var existingRec);
                     if (existingRec is null)
                     {
                         session.Records.Add(new AttendanceRecord
@@ -1391,7 +1393,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                     EntityType = "AttendanceSession",
                     EntityId = session.Id,
                     Operation = "Upsert",
-                    Version = session.RowVersion + 1,
+                    Version = db.Entry(session).State == EntityState.Added ? 1 : session.RowVersion + 1,
                     ScopeSectionId = key.SectionId,
                     PayloadJson = JsonSerializer.Serialize(new { session.Id, session.SectionId, session.SessionDate, source = sourceType, deviceCode }),
                     OccurredAtUtc = DateTimeOffset.UtcNow

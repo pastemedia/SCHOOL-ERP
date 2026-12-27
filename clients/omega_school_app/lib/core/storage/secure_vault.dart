@@ -9,6 +9,19 @@ class SecureVault {
 
   SecureVault({this.useMemoryOnly = false});
 
+  // A live draft must survive process exit. Never downgrade it to a RAM-only save.
+  Future<void> writePersistent(String key, String value) async {
+    if (useMemoryOnly) {
+      _memoryFallback[key] = value;
+      return;
+    }
+    await _storage.write(key: key, value: value);
+    _memoryFallback.remove(key);
+  }
+
+  Future<String?> readPersistent(String key) =>
+      useMemoryOnly ? Future.value(_memoryFallback[key]) : _storage.read(key: key);
+
   Future<void> write(String key, String value) async {
     if (useMemoryOnly) {
       _memoryFallback[key] = value;

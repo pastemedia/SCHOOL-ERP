@@ -480,7 +480,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       'items': itemsPayload,
     };
     if (session.isOffline || !_isLive) {
-      await notifier.enqueueOfflineAttendanceDraft(batch, baseVersion: _sessionVersion);
+      try {
+        await notifier.enqueueOfflineAttendanceDraft(batch, baseVersion: _sessionVersion);
+      } catch (_) {
+        if (mounted) setState(() => _statusMsg = 'Draft held in memory only. Keep the app open and sync before leaving.');
+        return;
+      }
       if (mounted) {
         setState(() => _statusMsg = session.isDemoMode
           ? 'Attendance draft saved for this demo session.'

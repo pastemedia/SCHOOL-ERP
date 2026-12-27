@@ -80,8 +80,8 @@ public static class AuthAndPairingEndpoints
         {
             var activeStudents = await db.Students.AsNoTracking()
                 .CountAsync(s => s.SchoolId == current.SchoolId && s.Status == StudentStatus.Active);
-            var activeNotices = await db.Notices.AsNoTracking()
-                .CountAsync(n => n.SchoolId == current.SchoolId && n.IsActive);
+            var activeNotices = await (await ExamsDocsNoticesReportsSyncEndpoints
+                .VisibleNoticesAsync(current, authz, db)).CountAsync();
             var pendingApplications = await db.AdmissionApplications.AsNoTracking()
                 .CountAsync(a => a.SchoolId == current.SchoolId && a.Status == ApplicationStatus.Applied);
 

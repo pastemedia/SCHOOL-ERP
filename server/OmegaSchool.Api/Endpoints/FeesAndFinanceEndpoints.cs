@@ -398,21 +398,9 @@ public static class FeesAndFinanceEndpoints
                 ?? http.Request.Headers["Idempotency-Key"].FirstOrDefault()
                 ?? Guid.NewGuid().ToString("N");
 
-            var existingPay = await db.Payments.Include(p => p.Receipt).Include(p => p.Allocations)
-                .FirstOrDefaultAsync(p => p.SchoolId == current.SchoolId && p.IdempotencyKey == idemKey);
-            if (existingPay is not null)
-            {
-                return Results.Ok(new
-                {
-                    paymentId = existingPay.Id,
-                    existingPay.PaymentNumber,
-                    receiptId = existingPay.Receipt?.Id,
-                    receiptNumber = existingPay.Receipt?.ReceiptNumber,
-                    amount = existingPay.Amount,
-                    replayed = true
-                });
-            }
-
+            if (!Enum.IsDefined(req.Method) || string.IsNullOrWhiteSpace(idemKey) || idemKey.Length > 128 ||
+                idemKey.StartsWith("pg:", StringComparison.OrdinalIgnoreCase))
+                throw DomainException.Validation("Invalid payment method or payment reference.");
             if (req.Amount != decimal.Round(req.Amount, 2) || req.Allocations is not { Length: > 0 } ||
                 req.Allocations.Any(a => a.Amount <= 0 || a.Amount != decimal.Round(a.Amount, 2)))
                 throw DomainException.Validation("Payments and allocations require positive amounts in whole paise.");
@@ -424,6 +412,39 @@ public static class FeesAndFinanceEndpoints
             }
 
             await using var tx = await db.Database.BeginTransactionAsync();
+            var paymentKey = $"{current.SchoolId}:{idemKey}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(7414, hashtext({paymentKey}))");
+            var existingPay = await db.Payments.Include(p => p.Receipt).Include(p => p.Allocations)
+                .FirstOrDefaultAsync(p => p.SchoolId == current.SchoolId && p.IdempotencyKey == idemKey);
+            if (existingPay is not null)
+            {
+                var reference = string.IsNullOrWhiteSpace(req.ExternalReference) ? null : req.ExternalReference.Trim();
+                if (existingPay.CreatedBy != current.UserId || existingPay.StudentId != req.StudentId ||
+                    existingPay.Amount != req.Amount || existingPay.Method != req.Method ||
+                    existingPay.CashSessionId != req.CashSessionId || existingPay.ExternalReference != reference ||
+                    existingPay.Notes != req.Notes?.Trim() ||
+                    !existingPay.Allocations.Select(x => (x.InvoiceId, x.AllocatedAmount)).Order()
+                        .SequenceEqual(req.Allocations.Select(x => (x.InvoiceId, x.Amount)).Order()))
+                    throw DomainException.Conflict("This reference was used for a different payment.");
+                if (existingPay.IsReversed) throw DomainException.Conflict("This payment was reversed.");
+                return Results.Ok(new
+                {
+                    paymentId = existingPay.Id,
+                    existingPay.PaymentNumber,
+                    receiptId = existingPay.Receipt?.Id,
+                    receiptNumber = existingPay.Receipt?.ReceiptNumber,
+                    amount = existingPay.Amount,
+                    replayed = true
+                });
+            }
+
+            if (req.CashSessionId is Guid drawer)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(7415, hashtext({drawer.ToString()}))");
+                if (!await db.CashSessions.AnyAsync(session => session.SchoolId == current.SchoolId &&
+                    session.Id == drawer && session.CashierUserId == current.UserId && session.Status == "Open" && session.ClosedAtUtc == null))
+                    throw DomainException.Conflict("Select your own open cash session and refresh before posting.");
+            }
             var period = await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
             var debitCode = req.Method == PaymentMethod.Cash ? DefaultAccountCodes.CashOnHand : DefaultAccountCodes.BankUpiClearing;
             var debitAccount = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == debitCode);
@@ -444,12 +465,14 @@ public static class FeesAndFinanceEndpoints
                 UpdatedBy = current.UserId
             };
 
-            foreach (var invoiceId in req.Allocations.Select(a => a.InvoiceId).Distinct().Order())
+            var invoiceIds = req.Allocations.Select(a => a.InvoiceId).Distinct().Order().ToArray();
+            foreach (var invoiceId in invoiceIds)
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({invoiceId.ToString()}))");
+            var invoices = await db.Invoices.Where(i => invoiceIds.Contains(i.Id) &&
+                i.SchoolId == current.SchoolId && i.StudentId == req.StudentId).ToDictionaryAsync(i => i.Id);
             foreach (var a in req.Allocations)
             {
-                var inv = await db.Invoices.FirstOrDefaultAsync(i => i.Id == a.InvoiceId && i.SchoolId == current.SchoolId && i.StudentId == req.StudentId)
-                    ?? throw DomainException.NotFound("Invoice", a.InvoiceId);
+                if (!invoices.TryGetValue(a.InvoiceId, out var inv)) throw DomainException.NotFound("Invoice", a.InvoiceId);
                 inv.ApplyPayment(a.Amount);
                 payment.Allocations.Add(new PaymentAllocation
                 {
@@ -491,9 +514,8 @@ public static class FeesAndFinanceEndpoints
             db.Journals.Add(jrn);
             db.Payments.Add(payment);
             await db.SaveChangesAsync();
-            await tx.CommitAsync();
-
             await audit.RecordAsync("PaymentRecorded", "Payment", payment.Id.ToString(), detailsRedacted: new { payment.Amount, payment.Method, receipt.ReceiptNumber });
+            await tx.CommitAsync();
             await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.PaymentRecorded, new { paymentId = payment.Id, receipt.ReceiptNumber, method = payment.Method.ToString(), occurredAtUtc = DateTimeOffset.UtcNow });
             return Results.Created($"/api/v1/payments/{payment.Id}", new
             {
@@ -626,6 +648,11 @@ public static class FeesAndFinanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
                 throw DomainException.Forbidden();
 
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var key = $"{current.SchoolId}:{current.UserId}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(7416, hashtext({key}))");
+            if (await db.CashSessions.AnyAsync(c => c.SchoolId == current.SchoolId && c.CashierUserId == current.UserId && c.Status == "Open"))
+                throw DomainException.Conflict("Close your current cash session before opening another.");
             var session = new CashSession
             {
                 SchoolId = current.SchoolId,
@@ -637,6 +664,7 @@ public static class FeesAndFinanceEndpoints
             };
             db.CashSessions.Add(session);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Created($"/api/v1/finance/cash-sessions/{session.Id}", session);
         });
 
@@ -645,6 +673,8 @@ public static class FeesAndFinanceEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
                 throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(7415, hashtext({id.ToString()}))");
             var session = await db.CashSessions.FirstOrDefaultAsync(c => c.Id == id && c.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("CashSession", id);
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)
@@ -654,10 +684,12 @@ public static class FeesAndFinanceEndpoints
             }
             if (session.Status == "Closed") throw DomainException.Conflict("Cash session is already closed.");
 
-            var payments = await db.Payments.Where(p => p.CashSessionId == id && !p.IsReversed).ToListAsync();
-            session.ExpectedCash = session.OpeningCash + payments.Where(p => p.Method == PaymentMethod.Cash).Sum(p => p.Amount);
-            session.ExpectedUpi = payments.Where(p => p.Method == PaymentMethod.Upi).Sum(p => p.Amount);
-            session.ExpectedBank = payments.Where(p => p.Method is PaymentMethod.BankTransfer or PaymentMethod.Cheque).Sum(p => p.Amount);
+            var totals = await db.Payments.Where(p => p.SchoolId == current.SchoolId && p.CashSessionId == id && !p.IsReversed)
+                .GroupBy(p => p.Method).Select(g => new { Method = g.Key, Total = g.Sum(p => p.Amount) })
+                .ToDictionaryAsync(x => x.Method, x => x.Total);
+            session.ExpectedCash = session.OpeningCash + totals.GetValueOrDefault(PaymentMethod.Cash);
+            session.ExpectedUpi = totals.GetValueOrDefault(PaymentMethod.Upi);
+            session.ExpectedBank = totals.GetValueOrDefault(PaymentMethod.BankTransfer) + totals.GetValueOrDefault(PaymentMethod.Cheque);
             session.CountedCash = Money.NonNegative(req.CountedCash).Amount;
             session.VarianceAmount = decimal.Round(session.CountedCash.Value - session.ExpectedCash, 2, MidpointRounding.AwayFromZero);
             session.ClosedAtUtc = DateTimeOffset.UtcNow;
@@ -665,12 +697,10 @@ public static class FeesAndFinanceEndpoints
             session.Notes = req.Notes;
 
             // Verify subledger receivables == GL receivables account net balance
-            var openInvoices = await db.Invoices.Where(i => i.SchoolId == current.SchoolId && i.Status != InvoiceStatus.Voided).ToListAsync();
-            var subledgerTotal = openInvoices.Sum(i => i.BalanceAmount);
+            var subledgerTotal = await db.Invoices.Where(i => i.SchoolId == current.SchoolId && i.Status != InvoiceStatus.Voided)
+                .SumAsync(i => i.TotalAmount - i.ConcessionAmount - i.PaidAmount);
             var arAccount = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
-            var arDebit = await db.JournalLines.Where(l => l.AccountId == arAccount.Id).SumAsync(l => l.Debit);
-            var arCredit = await db.JournalLines.Where(l => l.AccountId == arAccount.Id).SumAsync(l => l.Credit);
-            var glArBalance = decimal.Round(arDebit - arCredit, 2, MidpointRounding.AwayFromZero);
+            var glArBalance = await db.JournalLines.Where(l => l.AccountId == arAccount.Id).SumAsync(l => l.Debit - l.Credit);
 
             var recon = new Reconciliation
             {
@@ -687,6 +717,7 @@ public static class FeesAndFinanceEndpoints
             db.Reconciliations.Add(recon);
             await db.SaveChangesAsync();
             await audit.RecordAsync("CashSessionClosed", "CashSession", session.Id.ToString(), detailsRedacted: new { session.VarianceAmount, recon.IsBalanced });
+            await tx.CommitAsync();
             return Results.Ok(new { session, reconciliation = recon });
         });
 
@@ -753,7 +784,7 @@ public static class FeesAndFinanceEndpoints
                 throw DomainException.Forbidden();
             var list = await db.CashSessions.AsNoTracking()
                 .Where(s => s.SchoolId == current.SchoolId)
-                .OrderByDescending(s => s.OpenedAtUtc)
+                .OrderByDescending(s => s.CashierUserId == current.UserId && s.Status == "Open").ThenByDescending(s => s.OpenedAtUtc)
                 .Take(50)
                 .ToListAsync();
             return Results.Ok(list);
@@ -1720,14 +1751,6 @@ public static class FeesAndFinanceEndpoints
         string resourceId,
         object? detailsRedacted = null)
     {
-        var prevHash = await db.AuditEvents
-            .Where(a => a.SchoolId == schoolId)
-            .OrderByDescending(a => a.OccurredAtUtc)
-            .ThenByDescending(a => a.Id)
-            .Select(a => a.EntryHash)
-            .FirstOrDefaultAsync() ?? "GENESIS";
-        var now = DateTimeOffset.UtcNow;
-        var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
         var evt = new AuditEvent
         {
             SchoolId = schoolId,
@@ -1738,11 +1761,8 @@ public static class FeesAndFinanceEndpoints
             ResourceId = resourceId,
             Outcome = "Success",
             DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
-            OccurredAtUtc = normalizedUtc
         };
-        evt.ComputeHash(prevHash);
-        db.AuditEvents.Add(evt);
-        await db.SaveChangesAsync();
+        await OmegaSchool.Infrastructure.Services.AuditService.AppendAsync(db, evt);
     }
 
     private static async Task<FeeHead> EnsureFeeHeadAsync(OmegaSchoolDbContext db, Guid schoolId, Guid actorUserId, string code, string name)

@@ -790,8 +790,15 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
-  Future<Map<String, dynamic>> publishResults(String examId, {String? correctionReason}) => _guard(() async {
+  Future<Map<String, dynamic>> reviewResults(String examId) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/results/$examId/review');
+        return res.data!;
+      });
+
+  Future<Map<String, dynamic>> publishResults(String examId, {String? correctionReason, int? expectedRevision, int? expectedMarksVersion}) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/results/$examId/publish', data: {
+          if (expectedRevision != null) 'expectedRevision': expectedRevision,
+          if (expectedMarksVersion != null) 'expectedMarksVersion': expectedMarksVersion,
           if (correctionReason != null && correctionReason.isNotEmpty) 'correctionReason': correctionReason,
         });
         return res.data ?? {};

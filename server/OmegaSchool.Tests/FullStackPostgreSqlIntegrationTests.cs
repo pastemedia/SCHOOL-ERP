@@ -259,7 +259,10 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.004m } }
         });
         Assert.False(invalidPayment.IsSuccessStatusCode);
-        var pay1 = await _client.PostAsJsonAsync("/api/v1/payments", payPayload);
+        var attemptsToPay = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            _client.PostAsJsonAsync("/api/v1/payments", payPayload)));
+        var pay1 = Assert.Single(attemptsToPay, r => r.StatusCode == HttpStatusCode.Created);
+        Assert.Single(attemptsToPay, r => r.StatusCode == HttpStatusCode.OK);
         pay1.EnsureSuccessStatusCode();
         var pay1Json = await pay1.Content.ReadFromJsonAsync<JsonElement>();
         var paymentId = pay1Json.GetProperty("paymentId").GetGuid();
@@ -271,6 +274,22 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var pay2Json = await pay2.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(receiptNo, pay2Json.GetProperty("receiptNumber").GetString());
         Assert.True(pay2Json.GetProperty("replayed").GetBoolean());
+
+        var mismatch = await _client.PostAsJsonAsync("/api/v1/payments", new {
+            payPayload.studentId, payPayload.method, amount = 1m, payPayload.idempotencyKey,
+            allocations = new[] { new { invoiceId = invoiceAId, amount = 1m } } });
+        Assert.Equal(HttpStatusCode.Conflict, mismatch.StatusCode);
+        var opened = await _client.PostAsJsonAsync("/api/v1/finance/cash-sessions/open", new { openingCash = 50m });
+        opened.EnsureSuccessStatusCode();
+        var drawerId = (await opened.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/finance/cash-sessions/open", new { openingCash = 50m })).StatusCode);
+        var closed = await _client.PostAsJsonAsync($"/api/v1/finance/cash-sessions/{drawerId}/close", new { countedCash = 50m });
+        closed.EnsureSuccessStatusCode();
+        Assert.True((await closed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("reconciliation").GetProperty("isBalanced").GetBoolean());
+        var closedPayment = await _client.PostAsJsonAsync("/api/v1/payments", new {
+            payPayload.studentId, payPayload.method, amount = 1m, cashSessionId = drawerId,
+            allocations = new[] { new { invoiceId = invoiceAId, amount = 1m } } });
+        Assert.Equal(HttpStatusCode.Conflict, closedPayment.StatusCode);
 
         // 6. Verify PDF receipt generation + reprint COPY audit + CR80 ID card
         var pdf1 = await _client.GetAsync($"/api/v1/receipts/{receiptId}/pdf");
@@ -379,6 +398,14 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var s1 = await _client.PostAsJsonAsync("/api/v1/sync/commands", syncPayload);
         s1.EnsureSuccessStatusCode();
         Assert.Equal("Accepted", (await s1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+
+        var missingSession = await _client.PostAsJsonAsync("/api/v1/sync/commands", new {
+            deviceId, commands = new[] { new { clientCommandId = Guid.NewGuid(), commandType = "AttendanceBatch",
+                baseVersion = 2L, payload = new { academicYearId = yearId, sectionId, sessionDate = "2026-04-08",
+                    items = new[] { new { enrolmentId = enrolmentAId, studentId = studentAId, status = 0 } } } } } });
+        var conflict = (await missingSession.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0];
+        Assert.Equal("Conflict", conflict.GetProperty("status").GetString());
+        Assert.Equal(0L, conflict.GetProperty("serverVersion").GetInt64());
 
         // Duplicate replay MUST return DuplicateAccepted
         var s2 = await _client.PostAsJsonAsync("/api/v1/sync/commands", syncPayload);
@@ -493,7 +520,20 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { })).StatusCode);
         (await _client.PostAsJsonAsync($"/api/v1/exams/{examId}/marks", new { sectionId, entries = new[] {
             new { examSubjectId = examSub2Id, enrolmentId = enrolmentBId, studentId = studentBId, isExempt = true } } })).EnsureSuccessStatusCode();
-        var pubResp = await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { });
+        var reviewUrl = $"/api/v1/results/{examId}/review";
+        var review = await _client.GetFromJsonAsync<JsonElement>(reviewUrl);
+        Assert.Equal(0, review.GetProperty("incomplete").GetInt32());
+        Assert.Equal(0, review.GetProperty("missing").GetInt32());
+        var version = review.GetProperty("marksVersion").GetInt64();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync($"/api/v1/exams/{examId}/marks", new {
+            sectionId, entries = new[] { new { examSubjectId = examSub1Id, enrolmentId = enrolmentAId,
+                studentId = studentAId, marksObtained = 76, expectedVersion = 0 } } })).StatusCode);
+        var publishUrl = $"/api/v1/results/{examId}/publish";
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(publishUrl, new { expectedMarksVersion = version - 1 })).StatusCode);
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            _client.PostAsJsonAsync(publishUrl, new { expectedRevision = 0, expectedMarksVersion = version })));
+        Assert.Single(attempts, response => response.StatusCode == HttpStatusCode.Conflict);
+        var pubResp = Assert.Single(attempts, response => response.IsSuccessStatusCode);
         pubResp.EnsureSuccessStatusCode();
         var revIds = (await pubResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("publishedRevisionIds");
         Assert.True(revIds.GetArrayLength() >= 2);
@@ -510,6 +550,34 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             fmtPdf.EnsureSuccessStatusCode();
             Assert.Equal("application/pdf", fmtPdf.Content.Headers.ContentType?.MediaType);
             Assert.Equal("%PDF-", Encoding.ASCII.GetString((await fmtPdf.Content.ReadAsByteArrayAsync())[..5]));
+        }
+
+        var correction = await _client.PostAsJsonAsync(publishUrl, new { expectedRevision = 1, correctionReason = "Moderation review" });
+        correction.EnsureSuccessStatusCode();
+        Assert.Equal(2, (await _client.GetFromJsonAsync<JsonElement>(reviewUrl)).GetProperty("revision").GetInt32());
+        var transcript = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/transcript");
+        Assert.Equal(2, Assert.Single(transcript.EnumerateArray()).GetProperty("revisionNumber").GetInt32());
+
+        // Independent scopes emulate multiple server processes using one school database.
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(async index =>
+        {
+            using var scope = _factory.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            await OmegaSchool.Infrastructure.Services.AuditService.AppendAsync(db,
+                new OmegaSchool.Domain.SystemEntities.AuditEvent {
+                    SchoolId = schoolId, Action = "ConcurrentTest", ResourceType = "Fixture", ResourceId = index.ToString() });
+        }));
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var events = await db.AuditEvents.Where(a => a.SchoolId == schoolId).OrderBy(a => a.OccurredAtUtc).ToListAsync();
+            Assert.Equal(8, events.Count(a => a.Action == "ConcurrentTest"));
+            var previousHash = "GENESIS";
+            foreach (var evt in events)
+            {
+                Assert.True(evt.VerifyHash(previousHash));
+                previousHash = evt.EntryHash;
+            }
         }
 
         // 11. Async Report Export Job (CSV) processed by BackgroundJobDispatcher

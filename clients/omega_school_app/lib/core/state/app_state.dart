@@ -316,11 +316,11 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
 
   Future<void> enqueueOfflineAttendanceDraft(Map<String, dynamic> payload, {int baseVersion = 0}) async {
     cache.enqueue(PendingSyncCommand(commandType: 'AttendanceBatch', baseVersion: baseVersion, payload: payload));
-    if (!state.isDemoMode) await cache.saveToPersistence();
-    state = state.copyWith(
-      pendingSyncCount: cache.pendingCount,
-      conflictSyncCount: cache.conflictCount,
-    );
+    try {
+      if (!state.isDemoMode) await cache.saveToPersistence();
+    } finally {
+      state = state.copyWith(pendingSyncCount:cache.pendingCount, conflictSyncCount:cache.conflictCount);
+    }
   }
 
   Future<SyncRunResult>? _running;

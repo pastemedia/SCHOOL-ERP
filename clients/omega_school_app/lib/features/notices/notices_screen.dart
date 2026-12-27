@@ -33,6 +33,9 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
   List<Map<String, dynamic>> _sections = [];
   final Set<String> _ackedIds = {};
   String? _statusMsg;
+  bool _loading = false;
+  bool _unavailable = false;
+  final _acknowledging = <String>{};
 
   @override
   void initState() {
@@ -44,21 +47,66 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
   }
 
   Future<void> _load() async {
-    final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
+    if (!mounted || _loading) return;
+    final session = ref.read(appSessionProvider);
+    if (session.isDemoMode) return;
+    final client = ref.read(appSessionProvider.notifier).client;
+    setState(() => _loading = true);
     try {
-      final res = await notifier.client!.getNotices();
-      List<Map<String, dynamic>> sections = [];
-      try {
-        sections = await notifier.client!.getSections();
-      } catch (_) {}
+      if (client == null || session.isOffline) throw StateError('Offline');
+      final notices = await client.getNotices();
+      if (!mounted) return;
+      setState(() {
+        _notices = notices;
+        _unavailable = false;
+        _ackedIds.clear();
+      });
+      if (session.hasAnyRole(['SchoolAdmin','Principal','Teacher'])) {
+        try {
+          final sections = await client.getSections();
+          if (mounted) setState(() => _sections = sections);
+        } catch (_) {
+          if (mounted) {
+            setState(() {
+            _sections = [];
+            _statusMsg = 'Section list unavailable. Refresh before targeting a class.';
+          });
+          }
+        }
+      }
+    } catch (_) {
       if (mounted) {
         setState(() {
-          _notices = res;
-          _sections = sections;
-        });
+        _unavailable = true;
+        _notices = [];
+        _sections = [];
+      });
       }
-    } catch (_) {}
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _acknowledge(NoticeDto notice) async {
+    if (_acknowledging.contains(notice.id)) return;
+    setState(() => _acknowledging.add(notice.id));
+    try {
+      if (!ref.read(appSessionProvider).isDemoMode) {
+        final client = ref.read(appSessionProvider.notifier).client;
+        if (client == null) throw StateError('No server');
+        await client.acknowledgeNotice(notice.id);
+      }
+      if (mounted) {
+        setState(() {
+        _ackedIds.add(notice.id);
+        _statusMsg = 'Acknowledged "${notice.title}".';
+      });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _statusMsg = 'Acknowledgement not confirmed. Refresh and try again.');
+    } finally {
+      if (mounted) setState(() => _acknowledging.remove(notice.id));
+    }
   }
 
   Future<void> _createNoticeDialog() async {
@@ -102,7 +150,13 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish')),
+            FilledButton(onPressed: () {
+              if (titleCtrl.text.trim().isEmpty || bodyCtrl.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(const SnackBar(content:Text('Enter both a title and message.')));
+                return;
+              }
+              Navigator.pop(ctx,true);
+            }, child: const Text('Publish')),
           ],
         ),
       ),
@@ -117,7 +171,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     final targetValue = audience == 'School' ? null : audience;
 
     final notifier = ref.read(appSessionProvider.notifier);
-    if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
+    if (ref.read(appSessionProvider).isDemoMode) {
       setState(() {
         _notices = [
           NoticeDto(id: 'n-${_notices.length + 1}', title: title, body: body, priority: priority, publishedAtUtc: 'Today'),
@@ -166,8 +220,9 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
   @override
   Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
-    final canAlert = !session.isDemoMode && session.hasAnyRole(['SchoolAdmin','Principal']);
-    final canWrite = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+    final canAct = !session.roles.contains('Auditor') && (session.isDemoMode || !session.isOffline && !_loading && !_unavailable);
+    final canAlert = canAct && !session.isDemoMode && session.hasAnyRole(['SchoolAdmin','Principal']);
+    final canWrite = canAct && session.hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
     final pending = _notices.where((n) => !n.isAcknowledgedByMe && !_ackedIds.contains(n.id));
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -180,6 +235,8 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             ModuleHeading('Notices & Announcements', icon: Icons.campaign_outlined, color: const Color(0xFF006F65)),
+            if (!session.isDemoMode)
+              IconButton(tooltip:'Refresh notices',onPressed:_loading || _acknowledging.isNotEmpty ? null : _load,icon:const Icon(Icons.refresh)),
             if (canWrite)
               FilledButton.icon(onPressed: _createNoticeDialog, icon: const Icon(Icons.add_comment_outlined), label: const Text('New Notice')),
           ],
@@ -194,7 +251,12 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
           label: Text('Needs acknowledgement (${pending.length})'),
           onSelected: (value) => setState(() => _pendingOnly = value),
         )),
-        if (_pendingOnly && pending.isEmpty)
+        if (_loading) const LinearProgressIndicator()
+        else if (_unavailable)
+          const ListTile(leading:Icon(Icons.cloud_off),title:Text('Notices unavailable'),subtitle:Text('Check your school connection and refresh.'))
+        else if (_notices.isEmpty)
+          const ListTile(title:Text('No active notices'))
+        else if (_pendingOnly && pending.isEmpty)
           const Padding(padding: EdgeInsets.all(16), child: Text('All notices acknowledged.')),
         ...(_pendingOnly ? pending : _notices).map((n) {
               final isAcked = n.isAcknowledgedByMe || _ackedIds.contains(n.id);
@@ -208,21 +270,10 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
                   ]),
                   trailing: isAcked
                       ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Acknowledged')
-                      : TextButton(
-                          onPressed: () async {
-                            final notifier = ref.read(appSessionProvider.notifier);
-                            if (!ref.read(appSessionProvider).isDemoMode && notifier.client != null) {
-                              await notifier.client!.acknowledgeNotice(n.id);
-                            }
-                            if (mounted) {
-                              setState(() {
-                                _ackedIds.add(n.id);
-                                _statusMsg = 'Acknowledged "${n.title}".';
-                              });
-                            }
-                          },
-                          child: const Text('Acknowledge'),
-                        ),
+                      : canAct ? TextButton(
+                          onPressed: _acknowledging.contains(n.id) ? null : () => _acknowledge(n),
+                          child: Text(_acknowledging.contains(n.id) ? 'Saving…' : 'Acknowledge'),
+                        ) : null,
                 ),
               );
             }),

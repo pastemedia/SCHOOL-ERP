@@ -394,7 +394,6 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
 
 public sealed class AuditService : IAuditService
 {
-    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> SchoolLocks = new();
     private readonly OmegaSchoolDbContext _db;
     private readonly ICurrentUserContext _current;
 
@@ -414,42 +413,41 @@ public sealed class AuditService : IAuditService
         CancellationToken ct = default)
     {
         var schoolId = _current.SchoolId;
-        var gate = SchoolLocks.GetOrAdd(schoolId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
-        try
+        var evt = new AuditEvent
         {
-            var prevHash = await _db.AuditEvents
-                .Where(a => a.SchoolId == schoolId)
-                .OrderByDescending(a => a.OccurredAtUtc)
-                .ThenByDescending(a => a.Id)
-                .Select(a => a.EntryHash)
-                .FirstOrDefaultAsync(ct) ?? "GENESIS";
+            SchoolId = schoolId,
+            ActorUserId = _current.IsAuthenticated ? _current.UserId : null,
+            ActorName = _current.IsAuthenticated ? _current.UserName : "system",
+            Action = action,
+            ResourceType = resourceType,
+            ResourceId = resourceId,
+            Outcome = outcome,
+            Reason = reason,
+            TraceId = _current.TraceId,
+            DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted)
+        };
+        await AppendAsync(_db, evt, ct);
+    }
 
-            var now = DateTimeOffset.UtcNow;
-            var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
-
-            var evt = new AuditEvent
-            {
-                SchoolId = schoolId,
-                ActorUserId = _current.IsAuthenticated ? _current.UserId : null,
-                ActorName = _current.IsAuthenticated ? _current.UserName : "system",
-                Action = action,
-                ResourceType = resourceType,
-                ResourceId = resourceId,
-                Outcome = outcome,
-                Reason = reason,
-                TraceId = _current.TraceId,
-                DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
-                OccurredAtUtc = normalizedUtc
-            };
-            evt.ComputeHash(prevHash);
-            _db.AuditEvents.Add(evt);
-            await _db.SaveChangesAsync(ct);
-        }
-        finally
-        {
-            gate.Release();
-        }
+    // Hold the same lock for user and background writes, through the caller's commit.
+    public static async Task AppendAsync(OmegaSchoolDbContext db, AuditEvent evt, CancellationToken ct = default)
+    {
+        await using var tx = db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(ct) : null;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(7412, hashtext({evt.SchoolId.ToString()}))", ct);
+        var previous = await db.AuditEvents.AsNoTracking()
+            .Where(a => a.SchoolId == evt.SchoolId)
+            .OrderByDescending(a => a.OccurredAtUtc).ThenByDescending(a => a.Id)
+            .Select(a => new { a.EntryHash, a.OccurredAtUtc }).FirstOrDefaultAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        var timestamp = now.AddTicks(-(now.Ticks % 10));
+        evt.OccurredAtUtc = previous != null && previous.OccurredAtUtc >= timestamp
+            ? previous.OccurredAtUtc.AddTicks(10) : timestamp;
+        evt.ComputeHash(previous?.EntryHash ?? "GENESIS");
+        db.AuditEvents.Add(evt);
+        await db.SaveChangesAsync(ct);
+        if (tx != null) await tx.CommitAsync(ct);
     }
 }
 

@@ -32,12 +32,28 @@ class SyncEngine {
 
     // The server accepts at most 100 commands per transaction.
     for (var start = 0; start < pending.length; start += 100) {
+      final batch = pending.skip(start).take(100).toList();
       final resp = await api.syncCommands(
         deviceId: deviceId,
-        commands:
-            pending.skip(start).take(100).map((c) => c.toApiJson()).toList(),
+        commands: batch.map((c) => c.toApiJson()).toList(),
       );
       final results = resp['results'] as List<dynamic>? ?? [];
+      final expected = batch.map((c) => c.clientCommandId).toSet();
+      const outcomes = {
+        'Accepted',
+        'DuplicateAccepted',
+        'Conflict',
+        'Rejected'
+      };
+      if (results.length != batch.length ||
+          results.any((item) =>
+              item is! Map<String, dynamic> ||
+              !outcomes.contains(item['status']) ||
+              !expected.remove(item['clientCommandId'])) ||
+          expected.isNotEmpty) {
+        throw StateError(
+            'Incomplete sync confirmation. Retry with the original command IDs.');
+      }
       for (final raw in results) {
         final item = raw as Map<String, dynamic>;
         final cid = item['clientCommandId'].toString();
@@ -76,15 +92,23 @@ class SyncEngine {
         cache.putSnapshot('notices', baseline['notices'] ?? []);
         break;
       }
-      cache.scopeHash = delta['scopeHash']?.toString();
-      cache.lastCursor = (delta['cursor'] as num?)?.toInt() ?? previous;
-      if (cache.lastCursor == previous) break;
-      if (cache.lastCursor < previous) {
-        throw StateError('Sync cursor moved backwards.');
+      final next = delta['cursor'];
+      final changes = delta['changes'];
+      final scope = delta['scopeHash'];
+      if (next is! int ||
+          next < previous ||
+          changes is! List ||
+          scope is! String ||
+          scope.isEmpty ||
+          (next == previous &&
+              (delta['hasMore'] == true || changes.isNotEmpty))) {
+        throw StateError('Invalid sync checkpoint. Retry without advancing.');
       }
-      for (final change in delta['changes'] as List? ?? []) {
-        if (change['entityType'] == 'Notice') cache.putSnapshot('notices', []);
-      }
+      final invalidate =
+          changes.any((change) => change['entityType'] == 'Notice');
+      if (invalidate) cache.putSnapshot('notices', []);
+      cache.scopeHash = scope;
+      cache.lastCursor = next;
       if (delta['hasMore'] != true) break;
     }
     cache.lastSyncAtUtc = DateTime.now().toUtc();

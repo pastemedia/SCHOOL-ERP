@@ -13,6 +13,9 @@ class _DraftMarkRow {
   final String enrolmentId;
   final String studentId;
   final String student;
+  bool dirty = false;
+  bool invalid = false;
+  int version;
   double? score;
   bool isAbsent;
   bool isExempt;
@@ -20,6 +23,7 @@ class _DraftMarkRow {
     required this.enrolmentId,
     required this.studentId,
     required this.student,
+    this.version = 0,
     this.score,
     this.isAbsent = false,
     this.isExempt = false,
@@ -154,17 +158,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       return;
     }
     try {
-      final exams = await client.getExams();
-      final sections = await client.getSections();
-      final subjects = await client.getSubjects();
-      final schemes = await client.getGradingSchemes();
-      final years = await client.getAcademicYears();
-      final grades = await client.getGradeLevels();
-      List<Map<String, dynamic>> papers = const [];
-      try {
-        papers = await client.getQuestionPapers();
-      } catch (_) {}
-      if (!mounted) return;
+      // These lookups are independent. Keep optional paper access out of the marks workflow.
+      final (exams, sections, subjects, schemes, years, grades, papers) = await (
+        client.getExams(), client.getSections(), client.getSubjects(), client.getGradingSchemes(),
+        client.getAcademicYears(), client.getGradeLevels(),
+        client.getQuestionPapers().catchError((Object _) => <RecordMap>[]),
+      ).wait;
+      if (!mounted || _dirty || _saving || _reviewing) return;
       final examId = exams.any((e) => e['id'].toString() == _selectedExamId)
           ? _selectedExamId
           : (exams.isNotEmpty ? exams.first['id'].toString() : null);
@@ -357,6 +357,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             studentId: r['studentId'].toString(),
             student: '${r['admissionNumber']} • ${r['fullName']}',
             score: (isAb || isEx) ? null : (rawScore as num?)?.toDouble(),
+            version: existing?['rowVersion'] ?? 0,
             isAbsent: isAb,
             isExempt: isEx,
           );
@@ -549,13 +550,22 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     }
   }
 
+  bool _saving = false;
+  bool _reviewing = false;
+  bool get _dirty => _isLive && _rows.any((row) => row.dirty);
+
   Future<void> _saveDraftMarks() async {
+    if (_saving || _reviewing) return;
     final activeExam = _exams.where((e) => e['id'].toString() == _selectedExamId).firstOrNull;
     final examSubs = (activeExam?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final activeSub = examSubs.where((s) => s['id'].toString() == _selectedExamSubjectId).firstOrNull;
     final maxMarks = ((activeSub?['maxMarks'] as num?) ?? 100).toDouble();
 
     for (final r in _rows) {
+      if (r.invalid || (r.dirty && r.version > 0 && !r.isAbsent && !r.isExempt && r.score == null)) {
+        setState(() => _statusMsg = 'Enter a mark or choose absent or exempt for ${r.student}.');
+        return;
+      }
       if (r.isAbsent || r.isExempt || r.score == null) continue;
       if (!r.score!.isFinite || r.score! < 0 || r.score! > maxMarks) {
         setState(() => _statusMsg = 'Invalid mark for ${r.student}: score must be between 0 and ${maxMarks.toStringAsFixed(0)} (or tap AB / EX).');
@@ -572,11 +582,12 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       return;
     }
     try {
-      final entries = _rows.where((r) => r.isAbsent || r.isExempt || r.score != null)
+      final entries = _rows.where((r) => r.dirty && (r.isAbsent || r.isExempt || r.score != null))
           .map((r) => {
                 'examSubjectId': _selectedExamSubjectId,
                 'enrolmentId': r.enrolmentId,
                 'studentId': r.studentId,
+                'expectedVersion': r.version,
                 'marksObtained': (r.isAbsent || r.isExempt) ? null : r.score,
                 'isAbsent': r.isAbsent,
                 'isExempt': r.isExempt,
@@ -586,17 +597,58 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         setState(() => _statusMsg = 'Enter marks or select absent or exempt.');
         return;
       }
-      await ref.read(appSessionProvider.notifier).client!.saveMarks(_selectedExamId!, {
+      setState(() => _saving = true);
+      final ticket = _markRequest;
+      final saved = await ref.read(appSessionProvider.notifier).client!.saveMarks(_selectedExamId!, {
         'sectionId': _selectedSectionId,
         'entries': entries,
       });
-      if (mounted) setState(() => _statusMsg = 'Saved ${entries.length} draft marks to server.');
+      if (!mounted || ticket != _markRequest) return;
+      final versions = {
+        for (final mark in saved['versions'] as List)
+          if (mark['examSubjectId'] == _selectedExamSubjectId) mark['enrolmentId']:mark['rowVersion'],
+      };
+      for (final row in _rows) {
+        if (versions.containsKey(row.enrolmentId)) row.version = versions[row.enrolmentId];
+        row.dirty = false;
+      }
+      setState(() => _statusMsg = 'Saved ${entries.length} draft marks to server.');
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Save marks failed: ${friendlyErrorMessage(e)}');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _publishResults() async {
+    if (_saving || _reviewing) return;
+    if (_dirty) {
+      setState(() => _statusMsg = 'Save your draft before reviewing results.');
+      return;
+    }
+    final examId = _selectedExamId;
+    if (_isLive && examId == null) return;
+    setState(() => _reviewing = true);
+    try {
+      final review = _isLive ? await ref.read(appSessionProvider.notifier).client!.reviewResults(examId!) : null;
+      if (!mounted || _selectedExamId != examId || _dirty) return;
+      if (review != null) {
+        setState(() {
+          _revision = review['revision'];
+          _published = _revision > 0;
+        });
+      }
+      await _confirmResults(review);
+    } catch(e) {
+      if (mounted) setState(() => _statusMsg = 'Review failed: ${friendlyErrorMessage(e)}');
+    } finally {
+      if (mounted) setState(() => _reviewing = false);
+    }
+  }
+
+  Future<void> _confirmResults(Map<String,dynamic>? review) async {
+    final blocked = review != null && (review['marked'] == 0 || review['incomplete'] != 0 ||
+        (!_published && review['missing'] != 0));
     final reasonCtrl = TextEditingController();
     final confirm = await showModuleDialog<bool>(
       context: context,
@@ -606,8 +658,14 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('Published results become official and visible to parents. Any future changes will create a new audited revision.'),
-            if (_published) ...[
+            if (review != null) ...[
+              Text("${review['name']} • ${review['subjects']} subjects", style:Theme.of(ctx).textTheme.titleMedium),
+              Text("${review['marked']} students with marks • ${review['incomplete']} incomplete • ${review['missing']} active students without marks"),
+              const SizedBox(height:12),
+            ],
+            if (blocked) const Text('Complete missing subjects and review exemptions in every section before publishing.')
+            else const Text('Published results become official and visible to parents. Any future changes will create a new audited revision.'),
+            if (_published && !blocked) ...[
               const SizedBox(height: 10),
               TextField(textInputAction: TextInputAction.next, controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Correction Reason')),
             ],
@@ -615,7 +673,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Publish Results')),
+          if (!blocked) ValueListenableBuilder<TextEditingValue>(
+            valueListenable: reasonCtrl,
+            builder: (_, value, child) => FilledButton(
+              onPressed: _published && value.text.trim().isEmpty ? null : () => Navigator.pop(ctx, true),
+              child: const Text('Publish Results'),
+            ),
+          ),
         ],
       ),
     );
@@ -635,12 +699,18 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     try {
       final res = await ref.read(appSessionProvider.notifier).client!.publishResults(
             _selectedExamId!,
+            expectedRevision: review?['revision'],
+            expectedMarksVersion: review?['marksVersion'],
             correctionReason: reason.isEmpty ? null : reason,
           );
+      if (!mounted) return;
       final ids = (res['publishedRevisionIds'] as List<dynamic>? ?? []).map((e) => e.toString()).toList();
       setState(() {
-        if (_published) _revision++;
+        _revision = res['revisionNumber'] ?? _revision + 1;
         _published = true;
+        for (final exam in _exams) {
+          if (exam['id'] == _selectedExamId) exam['status'] = 'Published';
+        }
         _publishedRevisionIds = ids;
         _statusMsg = 'Published ${ids.length} immutable ResultRevision(s).';
       });
@@ -816,7 +886,8 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       );
     }
 
-    final canPublish = session.hasAnyRole(['SchoolAdmin', 'Principal']);
+    final canEdit = !session.roles.contains('Auditor') && session.hasAnyRole(['SchoolAdmin','Principal','Teacher']);
+    final canPublish = canEdit && session.hasAnyRole(['SchoolAdmin', 'Principal']);
     final activeExam = _exams.where((e) => e['id'].toString() == _selectedExamId).firstOrNull;
     final examSubs = (activeExam?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final safeExamId = _exams.any((e) => e['id'].toString() == _selectedExamId)
@@ -855,21 +926,26 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
               children: [
                 StatusIndicatorBadge(
                   level: _published ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
-                  label: _published ? 'Published (Rev $_revision)' : 'Draft Marks',
+                  label: _dirty ? 'Unsaved marks' : _published ? 'Published' : 'Draft Marks',
                 ),
                 _reportFormatDropdown(),
                 if (_isLive && canPublish) ...[
                   OutlinedButton.icon(onPressed:_scheme,icon:const Icon(Icons.rule),label:const Text('Grading scheme')),
                   OutlinedButton.icon(onPressed:_certificates,icon:const Icon(Icons.print_outlined),label:const Text('Enrolment certificates')),
                 ],
+                if (_dirty && !_saving)
+                  TextButton(onPressed: () async {
+                    final ok = await confirmDestructiveDialog(context,title:'Discard edits?',message:'Reload this section from saved marks?',confirmLabel:'Discard');
+                    if (ok && mounted) await _reloadMarksOnly();
+                  },child:const Text('Discard edits')),
                 if (canPublish)
-                  OutlinedButton.icon(onPressed: _createExamDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Create Exam')),
-                OutlinedButton.icon(onPressed: _saveDraftMarks, icon: const Icon(Icons.save_outlined, size: 16), label: const Text('Save Draft')),
+                  OutlinedButton.icon(onPressed: _dirty || _saving || _reviewing ? null : _createExamDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Create Exam')),
+                if (canEdit) OutlinedButton.icon(onPressed: _saving || _reviewing ? null : _saveDraftMarks, icon: const Icon(Icons.save_outlined, size: 16), label: const Text('Save Draft')),
                 if (canPublish)
                   FilledButton.icon(
-                    onPressed: _publishResults,
+                    onPressed: _saving || _reviewing ? null : _publishResults,
                     icon: const Icon(Icons.verified_outlined, size: 16),
-                    label: Text(_published ? 'Publish Rev ${_revision + 1}' : 'Publish Results'),
+                    label: Text(_reviewing ? 'Checking…' : 'Review results'),
                   ),
                 if (_publishedRevisionIds.isNotEmpty)
                   OutlinedButton.icon(
@@ -897,7 +973,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                       initialValue: safeExamId,
                       decoration: const InputDecoration(labelText: 'Exam'),
                       items: _exams.map((e) => DropdownMenuItem(value: e['id'].toString(), child: Text('${e['name']}', overflow: TextOverflow.ellipsis))).toList(),
-                      onChanged: (v) {
+                      onChanged: _dirty || _saving || _reviewing ? null : (v) {
                         final ex = _exams.where((x) => x['id'].toString() == v).firstOrNull;
                         final subs = (ex?['subjects'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
                         setState(() {
@@ -922,7 +998,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                       initialValue: safeExamSubId,
                       decoration: const InputDecoration(labelText: 'Subject'),
                       items: examSubs.map((es) => DropdownMenuItem(value: es['id'].toString(), child: Text(_subjectLabel(es), overflow: TextOverflow.ellipsis))).toList(),
-                      onChanged: (v) {
+                      onChanged: _dirty || _saving || _reviewing ? null : (v) {
                         setState(() => _selectedExamSubjectId = v);
                         _reloadMarksOnly();
                       },
@@ -937,7 +1013,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                       initialValue: safeSecId,
                       decoration: const InputDecoration(labelText: 'Section'),
                       items: eligible.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('${s['name']}', overflow: TextOverflow.ellipsis))).toList(),
-                      onChanged: (v) {
+                      onChanged: _dirty || _saving || _reviewing ? null : (v) {
                         setState(() => _selectedSectionId = v);
                         if (v != null) _loadSectionRoster(v);
                       },
@@ -1000,20 +1076,28 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       child: TextFormField(
                                         textInputAction: TextInputAction.next,
                                         key: ValueKey('${r.enrolmentId}-$_marksReloadNonce-${r.isAbsent}-${r.isExempt}'),
-                                        enabled: !r.isAbsent && !r.isExempt,
+                                        enabled: canEdit && !_saving && !_reviewing && !r.isAbsent && !r.isExempt,
                                         initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toString().replaceFirst(RegExp(r'\.0$'), '') ?? ''),
                                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                         decoration: InputDecoration(
                                           labelText: r.isAbsent ? 'AB' : (r.isExempt ? 'EX' : '/ $maximum'),
+                                          hintText: 'Mark',
                                           isDense: true,
+                                          errorText: r.invalid ? 'Invalid' : null,
                                         ),
-                                        onChanged: (v) => r.score = double.tryParse(v),
+                                        onChanged: (v) => setState(() {
+                                          r.score = double.tryParse(v);
+                                          r.invalid = v.trim().isNotEmpty && r.score == null;
+                                          r.dirty = r.version > 0 || v.trim().isNotEmpty;
+                                        }),
                                       ),
                                     ),
                                     FilterChip(
                                       tooltip: 'Absent', label: const Text('AB'),
                                       selected: r.isAbsent,
-                                      onSelected: (v) => setState(() {
+                                      onSelected: !canEdit || _saving || _reviewing ? null : (v) => setState(() {
+                                        r.dirty = v || r.version > 0;
+                                        r.invalid = false;
                                         r.isAbsent = v;
                                         if (v) {
                                           r.isExempt = false;
@@ -1024,7 +1108,9 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                     FilterChip(
                                       tooltip: 'Exempt', label: const Text('EX'),
                                       selected: r.isExempt,
-                                      onSelected: (v) => setState(() {
+                                      onSelected: !canEdit || _saving || _reviewing ? null : (v) => setState(() {
+                                        r.dirty = v || r.version > 0;
+                                        r.invalid = false;
                                         r.isExempt = v;
                                         if (v) {
                                           r.isAbsent = false;

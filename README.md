@@ -1,5 +1,7 @@
 # Omega School ERP
 
+[1.1.1 reliability review and upgrade notes](docs/operations/RELIABILITY_REVIEW.md)
+
 [Version 1.1 pilot and signing guide](docs/operations/RELEASE_1_1.md)
 
 [Five-phase pilot guide and audit](docs/operations/SCHOOL_WORKFLOWS_AUDIT.md) · [Device acceptance checklist](docs/operations/RELEASE_GATE_CHECKLIST.md)

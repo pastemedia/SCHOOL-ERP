@@ -514,8 +514,8 @@ public static class P1OperationsEndpoints
             run.PostedAtUtc = DateTimeOffset.UtcNow;
 
             await db.SaveChangesAsync();
-            await tx.CommitAsync();
             await audit.RecordAsync("PayrollRunPosted", "PayrollRun", run.Id.ToString(), detailsRedacted: new { jrn.JournalNumber, run.TotalGross });
+            await tx.CommitAsync();
             return Results.Ok(new { run.Id, run.Status, journalId = jrn.Id, run.TotalGross, run.TotalDeductions, run.TotalNet });
         });
 
@@ -524,6 +524,8 @@ public static class P1OperationsEndpoints
             authz.EnsureCanApproveFinance();
             await using var tx = await db.Database.BeginTransactionAsync();
 
+            if (string.IsNullOrWhiteSpace(req.Reason)) throw DomainException.Validation("Enter a payroll reversal reason.");
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
             var run = await db.PayrollRuns.FirstOrDefaultAsync(r => r.Id == id && r.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("PayrollRun", id);
             if (run.Status != PayrollRunStatus.Posted || run.PostedJournalId is null)
@@ -538,8 +540,8 @@ public static class P1OperationsEndpoints
             run.ReversalReason = req.Reason.Trim();
             run.Status = PayrollRunStatus.Reversed;
             await db.SaveChangesAsync();
-            await tx.CommitAsync();
             await audit.RecordAsync("PayrollRunReversed", "PayrollRun", run.Id.ToString(), reason: req.Reason);
+            await tx.CommitAsync();
             return Results.Ok(new { run.Id, run.Status, reversalJournalId = rev.Id });
         });
 

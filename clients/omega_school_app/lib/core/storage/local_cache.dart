@@ -43,12 +43,15 @@ class PendingSyncCommand {
         if (serverMessage != null) 'serverMessage': serverMessage,
       };
 
-  factory PendingSyncCommand.fromJson(Map<String, dynamic> json) => PendingSyncCommand(
+  factory PendingSyncCommand.fromJson(Map<String, dynamic> json) =>
+      PendingSyncCommand(
         clientCommandId: json['clientCommandId']?.toString(),
         commandType: json['commandType']?.toString() ?? 'Unknown',
         baseVersion: (json['baseVersion'] as num?)?.toInt() ?? 0,
         payload: Map<String, dynamic>.from(json['payload'] as Map? ?? {}),
-        createdAtLocal: DateTime.tryParse(json['createdAtLocal']?.toString() ?? '') ?? DateTime.now(),
+        createdAtLocal:
+            DateTime.tryParse(json['createdAtLocal']?.toString() ?? '') ??
+                DateTime.now(),
         status: SyncCommandStatus.values.firstWhere(
           (s) => s.name == json['status']?.toString(),
           orElse: () => SyncCommandStatus.pending,
@@ -68,13 +71,14 @@ class VaultBackedCachePersistence implements CachePersistenceBackend {
   VaultBackedCachePersistence(this.vault);
 
   @override
-  Future<String?> readRaw(String key) => vault.read(key);
+  Future<String?> readRaw(String key) => vault.readPersistent(key);
 
   @override
-  Future<void> writeRaw(String key, String value) => vault.write(key, value);
+  Future<void> writeRaw(String key, String value) =>
+      vault.writePersistent(key, value);
 
   @override
-  Future<void> deleteKey(String key) => vault.write(key, '');
+  Future<void> deleteKey(String key) => vault.delete(key);
 }
 
 /// Scoped local offline cache and pending command queue with persistence.
@@ -83,7 +87,10 @@ class LocalOfflineCache {
   String _storageKey = 'omega_offline_cache_v1';
 
   Future<void> openFor(String schoolId, String userId) async {
-    if (schoolId.isEmpty || userId.isEmpty) throw StateError('Missing offline account identity.');
+    if (schoolId.isEmpty || userId.isEmpty) {
+      throw StateError('Missing offline account identity.');
+    }
+    await _pendingWrite;
     clearAll();
     _storageKey = 'omega_offline_cache_v2_${schoolId}_$userId';
     await loadFromPersistence();
@@ -105,10 +112,13 @@ class LocalOfflineCache {
   LocalOfflineCache({this.persistence});
 
   List<PendingSyncCommand> get commands => List.unmodifiable(_queue);
-  int get pendingCount => _queue
-      .where((c) => c.status != SyncCommandStatus.accepted)
+  int get pendingCount =>
+      _queue.where((c) => c.status != SyncCommandStatus.accepted).length;
+  int get conflictCount => _queue
+      .where((c) =>
+          c.status == SyncCommandStatus.conflict ||
+          c.status == SyncCommandStatus.rejected)
       .length;
-  int get conflictCount => _queue.where((c) => c.status == SyncCommandStatus.conflict || c.status == SyncCommandStatus.rejected).length;
 
   void enqueue(PendingSyncCommand command) {
     _queue.add(command);
@@ -124,7 +134,8 @@ class LocalOfflineCache {
     _queue.removeWhere((c) => c.clientCommandId == clientCommandId);
   }
 
-  void markStatus(String clientCommandId, SyncCommandStatus status, {String? message}) {
+  void markStatus(String clientCommandId, SyncCommandStatus status,
+      {String? message}) {
     final idx = _queue.indexWhere((c) => c.clientCommandId == clientCommandId);
     if (idx >= 0) {
       _queue[idx].status = status;
@@ -149,7 +160,8 @@ class LocalOfflineCache {
     final rawQueue = json['queue'] as List<dynamic>? ?? [];
     for (final item in rawQueue) {
       if (item is Map) {
-        _queue.add(PendingSyncCommand.fromJson(Map<String, dynamic>.from(item)));
+        _queue
+            .add(PendingSyncCommand.fromJson(Map<String, dynamic>.from(item)));
       }
     }
     final rawSnap = json['snapshots'];
@@ -158,9 +170,20 @@ class LocalOfflineCache {
     }
   }
 
-  Future<void> saveToPersistence() async {
-    if (persistence == null) return;
-    await persistence!.writeRaw(_storageKey, jsonEncode(toJson()));
+  // Serialize snapshots with logout so an older write cannot resurrect discarded records.
+  Future<void> _pendingWrite = Future.value();
+  Future<void> _serialize(Future<void> Function() write) {
+    final next = _pendingWrite.then((_) => write());
+    _pendingWrite = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> saveToPersistence() {
+    final store = persistence;
+    if (store == null) return Future.value();
+    final key = _storageKey;
+    final snapshot = jsonEncode(toJson());
+    return _serialize(() => store.writeRaw(key, snapshot));
   }
 
   Future<void> loadFromPersistence() async {
@@ -169,11 +192,19 @@ class LocalOfflineCache {
     if (raw == null || raw.isEmpty) return;
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        loadJson(Map<String, dynamic>.from(decoded));
+      if (decoded is! Map || decoded['queue'] is! List) {
+        throw const FormatException();
+      }
+      loadJson(Map<String, dynamic>.from(decoded));
+      for (final cmd in _queue) {
+        if (cmd.status == SyncCommandStatus.syncing) {
+          cmd.status = SyncCommandStatus.pending;
+        }
       }
     } catch (_) {
-      // Ignore corrupted cache safely and keep clean state
+      clearAll();
+      throw StateError(
+          'Cannot read saved drafts. Preserve device storage for recovery.');
     }
   }
 
@@ -189,7 +220,8 @@ class LocalOfflineCache {
   Future<void> clearAllAndPersist() async {
     clearAll();
     if (persistence != null) {
-      await persistence!.deleteKey(_storageKey);
+      final key = _storageKey;
+      await _serialize(() => persistence!.deleteKey(key));
     }
   }
 }

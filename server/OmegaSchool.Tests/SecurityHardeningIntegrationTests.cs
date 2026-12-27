@@ -376,6 +376,11 @@ public sealed class SecurityHardeningIntegrationTests : IAsyncLifetime
         var gToken = (await gLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
         guardianClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", gToken);
 
+        using (var otherAccount = new HttpRequestMessage(HttpMethod.Post, "/api/v1/notices") { Content = JsonContent.Create(idemPayloadA) })
+        {
+            otherAccount.Headers.Add("Idempotency-Key", "sec-idem-001");
+            Assert.Equal(HttpStatusCode.Conflict, (await guardianClient.SendAsync(otherAccount)).StatusCode);
+        }
         Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync($"/api/v1/jobs/{adminJobId}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.GetAsync($"/api/v1/jobs/{adminJobId}/download")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await guardianClient.PostAsJsonAsync($"/api/v1/finance/cash-sessions/{cashSessionId}/close", new { countedCash = 100m, notes = "hijack" })).StatusCode);

@@ -19,9 +19,9 @@ namespace OmegaSchool.Api.Endpoints;
 public sealed record NewScheme(string Name, string Code, string Board, GradeBand[] Bands);
 public sealed record CreateExamRequest(Guid AcademicYearId, Guid GradeLevelId, Guid GradingSchemeId, string Name, string ExamType, DateOnly StartDate, DateOnly EndDate, ExamSubjectDto[] Subjects);
 public sealed record ExamSubjectDto(Guid SubjectId, decimal MaxMarks = 100m, decimal PassMarks = 33m);
-public sealed record MarkEntryDto(Guid ExamSubjectId, Guid EnrolmentId, Guid StudentId, decimal? MarksObtained, bool IsAbsent = false, bool IsExempt = false, string? Remarks = null);
+public sealed record MarkEntryDto(Guid ExamSubjectId, Guid EnrolmentId, Guid StudentId, decimal? MarksObtained, bool IsAbsent = false, bool IsExempt = false, string? Remarks = null, long? ExpectedVersion = null);
 public sealed record SaveMarksRequest(Guid SectionId, MarkEntryDto[] Entries);
-public sealed record PublishResultRequest(string? CorrectionReason = null);
+public sealed record PublishResultRequest(string? CorrectionReason = null, int? ExpectedRevision = null, long? ExpectedMarksVersion = null);
 public sealed record CreateNoticeRequest(string Title, string Body, string Priority = "Normal", string TargetType = "School", string? TargetValue = null, DateTimeOffset? ExpiresAtUtc = null);
 public sealed record CreateReportJobRequest(string ReportType, string Format = "csv");
 public sealed record SyncCommandDto(Guid ClientCommandId, string CommandType, long BaseVersion, JsonElement Payload);
@@ -56,6 +56,30 @@ public sealed record GradeAssessmentAttemptRequest(decimal FinalScore, string? F
 
 public static class ExamsDocsNoticesReportsSyncEndpoints
 {
+    internal static async Task<IQueryable<Notice>> VisibleNoticesAsync(
+        ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db,
+        IReadOnlySet<Guid>? students = null, IReadOnlySet<Guid>? assigned = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var notices = db.Notices.AsNoTracking().Where(n => n.SchoolId == current.SchoolId && n.IsActive &&
+            n.PublishedAtUtc <= now && (n.ExpiresAtUtc == null || n.ExpiresAtUtc > now));
+        if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor)) return notices;
+
+        var sections = new HashSet<Guid>();
+        if (current.IsInRole(RoleNames.Teacher))
+            sections.UnionWith(assigned ?? await authz.GetAssignedSectionIdsAsync());
+        if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student))
+        {
+            var ids = (students ?? await authz.GetAuthorizedStudentIdsAsync()).ToArray();
+            sections.UnionWith(await db.Enrolments.Where(e => e.SchoolId == current.SchoolId &&
+                e.IsActive && ids.Contains(e.StudentId)).Select(e => e.SectionId).Distinct().ToListAsync());
+        }
+        var targets = sections.Select(id => id.ToString()).ToArray();
+        return notices.Where(n => !n.Audiences.Any() || n.Audiences.Any(a => a.TargetType == "School" ||
+            (a.TargetType == "Section" && a.TargetValue != null && targets.Contains(a.TargetValue.Trim().ToLower()))));
+    }
+
+
     public static void MapExamsDocsNoticesReportsSyncEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1").RequireAuthorization();
@@ -88,6 +112,27 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             await db.SaveChangesAsync();
             await audit.RecordAsync("GradingSchemeCreated", "GradingScheme", scheme.Id.ToString());
             return Results.Ok(scheme);
+        });
+
+        api.MapGet("/results/{examId:guid}/review", async (Guid examId, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal) || current.IsInRole(RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            await using var reviewTx = await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead);
+            var exam = await db.Exams.AsNoTracking().Where(e => e.Id == examId && e.SchoolId == current.SchoolId)
+                .Select(e => new { e.AcademicYearId, e.GradeLevelId, e.Name, subjects = e.Subjects.Count }).SingleOrDefaultAsync()
+                ?? throw DomainException.NotFound("Exam", examId);
+            var revision = await db.ResultRevisions.Where(r => r.SchoolId == current.SchoolId && r.ExamId == examId && r.IsCurrent)
+                .MaxAsync(r => (int?)r.RevisionNumber) ?? 0;
+            var marks = db.MarkEntries.Where(m => m.SchoolId == current.SchoolId && m.ExamId == examId);
+            var roster = db.Enrolments.Where(en => en.SchoolId == current.SchoolId && en.IsActive &&
+                en.AcademicYearId == exam.AcademicYearId && en.GradeLevelId == exam.GradeLevelId);
+            var missing = await roster.CountAsync(en => !marks.Any(m => m.EnrolmentId == en.Id));
+            var incomplete = await marks.GroupBy(m => m.EnrolmentId)
+                .CountAsync(g => g.Count() != exam.subjects || !g.Any(m => !m.IsExempt));
+            return Results.Ok(new { exam.Name, exam.subjects, revision, missing, incomplete,
+                marksVersion = await marks.SumAsync(m => m.RowVersion),
+                marked = await marks.Select(m => m.EnrolmentId).Distinct().CountAsync() });
         });
 
         api.MapGet("/exams", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
@@ -165,6 +210,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                     m.ExamSubjectId,
                     m.EnrolmentId,
                     m.StudentId,
+                    m.RowVersion,
                     m.MarksObtained,
                     m.IsAbsent,
                     m.IsExempt,
@@ -178,6 +224,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         api.MapPost("/exams/{examId:guid}/marks", async (SaveMarksRequest req, Guid examId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureNotAuditorWrite();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({examId.ToString()}))");
             var exam = await db.Exams.AsNoTracking().SingleOrDefaultAsync(e => e.SchoolId == current.SchoolId && e.Id == examId)
                 ?? throw DomainException.NotFound("Exam", examId);
             if (req.Entries is not { Length: > 0 } || req.Entries.Select(e => (e.EnrolmentId, e.ExamSubjectId)).Distinct().Count() != req.Entries.Length)
@@ -191,8 +239,10 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 await authz.EnsureCanEnterMarksAsync(req.SectionId, subject.SubjectId);
             }
             var enrolments = req.Entries.Select(e => e.EnrolmentId).Distinct().ToArray();
+            var changedSubjects = req.Entries.Select(e => e.ExamSubjectId).Distinct().ToArray();
             var previous = await db.MarkEntries.Where(m => m.SchoolId == current.SchoolId && m.ExamId == examId &&
-                enrolments.Contains(m.EnrolmentId)).ToDictionaryAsync(m => (m.EnrolmentId, m.ExamSubjectId));
+                changedSubjects.Contains(m.ExamSubjectId) && enrolments.Contains(m.EnrolmentId)).ToDictionaryAsync(m => (m.EnrolmentId, m.ExamSubjectId));
+            var savedMarks = new List<MarkEntry>();
             foreach (var entry in req.Entries)
             {
                 if (!roster.TryGetValue(entry.EnrolmentId, out var student) || student != entry.StudentId)
@@ -201,6 +251,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                     throw DomainException.Validation("Use at most two decimals for marks.");
                 var es = examSubjects[entry.ExamSubjectId];
                 previous.TryGetValue((entry.EnrolmentId, entry.ExamSubjectId), out var mark);
+                if (entry.ExpectedVersion.HasValue && entry.ExpectedVersion != (mark?.RowVersion ?? 0))
+                    throw DomainException.Conflict("Marks changed on another device. Refresh the section and compare your entries.");
                 if (mark is null)
                 {
                     mark = new MarkEntry
@@ -222,11 +274,14 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 mark.Remarks = entry.Remarks?.Trim();
                 mark.State = "Draft";
                 mark.ValidateAgainst(es.MaxMarks);
+                savedMarks.Add(mark);
             }
 
             await db.SaveChangesAsync();
             await audit.RecordAsync("MarksDraftSaved", "Exam", examId.ToString(), detailsRedacted: new { count = req.Entries.Length });
-            return Results.Ok(new { examId, savedCount = req.Entries.Length });
+            await tx.CommitAsync();
+            return Results.Ok(new { examId, savedCount = req.Entries.Length,
+                versions = savedMarks.Select(x => new { x.EnrolmentId, x.ExamSubjectId, x.RowVersion }).ToArray() });
         });
 
         // Principal-only immutable result publication & versioned correction
@@ -236,27 +291,44 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
                 throw DomainException.Forbidden("Only Principal or SchoolAdmin can publish official exam results.");
 
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({examId.ToString()}))");
             var exam = await db.Exams.Include(e => e.Subjects).FirstOrDefaultAsync(e => e.Id == examId && e.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Exam", examId);
-            var scheme = await db.GradingSchemes.FirstAsync(g => g.Id == exam.GradingSchemeId);
+            var scheme = await db.GradingSchemes.FirstAsync(g => g.Id == exam.GradingSchemeId && g.SchoolId == current.SchoolId);
             var bands = JsonSerializer.Deserialize<List<GradeBand>>(scheme.BandsJson) ?? [];
             var subjectNames = await db.Subjects.Where(s => s.SchoolId == current.SchoolId).ToDictionaryAsync(s => s.Id, s => s.Name);
 
-            var marks = await db.MarkEntries.Where(m => m.ExamId == examId && m.SchoolId == current.SchoolId).ToListAsync();
-            if (marks.Count == 0 || marks.GroupBy(m => m.EnrolmentId).Any(g => g.Count() != exam.Subjects.Count || g.All(m => m.IsExempt)))
-                throw DomainException.Validation("Complete every subject for each marked student before publishing.");
-            if (string.IsNullOrWhiteSpace(req.CorrectionReason) && await db.ResultRevisions.AnyAsync(r => r.SchoolId == current.SchoolId && r.ExamId == examId))
+            var marks = await db.MarkEntries.AsNoTracking().Where(m => m.ExamId == examId && m.SchoolId == current.SchoolId).ToListAsync();
+            var byStudent = marks.GroupBy(m => new { m.StudentId, m.EnrolmentId }).ToList();
+            var subjects = exam.Subjects.Select(es => es.Id).ToHashSet();
+            if (byStudent.Count == 0 || byStudent.Select(g => g.Key.StudentId).Distinct().Count() != byStudent.Count ||
+                byStudent.Any(g => g.Count() != subjects.Count || !subjects.SetEquals(g.Select(m => m.ExamSubjectId)) || g.All(m => m.IsExempt)))
+                throw DomainException.Validation("Complete every subject for each student before publishing.");
+            var prior = await db.ResultRevisions.Where(r => r.SchoolId == current.SchoolId &&
+                r.ExamId == examId && r.IsCurrent).ToListAsync();
+            var revision = prior.Count == 0 ? 0 : prior.Max(r => r.RevisionNumber);
+            if (req.ExpectedMarksVersion.HasValue && req.ExpectedMarksVersion != marks.Sum(m => m.RowVersion))
+                throw DomainException.Conflict("Marks changed after review. Review again before publishing.");
+            if (req.ExpectedRevision.HasValue && req.ExpectedRevision != revision)
+                throw DomainException.Conflict("Results changed. Refresh the exam before publishing.");
+            if (revision > 0 && string.IsNullOrWhiteSpace(req.CorrectionReason))
                 throw DomainException.Validation("Supply a correction reason before republishing.");
-            var byStudent = marks.GroupBy(m => new { m.StudentId, m.EnrolmentId });
+            if (revision == 0)
+            {
+                var included = byStudent.Select(g => g.Key.EnrolmentId).ToArray();
+                var missing = await db.Enrolments.CountAsync(en => en.SchoolId == current.SchoolId && en.IsActive &&
+                    en.AcademicYearId == exam.AcademicYearId && en.GradeLevelId == exam.GradeLevelId && !included.Contains(en.Id));
+                if (missing > 0) throw DomainException.Validation($"Marks missing for {missing} active enrolment(s). Check all sections.");
+            }
+            var history = prior.ToLookup(r => r.StudentId);
             var published = new List<Guid>();
-
             foreach (var grp in byStudent)
             {
-                var priorCurrent = await db.ResultRevisions
-                    .Where(r => r.ExamId == examId && r.StudentId == grp.Key.StudentId && r.IsCurrent)
-                    .ToListAsync();
-                var nextRev = priorCurrent.Count == 0 ? 1 : priorCurrent.Max(r => r.RevisionNumber) + 1;
+                var priorCurrent = history[grp.Key.StudentId];
+                var nextRev = priorCurrent.Select(r => r.RevisionNumber).DefaultIfEmpty(0).Max() + 1;
                 foreach (var old in priorCurrent) old.IsCurrent = false;
+                var entries = grp.ToDictionary(m => m.ExamSubjectId);
 
                 decimal totalObt = 0m, totalMax = 0m;
                 bool allPassed = true;
@@ -264,7 +336,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
                 foreach (var es in exam.Subjects)
                 {
-                    var m = grp.FirstOrDefault(x => x.ExamSubjectId == es.Id);
+                    var m = entries[es.Id];
                     var status = m is null ? "Pending" : (m.IsAbsent ? "Absent" : (m.IsExempt ? "Exempt" : ((m.MarksObtained ?? 0) >= es.PassMarks ? "Pass" : "Fail")));
                     if (m is not null && !m.IsExempt)
                     {
@@ -312,8 +384,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             exam.Status = "Published";
             await db.SaveChangesAsync();
             await audit.RecordAsync("ResultsPublished", "Exam", examId.ToString(), reason: req.CorrectionReason, detailsRedacted: new { count = published.Count });
+            await tx.CommitAsync();
             await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.ResultsPublished, new { examId, publishedCount = published.Count, publishedAtUtc = DateTimeOffset.UtcNow });
-            return Results.Ok(new { examId, publishedRevisionIds = published });
+            return Results.Ok(new { examId, revisionNumber = revision + 1, publishedRevisionIds = published });
         });
 
         api.MapGet("/students/{studentId:guid}/transcript", async (Guid studentId, ICurrentUserContext current,
@@ -758,52 +831,14 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         // MSG: Notices (sanitized push outbox - zero sensitive student data; section-scoped for Guardian/Student)
         api.MapGet("/notices", async (ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
-            var notices = await db.Notices.AsNoTracking().Include(n => n.Audiences)
-                .Where(n => n.SchoolId == current.SchoolId && n.IsActive)
-                .OrderByDescending(n => n.PublishedAtUtc)
-                .Take(100)
-                .ToListAsync();
-
-            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
-                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
-            {
-                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
-                var childSectionStrs = (await db.Enrolments.AsNoTracking()
-                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
-                    .Select(e => e.SectionId)
-                    .Distinct()
-                    .ToListAsync())
-                    .Select(id => id.ToString().ToLowerInvariant())
-                    .ToHashSet();
-
-                notices = notices.Where(n =>
-                    n.Audiences.Count == 0
-                    || n.Audiences.Any(a =>
-                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
-                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
-                            && a.TargetValue is not null
-                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant()))))
-                    .ToList();
-            }
-
-            var ackedIds = (await db.NoticeAcknowledgements.AsNoTracking()
-                .Where(a => a.SchoolId == current.SchoolId && a.UserId == current.UserId)
-                .Select(a => a.NoticeId)
-                .ToListAsync())
-                .ToHashSet();
-
-            return Results.Ok(notices.Select(n => new
-            {
-                n.Id,
-                n.Title,
-                n.Body,
-                n.Priority,
-                n.PublishedAtUtc,
-                n.ExpiresAtUtc,
-                n.IsActive,
-                n.Audiences,
-                isAcknowledgedByMe = ackedIds.Contains(n.Id)
-            }).ToList());
+            var visible = await VisibleNoticesAsync(current, authz, db);
+            return Results.Ok(await visible.OrderByDescending(n => n.PublishedAtUtc).ThenBy(n => n.Id)
+                .Take(100).Select(n => new
+                {
+                    n.Id, n.Title, n.Body, n.Priority, n.PublishedAtUtc, n.ExpiresAtUtc, n.IsActive, n.Audiences,
+                    isAcknowledgedByMe = db.NoticeAcknowledgements.Any(a => a.SchoolId == current.SchoolId &&
+                        a.UserId == current.UserId && a.NoticeId == n.Id)
+                }).ToListAsync());
         });
 
         api.MapPost("/notices", async (CreateNoticeRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed, IHubContext<SchoolHub> hub) =>
@@ -814,6 +849,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             if (string.IsNullOrWhiteSpace(req.Title) || string.IsNullOrWhiteSpace(req.Body) || req.TargetType is not ("School" or "Section"))
                 throw DomainException.Validation("Enter a title and message and select a valid audience.");
+            if (req.ExpiresAtUtc <= DateTimeOffset.UtcNow)
+                throw DomainException.Validation("Notice expiry must be in the future.");
             if (req.TargetType == "Section")
             {
                 if (!Guid.TryParse(req.TargetValue, out var section) ||
@@ -836,7 +873,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 SchoolId = current.SchoolId,
                 NoticeId = notice.Id,
                 TargetType = req.TargetType,
-                TargetValue = req.TargetValue,
+                TargetValue = req.TargetType == "Section" ? Guid.Parse(req.TargetValue!).ToString() : null,
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             });
@@ -860,34 +897,12 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
         api.MapPost("/notices/{id:guid}/acknowledge", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
-            var notice = await db.Notices.AsNoTracking().Include(n => n.Audiences)
-                .FirstOrDefaultAsync(n => n.Id == id && n.SchoolId == current.SchoolId)
-                ?? throw DomainException.NotFound("Notice", id);
-
-            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
-                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
-            {
-                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
-                var childSectionStrs = (await db.Enrolments.AsNoTracking()
-                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
-                    .Select(e => e.SectionId)
-                    .Distinct()
-                    .ToListAsync())
-                    .Select(sid => sid.ToString().ToLowerInvariant())
-                    .ToHashSet();
-
-                var allowed = notice.Audiences.Count == 0
-                    || notice.Audiences.Any(a =>
-                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
-                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
-                            && a.TargetValue is not null
-                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant())));
-                if (!allowed)
-                {
-                    throw DomainException.Forbidden("Notice is not targeted to your section.");
-                }
-            }
-
+            authz.EnsureNotAuditorWrite();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var key = $"{current.UserId}:{id}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(7413, hashtext({key}))");
+            var visible = await VisibleNoticesAsync(current, authz, db);
+            if (!await visible.AnyAsync(n => n.Id == id)) throw DomainException.NotFound("Notice", id);
             if (!await db.NoticeAcknowledgements.AnyAsync(a => a.NoticeId == id && a.UserId == current.UserId))
             {
                 db.NoticeAcknowledgements.Add(new NoticeAcknowledgement
@@ -900,6 +915,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 });
                 await db.SaveChangesAsync();
             }
+            await tx.CommitAsync();
             return Results.Ok(new { acknowledged = true });
         });
 
@@ -996,37 +1012,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             var scopeHash = authz.ComputeScopeHash(current.Roles, studentIds, sectionIds);
             var maxSeq = await db.ChangeFeedEntries.Where(c => c.SchoolId == current.SchoolId).MaxAsync(c => (long?)c.SequenceId) ?? 0L;
 
-            var rawNotices = await db.Notices.AsNoTracking().Include(n => n.Audiences)
-                .Where(n => n.SchoolId == current.SchoolId && n.IsActive)
-                .OrderByDescending(n => n.PublishedAtUtc)
-                .Take(100)
-                .ToListAsync();
-
-            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
-                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
-            {
-                var childSectionStrs = (await db.Enrolments.AsNoTracking()
-                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
-                    .Select(e => e.SectionId)
-                    .Distinct()
-                    .ToListAsync())
-                    .Select(sid => sid.ToString().ToLowerInvariant())
-                    .ToHashSet();
-
-                rawNotices = rawNotices.Where(n =>
-                    n.Audiences.Count == 0
-                    || n.Audiences.Any(a =>
-                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
-                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
-                            && a.TargetValue is not null
-                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant()))))
-                    .ToList();
-            }
-
-            var notices = rawNotices
-                .Take(50)
-                .Select(n => new { n.Id, n.Title, n.Body, n.Priority, n.PublishedAtUtc })
-                .ToList();
+            var visible = await VisibleNoticesAsync(current, authz, db, studentIds, sectionIds);
+            var notices = await visible.OrderByDescending(n => n.PublishedAtUtc).ThenBy(n => n.Id)
+                .Take(50).Select(n => new { n.Id, n.Title, n.Body, n.Priority, n.PublishedAtUtc }).ToListAsync();
 
             var students = await db.Students.AsNoTracking()
                 .Where(s => s.SchoolId == current.SchoolId && studentIds.Contains(s.Id))
@@ -1055,9 +1043,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 .ToListAsync();
 
             var filtered = entries.Where(e =>
-                (e.ScopeStudentId is null && e.ScopeSectionId is null) ||
-                (e.ScopeStudentId is not null && studentIds.Contains(e.ScopeStudentId.Value)) ||
-                (e.ScopeSectionId is not null && sectionIds.Contains(e.ScopeSectionId.Value)))
+                (string.IsNullOrEmpty(e.ScopeRole) || current.IsInRole(e.ScopeRole)) &&
+                (e.ScopeStudentId is null || studentIds.Contains(e.ScopeStudentId.Value)) &&
+                (e.ScopeSectionId is null || sectionIds.Contains(e.ScopeSectionId.Value)))
                 .Select(e => new { e.SequenceId, e.EntityType, e.EntityId, e.Operation, e.Version, e.PayloadJson, e.OccurredAtUtc })
                 .ToList();
 
@@ -1131,10 +1119,10 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         continue;
                     }
 
-                    if (session is not null && session.RowVersion != cmd.BaseVersion)
+                    if ((session?.RowVersion ?? 0) != cmd.BaseVersion)
                     {
-                        var conflictResp = JsonSerializer.Serialize(new { reason = "VersionConflict", serverVersion = session.RowVersion });
-                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Conflict", serverVersion = session.RowVersion });
+                        var conflictResp = JsonSerializer.Serialize(new { reason = "VersionConflict", serverVersion = session?.RowVersion ?? 0 });
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Conflict", reason = "VersionConflict", serverVersion = session?.RowVersion ?? 0 });
                         db.ProcessedSyncCommands.Add(new ProcessedSyncCommand
                         {
                             SchoolId = current.SchoolId,
@@ -1168,12 +1156,13 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                     session.SubmittedByUserId = current.UserId;
                     session.SubmittedAtUtc = DateTimeOffset.UtcNow;
                     session.UpdatedBy = current.UserId;
+                    var records = session.Records.ToDictionary(r => r.EnrolmentId);
                     foreach (var item in batch.Items)
                     {
                         var enrolId = item.EnrolmentId;
                         var studentId = item.StudentId;
                         var status = item.Status;
-                        var rec = session.Records.FirstOrDefault(r => r.EnrolmentId == enrolId);
+                        records.TryGetValue(enrolId, out var rec);
                         if (rec is null)
                         {
                             session.Records.Add(new AttendanceRecord
@@ -1183,6 +1172,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                                 EnrolmentId = enrolId,
                                 StudentId = studentId,
                                 Status = status,
+                                Remarks = item.Remarks?.Trim(),
                                 CreatedBy = current.UserId,
                                 UpdatedBy = current.UserId
                             });
@@ -1190,10 +1180,12 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         else
                         {
                             rec.Status = status;
+                            rec.Remarks = item.Remarks?.Trim();
+                            rec.UpdatedBy = current.UserId;
                         }
                     }
 
-                    await feed.AppendAsync("AttendanceSession", session.Id, "Upsert", session.RowVersion + 1,
+                    await feed.AppendAsync("AttendanceSession", session.Id, "Upsert", db.Entry(session).State == EntityState.Added ? 1 : session.RowVersion + 1,
                         new { session.Id, session.SectionId, session.SessionDate }, scopeSectionId: sectionId);
                     await db.SaveChangesAsync();
 

@@ -159,7 +159,9 @@ public sealed class IdempotencyMiddleware
             bodyText = Encoding.UTF8.GetString(ms.ToArray());
         }
 
-        var requestHash = CryptoHelpers.Sha256Hex($"{context.Request.Method}|{path}|{bodyText}");
+        // Never serve another account's cached result, including after a role change.
+        var roles = string.Join(",", current.Roles.Order(StringComparer.Ordinal));
+        var requestHash = CryptoHelpers.Sha256Hex($"{current.UserId}|{roles}|{context.Request.Method}|{path}|{context.Request.QueryString}|{bodyText}");
         var existing = await db.IdempotencyKeys.AsNoTracking()
             .FirstOrDefaultAsync(x => x.SchoolId == current.SchoolId && x.Key == key && x.RequestPath == path);
 

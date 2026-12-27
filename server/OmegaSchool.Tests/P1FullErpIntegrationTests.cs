@@ -238,7 +238,12 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         slipPdf.EnsureSuccessStatusCode();
         Assert.Equal("%PDF", Encoding.ASCII.GetString((await slipPdf.Content.ReadAsByteArrayAsync())[..4]));
 
-        (await _client.PostAsJsonAsync($"/api/v1/payroll/runs/{runId}/reverse", new { reason = "Re-run adjustment" })).EnsureSuccessStatusCode();
+        var reverseUrl = $"/api/v1/payroll/runs/{runId}/reverse";
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync(reverseUrl, new { reason = " " })).StatusCode);
+        var reversals = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            _client.PostAsJsonAsync(reverseUrl, new { reason = "Re-run adjustment" })));
+        Assert.Single(reversals, r => r.StatusCode == HttpStatusCode.OK);
+        Assert.Single(reversals, r => r.StatusCode == HttpStatusCode.Conflict);
         var tb2 = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
         Assert.True(tb2.GetProperty("isBalanced").GetBoolean());
 
@@ -512,6 +517,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         (await _client.PostAsJsonAsync($"/api/v1/guardians/{g2Id}/links", new { studentId = studentBId, relationship = "Father", isPrimary = true, canViewAcademic = true, canViewFinance = false })).EnsureSuccessStatusCode();
 
         // Section-scoped notices, LMS assignment, and timetable slot in extraSectionId
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync("/api/v1/notices",
+            new { title = "Expired", body = "Past", expiresAtUtc = DateTimeOffset.UtcNow.AddHours(-1) })).StatusCode);
         var secANoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section A Meeting", body = "Only for A", priority = "High", targetType = "Section", targetValue = sectionAId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraNoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section Z Meeting", body = "Only for Z", priority = "Normal", targetType = "Section", targetValue = extraSectionId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraAssignId = (await (await _client.PostAsJsonAsync("/api/v1/lms/assignments", new { sectionId = extraSectionId, subjectId, title = "Other Class HW", description = "Hidden", dueDate = "2026-04-25", maxScore = 10m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -555,7 +562,13 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.False(secANotice.GetProperty("isAcknowledgedByMe").GetBoolean());
         Assert.DoesNotContain(g1NoticesBefore.EnumerateArray(), n => n.GetProperty("id").GetGuid() == extraNoticeId);
 
-        (await _client.PostAsJsonAsync($"/api/v1/notices/{secANoticeId}/acknowledge", new { })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PostAsJsonAsync($"/api/v1/notices/{extraNoticeId}/acknowledge", new { })).StatusCode);
+        var acknowledgements = await Task.WhenAll(Enumerable.Range(0, 2).Select(_ =>
+            _client.PostAsJsonAsync($"/api/v1/notices/{secANoticeId}/acknowledge", new { })));
+        Assert.All(acknowledgements, response => response.EnsureSuccessStatusCode());
+        var baselineNotices = (await _client.GetFromJsonAsync<JsonElement>("/api/v1/sync/baseline")).GetProperty("notices");
+        Assert.Contains(baselineNotices.EnumerateArray(), n => n.GetProperty("id").GetGuid() == secANoticeId);
+        Assert.DoesNotContain(baselineNotices.EnumerateArray(), n => n.GetProperty("id").GetGuid() == extraNoticeId);
         var g1NoticesAfter = await _client.GetFromJsonAsync<JsonElement>("/api/v1/notices");
         Assert.True(g1NoticesAfter.EnumerateArray().First(n => n.GetProperty("id").GetGuid() == secANoticeId).GetProperty("isAcknowledgedByMe").GetBoolean());
 
