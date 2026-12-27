@@ -1,6 +1,7 @@
 name: CI Linux
 
 on:
+  workflow_dispatch:
   push:
     branches: [ main ]
   pull_request:
@@ -103,3 +104,10 @@ jobs:
           flutter test
           flutter build web --release --no-web-resources-cdn
           flutter build apk --debug
+
+      - name: Upload Android test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-school-android-debug
+          path: clients/omega_school_app/build/app/outputs/flutter-apk/app-debug.apk
+          if-no-files-found: error

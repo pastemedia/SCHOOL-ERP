@@ -20,6 +20,14 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     ];
   }
 
+  if (lower.contains('auditor')) {
+    return [
+      OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+      OmegaNavItem(label: l10n.t('students'), icon: Icons.people_outline, route: '/students'),
+      OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
+    ];
+  }
+
   if (lower.contains('librarian') && !lower.contains('schooladmin') && !lower.contains('principal')) {
     return [
       OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.menu_book_outlined, route: '/campus'),
@@ -53,8 +61,23 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     return [
       OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
       OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
-      OmegaNavItem(label: l10n.t('hrPayroll'), icon: Icons.account_balance_wallet_outlined, route: '/hr-payroll'),
+      if (lower.contains('accountant'))
+        OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.inventory_2_outlined, route: '/campus'),
+      if (lower.contains('accountant'))
+        OmegaNavItem(label: l10n.t('hrPayroll'), icon: Icons.account_balance_wallet_outlined, route: '/hr-payroll'),
       OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
+    ];
+  }
+
+  if (!lower.contains('schooladmin') && !lower.contains('principal')) {
+    return [
+      if (lower.contains('admissionclerk')) ...[
+        OmegaNavItem(label: l10n.t('admissions'), icon: Icons.how_to_reg_outlined, route: '/admissions'),
+        OmegaNavItem(label: l10n.t('students'), icon: Icons.people_outline, route: '/students'),
+      ],
+      if (lower.contains('technicalsupport'))
+        OmegaNavItem(label: l10n.t('serverManager'), icon: Icons.dns_outlined, route: '/server'),
+      OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
     ];
   }
 
@@ -68,6 +91,7 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
     OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
     OmegaNavItem(label: l10n.t('hrPayroll'), icon: Icons.account_balance_wallet_outlined, route: '/hr-payroll'),
+    const OmegaNavItem(label: 'School office', icon: Icons.apartment_outlined, route: '/office'),
     OmegaNavItem(label: l10n.t('campusOps'), icon: Icons.domain_outlined, route: '/campus'),
     OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
     OmegaNavItem(label: l10n.t('documents'), icon: Icons.badge_outlined, route: '/documents'),

@@ -1,5 +1,9 @@
 # Omega School ERP
 
+[Version 1.1 pilot and signing guide](docs/operations/RELEASE_1_1.md)
+
+[Five-phase pilot guide and audit](docs/operations/SCHOOL_WORKFLOWS_AUDIT.md) · [Device acceptance checklist](docs/operations/RELEASE_GATE_CHECKLIST.md)
+
 > Install once, start automatically, work on LAN without internet, and manage the school without requiring an IT administrator.
 
 **Omega School ERP** is a Free & Open Source (Apache-2.0), local-first, server-authoritative School ERP designed for individual schools in India (initially Manipur). A single school-owned Windows PC runs the authoritative **.NET 10 LTS** modular monolith API, background worker, and dedicated loopback-only **PostgreSQL** instance. **Flutter** clients serve Windows desktops, Android, iOS, and optional browser portals.
@@ -101,13 +105,12 @@ flutter test
 flutter build web --release --no-web-resources-cdn
 ```
 
-### Windows Installer Build (Windows Host)
-```powershell
-./deployment/installer/scripts/fetch-offline-bundle.ps1
-dotnet publish server/OmegaSchool.Api -c Release -r win-x64 --self-contained true -o deployment/installer/staged/api
-dotnet publish deployment/installer/OmegaSchool.InstallerHelper -c Release -r win-x64 --self-contained true -o deployment/installer/staged/helper
-dotnet publish deployment/service_manager/OmegaSchool.ServerManager -c Release -r win-x64 --self-contained true -o deployment/installer/staged/manager
-iscc deployment/installer/OmegaSchoolERP.iss
+### Windows installer build
+
+Use the [Windows packaging workflow](.github/workflows/ci-windows.yml) for the full staging sequence. It builds the Flutter desktop client, API, background worker and management tools, stages offline dependencies, checks service setup and reinstall, then packages the installer with its SHA-256 manifest. To build the pilot branch with GitHub CLI, run
+
+```sh
+gh workflow run ci-windows.yml --ref feature/school-workflows
 ```
 
 ## License

@@ -63,6 +63,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _sections = [];
+      _roster = [];
+      _linkedChildren = [];
+      _childAttRecords = [];
+      _selectedSectionId = null;
+      _selectedChildId = null;
+      _childAttSummary = const {};
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _initLoad());
   }
 
@@ -140,9 +149,16 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     }
   }
 
+  int _rosterRequest = 0;
+  int _sessionVersion = 0;
+
   Future<void> _loadRoster() async {
     if (!_isLive || _selectedSectionId == null) return;
-    setState(() => _loading = true);
+    final request = ++_rosterRequest;
+    setState(() {
+      _loading = true;
+      _roster = [];
+    });
     try {
       final data = await ref.read(appSessionProvider.notifier).client!.getSectionAttendance(
             _selectedSectionId!,
@@ -170,8 +186,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         }
         lockedByEnrol[eid] = sessionLocked || rec['isLocked'] == true;
       }
-      if (!mounted) return;
+      if (!mounted || request != _rosterRequest) return;
       setState(() {
+        _sessionVersion = (session?['rowVersion'] as num?)?.toInt() ?? 0;
         _roster = rawRoster
             .map((r) {
               final eid = r['id']?.toString() ?? '';
@@ -191,9 +208,9 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         _statusMsg = _roster.isEmpty ? 'No active students enrolled in this section yet.' : null;
       });
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Roster load failed: $e');
+      if (mounted && request == _rosterRequest) setState(() => _statusMsg = 'Roster load failed: $e');
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _rosterRequest) setState(() => _loading = false);
     }
   }
 
@@ -450,35 +467,30 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             })
         .toList();
 
-    if (session.isOffline || !_isLive) {
-      await notifier.enqueueOfflineAttendanceDraft({
-        'sectionId': _selectedSectionId ?? 'demo-section',
-        'academicYearId': selectedSec?['academicYearId'] ?? 'demo-year',
-        'sessionDate': _dateCtrl.text.trim(),
-        'sessionSlot': _slot,
-        'items': itemsPayload,
-      });
-      if (mounted) {
-        setState(() => _statusMsg = session.isOffline
-            ? 'Queued ${_roster.length} offline attendance mark(s) persistently (pending server confirmation).'
-            : 'Saved ${_roster.length} attendance draft mark(s) to local queue (demo preview).');
-      }
-      return;
-    }
-
     if (selectedSec == null || _roster.isEmpty) {
       setState(() => _statusMsg = 'Select a section with enrolled students before saving.');
       return;
     }
 
+    final batch = {
+      'academicYearId': selectedSec['academicYearId'],
+      'sectionId': selectedSec['id'],
+      'sessionDate': _dateCtrl.text.trim(),
+      'sessionSlot': _slot,
+      'items': itemsPayload,
+    };
+    if (session.isOffline || !_isLive) {
+      await notifier.enqueueOfflineAttendanceDraft(batch, baseVersion: _sessionVersion);
+      if (mounted) {
+        setState(() => _statusMsg = session.isDemoMode
+          ? 'Attendance draft saved for this demo session.'
+          : 'Attendance queued. Sync to confirm it on the server.');
+      }
+      return;
+    }
+
     try {
-      final res = await notifier.client!.saveAttendanceBatch({
-        'academicYearId': selectedSec['academicYearId'],
-        'sectionId': selectedSec['id'],
-        'sessionDate': _dateCtrl.text.trim(),
-        'sessionSlot': _slot,
-        'items': itemsPayload,
-      });
+      final res = await notifier.client!.saveAttendanceBatch({...batch, 'baseVersion': _sessionVersion});
       await _loadRoster();
       if (mounted) {
         setState(() => _statusMsg = 'Saved ${res['recordCount'] ?? itemsPayload.length} attendance record(s) atomically to server.');
@@ -619,7 +631,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                   label: const Text('Mark All Present'),
                 ),
                 FilledButton.icon(
-                  onPressed: _loading ? null : _submit,
+                  onPressed: _loading || _roster.isEmpty ? null : _submit,
                   icon: Icon(session.isOffline ? Icons.save_outlined : Icons.cloud_upload_outlined),
                   label: Text(session.isOffline ? 'Queue Offline Draft' : 'Save Attendance'),
                 ),
@@ -676,6 +688,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                         },
                       ),
                     ),
+                    onChanged: (_) {
+                      if (_isLive) {
+                        setState(() {
+                        _rosterRequest++;
+                        _roster = [];
+                        _loading = false;
+                      });
+                      }
+                    },
                     onSubmitted: (_) => _loadRoster(),
                   ),
                 ),

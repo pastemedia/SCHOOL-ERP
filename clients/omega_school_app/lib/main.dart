@@ -15,6 +15,7 @@ import 'features/exams/exams_screen.dart';
 import 'features/fees/fees_screen.dart';
 import 'features/notices/notices_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
+import 'features/p1_erp/office_screen.dart';
 import 'features/p1_erp/campus_ops_screen.dart';
 import 'features/p1_erp/hr_payroll_screen.dart';
 import 'features/p1_erp/lms_screen.dart';
@@ -205,6 +206,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/timetable' => const TimetableEventsScreen(),
       '/hr-payroll' => const HrPayrollScreen(),
       '/staff-self-service' => const StaffSelfServiceScreen(),
+      '/office' => const OfficeScreen(),
       '/campus' => const CampusOpsScreen(initialTabIndex: 0),
       '/campus-transport' => const CampusOpsScreen(initialTabIndex: 1),
       '/lms' => const LmsScreen(),
@@ -235,7 +237,19 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                 isOffline: session.isOffline,
                 pendingCommands: session.pendingSyncCount,
                 lastSyncLabel: session.lastSyncLabel,
-                onSyncPressed: () => ref.read(appSessionProvider.notifier).runLiveSync(),
+                onSyncPressed: () async {
+                  try {
+                    final result = await ref.read(appSessionProvider.notifier).runLiveSync();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+                      '${result.accepted} accepted • ${ref.read(appSessionProvider).conflictSyncCount} need review on the dashboard')));
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Sync interrupted. Check your connection and retry.')));
+                    }
+                  }
+                },
               ),
               actions: [
                 if (MediaQuery.sizeOf(context).width >= 960)

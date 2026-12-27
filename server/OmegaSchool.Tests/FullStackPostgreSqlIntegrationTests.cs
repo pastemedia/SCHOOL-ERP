@@ -200,6 +200,19 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         planResp.EnsureSuccessStatusCode();
         var planId = (await planResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
+        async Task CheckPreview(int expected)
+        {
+            var response = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
+            {
+                academicYearId = yearId, feePlanId = planId, billingPeriod = "2026-04",
+                dueDate = "2026-04-10", previewOnly = true
+            });
+            response.EnsureSuccessStatusCode();
+            var preview = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(expected, preview.GetProperty("eligibleEnrolments").GetInt32());
+            Assert.Equal(expected * 2500m, preview.GetProperty("estimatedTotal").GetDecimal());
+        }
+        await CheckPreview(4);
         var invRun = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
         {
             academicYearId = yearId,
@@ -212,6 +225,7 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var invRunBody = await invRun.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(4, invRunBody.GetProperty("createdInvoices").GetInt32());
 
+        await CheckPreview(0);
         // Verify duplicate invoice run creates ZERO duplicate invoices
         var invRunDup = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
         {
@@ -239,6 +253,12 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             idempotencyKey = idemKey,
             allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.00m } }
         };
+        var invalidPayment = await _client.PostAsJsonAsync("/api/v1/payments", new
+        {
+            payPayload.studentId, payPayload.method, payPayload.amount, payPayload.idempotencyKey,
+            allocations = new[] { new { invoiceId = invoiceAId, amount = 1500.004m } }
+        });
+        Assert.False(invalidPayment.IsSuccessStatusCode);
         var pay1 = await _client.PostAsJsonAsync("/api/v1/payments", payPayload);
         pay1.EnsureSuccessStatusCode();
         var pay1Json = await pay1.Content.ReadFromJsonAsync<JsonElement>();
@@ -389,6 +409,15 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         sConflict.EnsureSuccessStatusCode();
         Assert.Equal("Conflict", (await sConflict.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
 
+        var retriedConflict = await _client.PostAsJsonAsync("/api/v1/sync/commands", staleSyncPayload);
+        Assert.Equal("Conflict", (await retriedConflict.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+        var invalidAttendance = await _client.PostAsJsonAsync("/api/v1/attendance/batch", new
+        {
+            academicYearId = yearId, sectionId, sessionDate = "2026-04-03", sessionSlot = "Morning",
+            items = new[] { new { enrolmentId = enrolmentAId, studentId = Guid.NewGuid(), status = 0 } }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidAttendance.StatusCode);
+
         // Stale scopeHash MUST trigger fullResyncRequired
         var scopeChange = await _client.GetFromJsonAsync<JsonElement>("/api/v1/sync/changes?cursor=0&scopeHash=stale_role_hash");
         Assert.True(scopeChange.GetProperty("fullResyncRequired").GetBoolean());
@@ -412,6 +441,13 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             schemeId = (await db.GradingSchemes.FirstAsync(g => g.SchoolId == schoolId && g.IsDefault)).Id;
         }
 
+        var certificates = await _client.GetByteArrayAsync($"/api/v1/sections/{sectionId}/enrolment-certificates/pdf");
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(certificates[..4]));
+        var customScheme = await _client.PostAsJsonAsync("/api/v1/exams/grading-schemes", new {
+            name = "Two bands", code = "TWO", board = "Test", bands = new[] {
+                new { grade = "A", minPercentage = 60m }, new { grade = "B", minPercentage = 0m } } });
+        customScheme.EnsureSuccessStatusCode();
+        Assert.Contains("59.99", await customScheme.Content.ReadAsStringAsync());
         var examCreate = await _client.PostAsJsonAsync("/api/v1/exams", new
         {
             academicYearId = yearId,
@@ -454,6 +490,9 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.False(zeroEntry.GetProperty("isAbsent").GetBoolean());
         Assert.Equal(0m, zeroEntry.GetProperty("marksObtained").GetDecimal());
 
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { })).StatusCode);
+        (await _client.PostAsJsonAsync($"/api/v1/exams/{examId}/marks", new { sectionId, entries = new[] {
+            new { examSubjectId = examSub2Id, enrolmentId = enrolmentBId, studentId = studentBId, isExempt = true } } })).EnsureSuccessStatusCode();
         var pubResp = await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { });
         pubResp.EnsureSuccessStatusCode();
         var revIds = (await pubResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("publishedRevisionIds");

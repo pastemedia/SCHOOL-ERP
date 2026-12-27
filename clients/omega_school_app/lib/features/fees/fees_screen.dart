@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
+import '../../core/workflow_form.dart';
 import '../../core/files/file_saver.dart';
 import '../../core/state/app_state.dart';
 
@@ -50,7 +51,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     {'code': '1100', 'name': 'Fee Receivables', 'type': 'Asset', 'debit': 10000.0, 'credit': 1500.0},
     {'code': '4000', 'name': 'Tuition & Fee Income', 'type': 'Income', 'debit': 0.0, 'credit': 10000.0},
   ];
-  bool _isBalanced = true;
+  RecordMap? _statements;
+  bool? _isBalanced = true;
 
   List<Map<String, dynamic>> _feeHeads = const [
     {'id': 'fh-1', 'code': 'TUI', 'name': 'Tuition Fee'},
@@ -71,6 +73,17 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _isBalanced = null;
+      _students = [];
+      _invoices = [];
+      _trialBalanceRows = [];
+      _feeHeads = [];
+      _receipts = [];
+      _selectedStudentId = null;
+      _selectedInvoiceId = null;
+      _amountCtrl.clear();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
@@ -90,8 +103,74 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       session.hasAnyRole(['Guardian', 'Student']) &&
       !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant', 'Cashier', 'Auditor']);
 
+  List<RecordMap> _refunds = [];
+
+  Future<void> _refund(RecordMap order, {bool confirm = false}) async {
+    var reason = '';
+    final ok = await editWorkflow(context, confirm ? 'Confirm full refund' : 'Request full refund', Icons.undo, [
+      Text("${order['orderNumber']} • ₹${order['amount']} • ${order['providerPaymentId']}"),
+      if (confirm) Text("Request reason: ${order['reason']}"),
+      Text(confirm ? 'Verify the provider has returned the money. Posting voids the receipt and reopens the invoice. No funds are sent.' :
+          'An independent reviewer must verify the external refund before posting.'),
+      requiredValue(confirm ? 'Provider refund reference' : 'Reason', (v) => reason = v),
+    ], action: confirm ? 'Post refund' : 'Request');
+    if (!ok || !mounted) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      if (confirm) {
+        await client.confirmRefund(order['id'], reason);
+      } else {
+        await client.requestRefund({'paymentId':order['paymentId'],'amount':order['amount'],'reason':reason});
+      }
+      if (mounted) await _loadAll();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Refund failed: $e');
+    }
+  }
+
+  Future<void> _requestConcession() async {
+    final student = _students.where((s) => s.id == _selectedStudentId).firstOrNull;
+    if (student == null) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      final detail = await client.getStudentDetail(student.id);
+      final active = (detail['enrolments'] as List? ?? []).cast<RecordMap>().where((e) => e['isActive'] == true).singleOrNull;
+      if (!mounted) return;
+      if (active == null) {
+        setState(() => _statusMsg = 'Check the active enrolment before requesting a concession.');
+        return;
+      }
+      final data = <String,dynamic>{'studentId':student.id, 'enrolmentId':active['id']};
+      var percent = false;
+      final ok = await editWorkflow(context, 'Request concession', Icons.discount_outlined, [
+        Text('${student.fullName} • ${student.admissionNumber}'),
+        recordChoice('Fee head', _feeHeads.where((h) => h['isActive'] != false), (h) => h['name'].toString(), (v) => data['feeHeadId'] = v),
+        DropdownButtonFormField<bool>(initialValue:false, decoration:const InputDecoration(labelText:'Calculation'),
+          items:const [DropdownMenuItem(value:false,child:Text('Fixed amount (₹)')),DropdownMenuItem(value:true,child:Text('Percentage (%)'))],
+          onChanged:(v) => percent = v ?? false),
+        TextFormField(decoration:const InputDecoration(labelText:'Value'), keyboardType:const TextInputType.numberWithOptions(decimal:true),
+          validator:(v) {
+            final n = parsePaise(v ?? '');
+            if (n == null || n <= 0) return 'Enter a positive value with up to two decimals';
+            return percent && n > 10000 ? 'Maximum is 100%' : null;
+          }, onSaved:(v) => data[percent ? 'percentage' : 'flatAmount'] = parsePaise(v!)! / 100),
+        requiredValue('Reason', (v) => data['reason'] = v),
+        const Text('Another authorised user must approve this request.'),
+      ]);
+      if (!ok) return;
+      await client.requestConcession(data);
+      if (mounted) await _loadAll();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Concession request failed: $e');
+    }
+  }
+
   Future<void> _loadAll() async {
     if (!_isLive) return;
+    setState(() {
+      _isBalanced = null;
+      _trialBalanceRows = [];
+    });
     final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
@@ -128,16 +207,22 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final plans = await client.getFeePlans();
       final years = await client.getAcademicYears();
       final concessions = await client.getConcessions();
+      final refunds = await client.getRefunds();
       final cashSessions = await client.getCashSessions();
       final periods = await client.getFiscalPeriods();
       List<Map<String, dynamic>> orders = [];
       try {
         orders = await client.getOnlinePaymentOrders();
       } catch (_) {}
-      Map<String, dynamic> tb = {'accounts': const [], 'isBalanced': true};
+      Map<String, dynamic> tb = const {};
       try {
-        tb = await client.getTrialBalance();
-      } catch (_) {}
+        if (session.hasAnyRole(['Principal', 'SchoolAdmin', 'Accountant', 'Auditor'])) {
+          tb = await client.getTrialBalance();
+        }
+      } catch (_) {
+        // Only a successful server response can verify the ledger.
+        tb = const {};
+      }
       List<InvoiceSummary> invs = [];
       if (selectedSt != null) {
         invs = await client.getInvoices(studentId: selectedSt);
@@ -153,12 +238,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _feeHeads = heads;
         _feePlans = plans;
         _academicYears = years;
+        _refunds = refunds;
         _concessions = concessions;
         _cashSessions = cashSessions;
         _fiscalPeriods = periods;
         _onlineOrders = orders;
         _trialBalanceRows = (tb['accounts'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-        _isBalanced = tb['isBalanced'] == true;
+        _statements = tb['statements'] as RecordMap?;
+        _isBalanced = tb['isBalanced'] as bool?;
       });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
@@ -217,11 +304,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       setState(() => _statusMsg = 'Blocked: Official fee receipts require a live server connection.');
       return;
     }
-    final amount = double.tryParse(_amountCtrl.text.trim()) ?? 0;
-    if (amount <= 0) {
-      setState(() => _statusMsg = 'Enter a positive payment amount.');
+    final paise = parsePaise(_amountCtrl.text);
+    if (paise == null || paise < 1) {
+      setState(() => _statusMsg = 'Enter positive rupees with up to two decimal places.');
       return;
     }
+    final amount = paise / 100;
     final activeInv = _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
     if (activeInv != null && amount > activeInv.balanceAmount) {
       setState(() => _statusMsg =
@@ -377,6 +465,62 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  Future<void> _createPlan() async {
+    final years = _isLive
+        ? _academicYears.where((y) => y['isArchived'] != true).toList()
+        : <RecordMap>[{'id': 'demo-year', 'code': 'Demo year'}];
+    final heads = _feeHeads.where((h) => h['isActive'] != false).toList();
+    if (years.isEmpty || heads.isEmpty) {
+      setState(() => _statusMsg = 'Add an open academic year and active fee head first.');
+      return;
+    }
+    try {
+      final grades = _isLive
+          ? await ref.read(appSessionProvider.notifier).client!.getGradeLevels()
+          : <RecordMap>[{'id': 'demo-grade', 'name': 'Grade 1'}];
+      if (!mounted) return;
+      final data = <String, dynamic>{'billingFrequency': 'Monthly'};
+      final amounts = <String, int>{};
+      final ok = await editWorkflow(context, 'Monthly fee plan', Icons.receipt_long_outlined, [
+        requiredValue('Plan name', (v) => data['name'] = v),
+        recordChoice('Academic year', years, (y) => y['code'].toString(), (v) => data['academicYearId'] = v),
+        recordChoice('Grade (blank for all grades)', grades, (g) => g['name'].toString(),
+            (v) => data['gradeLevelId'] = v.isEmpty ? null : v, optional: true),
+        const Text('Enter at least one amount. Leave unused fees blank.'),
+        for (final head in heads)
+          TextFormField(
+            decoration: InputDecoration(labelText: "${head['name']}", prefixText: '₹ '),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            onChanged: (v) => amounts[head['id'].toString()] = parsePaise(v) ?? 0,
+            validator: (v) {
+              if ((v ?? '').trim().isNotEmpty && (parsePaise(v!) ?? 0) <= 0) {
+                return 'Enter a positive amount with up to two decimal places';
+              }
+              if (head == heads.last && !amounts.values.any((v) => v > 0)) return 'Enter at least one fee';
+              return null;
+            },
+          ),
+      ], action: 'Create plan');
+      if (!ok || !mounted) return;
+      data['rules'] = [
+        for (final e in amounts.entries)
+          if (e.value > 0) {'feeHeadId': e.key, 'amount': e.value / 100},
+      ];
+      final plan = _isLive
+          ? await ref.read(appSessionProvider.notifier).client!.createFeePlan(data)
+          : {...data, 'id': 'demo-plan-${_feePlans.length}'};
+      if (mounted) {
+        setState(() {
+        _feePlans = [..._feePlans, plan];
+        _statusMsg = 'Fee plan created.';
+      });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Could not create fee plan: $e');
+    }
+  }
+
   Future<void> _runInvoicesDialog() async {
     if (_isLive && (_feePlans.isEmpty || _academicYears.isEmpty)) {
       setState(() => _statusMsg = 'Create a fee plan and academic year first.');
@@ -385,7 +529,6 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 15)).toIso8601String().substring(0, 10));
     String? planId = _feePlans.isNotEmpty ? _feePlans.first['id'].toString() : null;
-    String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
     bool previewOnly = true;
 
     final ok = await showModuleDialog<bool>(
@@ -397,21 +540,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_academicYears.isNotEmpty)
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: yearId,
-                    decoration: const InputDecoration(labelText: 'Academic Year'),
-                    items: _academicYears.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
-                    onChanged: (v) => setModal(() => yearId = v),
-                  ),
                 if (_feePlans.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     isExpanded: true,
                     initialValue: planId,
                     decoration: const InputDecoration(labelText: 'Fee Plan'),
-                    items: _feePlans.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text('${p['name']}'))).toList(),
+                    items: _feePlans.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text("${p['name']} • ${_academicYears.where((y) => y['id'] == p['academicYearId']).firstOrNull?['code'] ?? (_isLive ? 'Unknown year' : 'Demo')}"))).toList(),
                     onChanged: (v) => setModal(() => planId = v),
                   ),
                 ],
@@ -446,14 +581,18 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
     try {
       final res = await ref.read(appSessionProvider.notifier).client!.runInvoiceBatch({
-        'academicYearId': yearId,
+        'academicYearId': _feePlans.firstWhere((p) => p['id'].toString() == planId)['academicYearId'],
         'feePlanId': planId,
         'billingPeriod': period,
         'dueDate': due,
         'previewOnly': previewOnly,
       });
-      await _loadAll();
-      if (mounted) setState(() => _statusMsg = 'Invoice run: created ${res['createdInvoices'] ?? res['eligibleStudents'] ?? 0} invoice(s).');
+      if (!previewOnly) await _loadAll();
+      if (mounted) {
+        setState(() => _statusMsg = previewOnly
+          ? "Preview • ${res['eligibleEnrolments']} invoices • ₹${res['estimatedTotal']}"
+          : "Posted ${res['createdInvoices']} invoices • ₹${res['totalPosted']}");
+      }
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Invoice run failed: $e');
     }
@@ -472,9 +611,14 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         ],
       ),
     );
-    final val = double.tryParse(openCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(openCtrl.text);
     openCtrl.dispose();
     if (ok != true || !mounted) return;
+    if (paise == null || paise < 0) {
+      setState(() => _statusMsg = 'Enter non-negative rupees with up to two decimal places.');
+      return;
+    }
+    final val = paise / 100;
     if (!_isLive) {
       setState(() {
         _cashSessions = [{'id': 'cs-demo', 'openingCash': val, 'status': 'Open'}, ..._cashSessions];
@@ -615,14 +759,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       ),
     );
     final period = periodCtrl.text.trim();
-    final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(amountCtrl.text);
     final due = dueCtrl.text.trim();
     final desc = descCtrl.text.trim();
     periodCtrl.dispose();
     amountCtrl.dispose();
     dueCtrl.dispose();
     descCtrl.dispose();
-    if (ok != true || !mounted || studentId == null || headId == null || amount <= 0) return;
+    if (ok != true || !mounted || studentId == null || headId == null) return;
+    if (paise == null || paise < 1) {
+      setState(() => _statusMsg = 'Enter positive rupees with up to two decimal places.');
+      return;
+    }
+    final amount = paise / 100;
     if (!_isLive) {
       setState(() => _statusMsg = 'Issued ad-hoc invoice ${formatInr(amount)} (demo).');
       return;
@@ -669,11 +818,16 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         ],
       ),
     );
-    final counted = double.tryParse(countedCtrl.text.trim()) ?? 0;
+    final paise = parsePaise(countedCtrl.text);
     final notes = notesCtrl.text.trim();
     countedCtrl.dispose();
     notesCtrl.dispose();
     if (ok != true || !mounted) return;
+    if (paise == null || paise < 0) {
+      setState(() => _statusMsg = 'Enter non-negative rupees with up to two decimal places.');
+      return;
+    }
+    final counted = paise / 100;
     if (!_isLive) {
       setState(() => _statusMsg = 'Closed cash session with ${formatInr(counted)} (demo).');
       return;
@@ -689,9 +843,11 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _configureGatewayDialog() async {
     String provider = 'Razorpay';
+    bool livePayments = false;
     final merchantCtrl = TextEditingController();
     final vpaCtrl = TextEditingController(text: 'school@upi');
     final payeeCtrl = TextEditingController();
+    final apiKeyCtrl = TextEditingController();
     final secretCtrl = TextEditingController();
     bool enabled = true;
 
@@ -715,13 +871,18 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   onChanged: (v) => setModal(() => provider = v ?? 'Razorpay'),
                 ),
                 const SizedBox(height: 8),
-                TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Merchant / Key ID (optional)')),
+                if(provider=='Razorpay') ...[
+                  SwitchListTile(title:const Text('Live payments'),subtitle:const Text('Requires a dedicated live server. Never mix test and real payments.'), value:livePayments,onChanged:(v)=>setModal(()=>livePayments=v)),
+                  TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: InputDecoration(labelText: livePayments?'Razorpay live key ID':'Razorpay test key ID')),
+                ],
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
                 const SizedBox(height: 8),
-                TextField(textInputAction: TextInputAction.next,
+                if (provider == 'Razorpay') TextField(controller:apiKeyCtrl, obscureText:true,
+                  decoration:const InputDecoration(labelText:'API secret')),
+                if (provider == 'Razorpay') TextField(textInputAction: TextInputAction.next,
                   controller: secretCtrl,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: 'Webhook Secret (encrypted at rest)'),
@@ -746,6 +907,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final merchant = merchantCtrl.text.trim();
     final vpa = vpaCtrl.text.trim();
     final payee = payeeCtrl.text.trim();
+    final apiSecret = apiKeyCtrl.text.trim();
+    apiKeyCtrl.dispose();
     final secret = secretCtrl.text.trim();
     merchantCtrl.dispose();
     vpaCtrl.dispose();
@@ -762,9 +925,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         if (merchant.isNotEmpty) 'merchantId': merchant,
         if (vpa.isNotEmpty) 'upiVpa': vpa,
         if (payee.isNotEmpty) 'payeeName': payee,
-        if (secret.isNotEmpty) 'webhookSecret': secret,
+        if (provider == 'Razorpay' && apiSecret.isNotEmpty) 'apiSecret': apiSecret,
+        if (provider == 'Razorpay' && secret.isNotEmpty) 'webhookSecret': secret,
         'isEnabled': enabled,
-        'isLiveMode': false,
+        'isLiveMode': provider=='Razorpay' && livePayments,
       });
       await _loadAll();
       if (mounted) setState(() => _statusMsg = 'Saved $provider gateway configuration (secrets encrypted).');
@@ -773,7 +937,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
-  Future<void> _createOnlineOrderDialog({String? studentId, InvoiceSummary? invoice}) async {
+  Future<void> _createOnlineOrderDialog({String? studentId, InvoiceSummary? invoice, String provider = 'UpiIntent'}) async {
     final targetStudent = studentId ?? _selectedStudentId;
     final targetInv = invoice ?? _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
     if (targetStudent == null || targetInv == null) {
@@ -792,7 +956,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final order = await ref.read(appSessionProvider.notifier).client!.createOnlinePaymentOrder({
         'studentId': targetStudent,
         'invoiceId': targetInv.id,
-        'provider': 'Razorpay',
+        'provider': provider,
         'amount': targetInv.balanceAmount,
       });
       await _loadAll();
@@ -811,7 +975,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                 Text('Invoice: ${order['invoiceNumber'] ?? targetInv.invoiceNumber} • ${formatInr((order['amount'] as num?) ?? targetInv.balanceAmount)}',
                     style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
-                if (qrDataUri != null && qrDataUri.contains(','))
+                if (provider == 'Razorpay')
+                  SelectableText("${order['isLiveMode']==true?'Live':'Test'} order • ${order['providerOrderId']}\nAwaiting a signed capture from Razorpay.")
+                else if (qrDataUri != null && qrDataUri.contains(','))
                   Image.memory(
                     base64Decode(qrDataUri.split(',').last),
                     width: 180,
@@ -1017,8 +1183,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
               children: [
                 ModuleHeading('Fees & Double-Entry Ledger', icon: Icons.payments_outlined, color: const Color(0xFF315FB1)),
                 StatusIndicatorBadge(
-                  level: _isBalanced ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
-                  label: _isBalanced ? 'Ledger Balanced' : 'Ledger Imbalance!',
+                  level: _isBalanced == null ? OmegaHealthLevel.degraded : _isBalanced! ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
+                  label: _isBalanced == null ? 'Ledger unverified' : _isBalanced! ? 'Ledger Balanced' : 'Ledger Imbalance!',
                 ),
                 OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
               ],
@@ -1200,11 +1366,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                         icon: const Icon(Icons.qr_code_2, size: 16),
                                         label: const Text('Generate UPI QR Order'),
                                       ),
+                                      if (_isLive) OutlinedButton.icon(
+                                        onPressed:() => _createOnlineOrderDialog(provider:'Razorpay'),
+                                        icon:const Icon(Icons.science_outlined),label:const Text('Razorpay order')),
                                     ],
                                   ),
                                 ],
                               ),
                             ),
+                            for (final r in _refunds.where((r) => r['status'] == 0 || r['status'] == 'Pending'))
+                              ModuleRecord(title:Text("Refund request • ${r['orderNumber']} • ₹${r['amount']}"),
+                                subtitle:Text(r['reason'].toString()),
+                                trailing:session.hasAnyRole(['Principal','SchoolAdmin','Accountant']) && session.userId != r['requestedByUserId']
+                                  ? TextButton(onPressed:() => _refund(r,confirm:true),child:const Text('Review')) : null),
                             if (_onlineOrders.isEmpty)
                               const Padding(
                                 padding: EdgeInsets.all(14),
@@ -1220,9 +1394,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                       color: isCaptured ? OmegaTheme.secondaryTeal : OmegaTheme.primaryNavy),
                                   title: Text('${o['orderNumber']} • ${formatInr((o['amount'] as num?) ?? 0)}'),
                                   subtitle: Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
-                                  trailing: isCaptured
-                                      ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Reconciled')
-                                      : OutlinedButton(
+                                  trailing: o['status'] == 'Refunded' ? const Text('Refunded') : isCaptured
+                                      ? _isLive && session.hasAnyRole(['SchoolAdmin','Principal','Accountant','Cashier']) &&
+                                          !_refunds.any((r) => r['paymentId'] == o['paymentId'])
+                                        ? TextButton(onPressed:() => _refund(o),child:const Text('Request refund'))
+                                        : const Text('Reconciled')
+                                      : o['provider'] == 'Razorpay' ? null : OutlinedButton(
                                           onPressed: () => _reconcileOrderDialog(o),
                                           child: const Text('Reconcile UTR'),
                                         ),
@@ -1245,11 +1422,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               trailing: Wrap(
                                 spacing: 8,
                                 children: [
+                                  if (session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant'])) ...[
+                                  OutlinedButton.icon(onPressed: _createPlan, icon: const Icon(Icons.receipt_long_outlined), label: const Text('New plan')),
                                   OutlinedButton.icon(onPressed: _addFeeHeadDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Head')),
                                   FilledButton.icon(onPressed: _runInvoicesDialog, icon: const Icon(Icons.playlist_add_check, size: 16), label: const Text('Run Invoices')),
+                                  ],
                                 ],
                               ),
                             ),
+                            ..._feePlans.map((plan) => ModuleRecord(
+                              leading: const Icon(Icons.receipt_long_outlined),
+                              title: Text(plan['name'].toString()),
+                              subtitle: Text("${plan['billingFrequency']} • ${(plan['rules'] as List?)?.length ?? 0} fee heads"),
+                            )),
                             ..._feeHeads.map((h) => ModuleRecord(
                                   dense: true,
                                   leading: const Icon(Icons.label_outline),
@@ -1303,17 +1488,24 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const ModuleRecord(title: Text('Concessions Queue', style: TextStyle(fontWeight: FontWeight.w700))),
+                            if (_isLive) TextButton.icon(onPressed: _selectedStudentId == null ? null : _requestConcession,
+                              icon: const Icon(Icons.add), label: const Text('Request concession')),
                             if (_concessions.isEmpty)
                               const Padding(padding: EdgeInsets.all(14), child: Text('No concession requests.')),
                             ..._concessions.map((c) => ModuleRecord(
                                   dense: true,
                                   title: Text('${c['reason']}'),
                                   subtitle: Text('Status: ${c['status']}'),
-                                  trailing: c['status'] == 0 || c['status'] == 'Pending'
+                                  trailing: (c['status'] == 0 || c['status'] == 'Pending') &&
+                                      session.hasAnyRole(['SchoolAdmin','Principal','Accountant']) && session.userId != c['requestedByUserId']
                                       ? OutlinedButton(
                                           onPressed: () async {
-                                            await ref.read(appSessionProvider.notifier).client!.approveConcession(c['id'].toString());
-                                            await _loadAll();
+                                            try {
+                                              await ref.read(appSessionProvider.notifier).client!.approveConcession(c['id'].toString());
+                                              if (mounted) await _loadAll();
+                                            } catch (e) {
+                                              if (mounted) setState(() => _statusMsg = 'Approval failed: $e');
+                                            }
                                           },
                                           child: const Text('Approve'),
                                         )
@@ -1327,7 +1519,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
-                      if (MediaQuery.sizeOf(context).width < 840)
+                      if (_isBalanced != null && _statements != null)
+                        Card(child:ExpansionTile(title:const Text('Financial statements • all postings'),
+                          subtitle:Text(_statements!['reconciles'] == true ? 'Balance sheet reconciles' : 'Check balance sheet'),
+                          childrenPadding:const EdgeInsets.all(16),
+                          children:[
+                            for (final field in [('income','Income'),('expenses','Expenses'),('surplus','Net surplus'),
+                              ('assets','Assets'),('liabilities','Liabilities'),('equity','Equity before surplus')])
+                              _FeeRow(label:field.$2,amount:_statements![field.$1] as num),
+                            const Text('Assets = liabilities + equity + net surplus'),
+                          ])),
+                      if (_isBalanced == null)
+                        const Card(child: ListTile(title: Text('Trial balance unavailable')))
+                      else if (MediaQuery.sizeOf(context).width < 840)
                         Card(
                           child: Column(children: [
                             for (final row in _trialBalanceRows)

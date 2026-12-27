@@ -17,6 +17,7 @@ import 'package:omega_school_app/features/documents/documents_screen.dart';
 import 'package:omega_school_app/features/exams/exams_screen.dart';
 import 'package:omega_school_app/features/fees/fees_screen.dart';
 import 'package:omega_school_app/features/notices/notices_screen.dart';
+import 'package:omega_school_app/features/p1_erp/office_screen.dart';
 import 'package:omega_school_app/features/p1_erp/campus_ops_screen.dart';
 import 'package:omega_school_app/features/p1_erp/hr_payroll_screen.dart';
 import 'package:omega_school_app/features/p1_erp/lms_screen.dart';
@@ -210,6 +211,13 @@ void main() {
     expect(transportRoutes, contains('/campus-transport'));
     expect(transportRoutes, isNot(contains('/hr-payroll')));
 
+    final clerk = buildRoleNavItems(['AdmissionClerk'], l10n).map((e) => e.route);
+    expect(clerk, contains('/admissions'));
+    expect(clerk, isNot(contains('/server')));
+    expect(clerk, isNot(contains('/fees')));
+    expect(buildRoleNavItems(['Auditor'], l10n).map((e) => e.route), isNot(contains('/school')));
+    expect(buildRoleNavItems(['Unknown'], l10n).map((e) => e.route), ['/notices']);
+    expect(buildRoleNavItems(['Cashier'], l10n).map((e) => e.route), isNot(contains('/hr-payroll')));
     final adminRoutes = buildRoleNavItems(['SchoolAdmin'], l10n).map((e) => e.route).toList();
     expect(adminRoutes, contains('/school'));
     expect(adminRoutes, contains('/timetable'));
@@ -237,6 +245,12 @@ void main() {
     expect(find.text('Sign In'), findsWidgets);
     expect(find.text('Pair QR'), findsOneWidget);
     expect(find.text('Bootstrap'), findsOneWidget);
+    await tester.tap(find.text("Paired schools"));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Pair a school using"),findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Pair a school using"),findsNothing);
 
     for (final locale in AppLocalizations.supportedLocales) {
       container.read(appSessionProvider.notifier).setLocale(locale);
@@ -245,7 +259,7 @@ void main() {
     }
   });
 
-  testWidgets('All 17 interactive P0+P1 workspace screens render cleanly on desktop and mobile sizes', (tester) async {
+  testWidgets('All 18 interactive P0+P1 workspace screens render cleanly on desktop and mobile sizes', (tester) async {
     final screens = <String, Widget>{
       'Dashboard': const DashboardScreen(),
       'SchoolConfig': const SchoolConfigScreen(),
@@ -257,6 +271,7 @@ void main() {
       'TimetableEvents': const TimetableEventsScreen(),
       'HrPayroll': const HrPayrollScreen(),
       'StaffSelfService': const StaffSelfServiceScreen(),
+      'Office': const OfficeScreen(),
       'CampusOps': const CampusOpsScreen(),
       'Lms': const LmsScreen(),
       'Documents': const DocumentsScreen(),

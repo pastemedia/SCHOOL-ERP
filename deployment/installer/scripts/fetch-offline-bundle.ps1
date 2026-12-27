@@ -20,22 +20,35 @@ foreach ($item in $manifest.artifacts) {
     Write-Host "Skipping optional artifact: $($item.id)"
     continue
   }
+  if ($item.sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw "Unverified artifact: $($item.id)" }
   $destDir = Join-Path $OutputRoot $item.targetDir
   New-Item -ItemType Directory -Force -Path $destDir | Out-Null
   $fileName = [System.IO.Path]::GetFileName($item.url)
   $downloadPath = Join-Path $cacheDir $fileName
 
   Write-Host "Fetching $($item.id) ($($item.version))..."
-  Invoke-WebRequest -Uri $item.url -OutFile $downloadPath -UseBasicParsing
+  if (!(Test-Path $downloadPath) -or (Get-FileHash $downloadPath -Algorithm SHA256).Hash -ne $item.sha256) {
+    Invoke-WebRequest -Uri $item.url -OutFile $downloadPath -UseBasicParsing
+  }
 
   $hash = (Get-FileHash $downloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($item.sha256 -ne "VERIFY_BEFORE_PRODUCTION_RELEASE" -and $hash -ne $item.sha256.ToLowerInvariant()) {
+  if ($hash -ne $item.sha256.ToLowerInvariant()) {
     throw "SHA-256 mismatch for $($item.id): expected $($item.sha256), got $hash"
   }
   Write-Host "  SHA-256: $hash"
 
   if ($fileName.EndsWith(".zip")) {
-    Expand-Archive -Path $downloadPath -DestinationPath $destDir -Force
+    $scratch = Join-Path $cacheDir ([guid]::NewGuid().ToString())
+    try {
+      Expand-Archive -Path $downloadPath -DestinationPath $scratch
+      $root = Join-Path $scratch $item.archiveRoot
+      foreach ($file in $item.requiredFiles) {
+        if (!(Test-Path -LiteralPath (Join-Path $root $file) -PathType Leaf)) { throw "Missing $file in $fileName" }
+      }
+      Copy-Item -Path "$root\*" -Destination $destDir -Recurse -Force
+    } finally {
+      if (Test-Path $scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+    }
   } else {
     Copy-Item -Force $downloadPath (Join-Path $destDir $fileName)
   }

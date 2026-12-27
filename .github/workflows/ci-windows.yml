@@ -48,11 +48,19 @@ jobs:
           flutter build windows --release
           Copy-Item -Recurse -Force build/windows/x64/runner/Release ../../deployment/installer/staged/client
 
-      - name: Install Inno Setup & compile staging installer
+      - name: Verify and stage PostgreSQL and Chromium
+        shell: pwsh
+        run: ./deployment/installer/scripts/fetch-offline-bundle.ps1
+
+      - name: Check Windows server setup, TLS readiness and reinstall
+        shell: pwsh
+        run: ./deployment/installer/scripts/test-windows-host.ps1
+
+      - name: Install Inno Setup & compile offline installer
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAllowMinimalStaging=1 deployment/installer/OmegaSchoolERP.iss
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" deployment/installer/OmegaSchoolERP.iss
 
       - name: Generate SHA-256 manifest
         shell: pwsh

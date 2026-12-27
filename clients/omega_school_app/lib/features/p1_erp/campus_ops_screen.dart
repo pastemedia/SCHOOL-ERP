@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
+import '../../core/workflow_form.dart';
 
 class CampusOpsScreen extends ConsumerStatefulWidget {
   final int initialTabIndex;
@@ -34,6 +35,13 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _titles = [];
+      _routes = [];
+      _vehicles = [];
+      _items = [];
+      _buildings = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -42,29 +50,149 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
   }
 
+  List<RecordMap> _students = [], _rides = [], _purchases = [], _beds = [];
+
+  List<int> _tabs(AppSessionState user) {
+    if (user.hasAnyRole(['SchoolAdmin','Principal'])) return [0,1,2,3];
+    return [
+      if (user.hasAnyRole(['Librarian'])) 0,
+      if (user.hasAnyRole(['TransportClerk'])) 1,
+      if (user.hasAnyRole(['Accountant'])) 2,
+    ];
+  }
+
   Future<void> _load() async {
     if (!_isLive) return;
     final client = ref.read(appSessionProvider.notifier).client!;
+    final tabs = _tabs(ref.read(appSessionProvider));
+    final failed = <String>[];
+    Future<void> load(String name, Future<List<RecordMap>> Function() fetch, ValueChanged<List<RecordMap>> apply) async {
+      try {
+        final result = await fetch();
+        if (mounted) setState(() => apply(result));
+      } catch (_) {
+        failed.add(name);
+      }
+    }
+    await Future.wait([
+      if (tabs.contains(0) || tabs.contains(1) || tabs.contains(3))
+        load('students', client.getCampusStudents, (v) => _students = v),
+      if (tabs.contains(0)) ...[
+        load('titles', client.getLibraryTitles, (v) => _titles = v),
+        load('loans', client.getLibraryLoans, (v) => _loans = v),
+      ],
+      if (tabs.contains(1)) ...[
+        load('routes', client.getTransportRoutes, (v) => _routes = v),
+        load('vehicles', client.getTransportVehicles, (v) => _vehicles = v),
+        load('assignments', client.getTransportAssignments, (v) => _rides = v),
+      ],
+      if (tabs.contains(2)) ...[
+        load('items', client.getInventoryItems, (v) => _items = v),
+        load('requests', client.getPurchaseRequests, (v) => _purchases = [for (final item in v) {...item,
+          'status': const {0:'Pending',1:'Approved',2:'Rejected',3:'Received'}[item['status']] ?? item['status']}]),
+      ],
+      if (tabs.contains(3)) ...[
+        load('buildings', client.getHostelBuildings, (v) => _buildings = v),
+        load('beds', client.getHostelAllocations, (v) => _beds = v),
+      ],
+    ]);
+    if (mounted) setState(() => _statusMsg = failed.isEmpty ? null : 'Could not refresh ${failed.join(", ")}.');
+  }
+
+  String _label(Iterable<RecordMap> rows, dynamic id, String field) =>
+      rows.where((r) => r['id'] == id).firstOrNull?[field]?.toString() ?? 'Unavailable';
+
+  List<RecordMap> get _copies => [for (final t in _titles)
+    for (final c in (t['copies'] as List? ?? []).cast<RecordMap>()) {...c, 'label': "${t['title']} • ${c['barcode']}"}];
+  List<RecordMap> get _rooms => [for (final b in _buildings)
+    for (final r in (b['rooms'] as List? ?? []).cast<RecordMap>()) {...r, 'label': "${b['name']} • ${r['roomNumber']}"}];
+
+  Future<void> _action(String task, [RecordMap? row]) async {
+    final api = ref.read(appSessionProvider.notifier).client;
+    if (!_isLive || api == null) return;
+    final body = <String,dynamic>{};
+    final id = row?['id'].toString() ?? '';
+    Widget text(String label, String field) => requiredValue(label, (v) => body[field] = v);
+    Widget number(String label, String field, {bool money = false}) => TextFormField(
+      decoration: InputDecoration(labelText: label),
+      keyboardType: TextInputType.numberWithOptions(decimal: money),
+      validator: (v) => money ? (parsePaise(v ?? '') == null ? 'Enter a valid amount' : null)
+        : ((int.tryParse(v ?? '') ?? 0) <= 0 ? 'Enter a positive whole number' : null),
+      onSaved: (v) => body[field] = money ? parsePaise(v!)! / 100 : int.parse(v!),
+    );
+    Widget choose(String label, String key, Iterable<RecordMap> source, String field) =>
+        recordChoice(label, source, (r) => r[field].toString(), (v) => body[key] = v);
+    Widget student() => recordChoice('Student', _students, (r) => "${r['fullName']} • ${r['admissionNumber']}", (v) => body['studentId'] = v);
+    final fields = <Widget>[];
+    late Future<RecordMap> Function() submit;
+    TextEditingController? due;
+    switch(task) {
+      case 'Add copy':
+        fields.addAll([choose('Book','titleId',_titles,'title'), text('Barcode','barcode'), text('Shelf','shelfLocation')]);
+        submit = () => api.createLibraryCopy(body);
+      case 'Issue book':
+        due = TextEditingController(text:DateTime.now().add(const Duration(days:14)).toIso8601String().substring(0,10));
+        fields.addAll([choose('Available copy','copyId',_copies.where((c) => c['status'] == 'Available'),'label'),
+          student(), ModuleDateField(controller:due,label:'Due date')]);
+        submit = () => api.issueLibraryLoan(body);
+      case 'Return book':
+        fields.addAll([Text(_label(_copies,row!['copyId'],'label')),number('Daily fine (₹)','finePerDay',money:true),
+          recordChoice('Condition', [for (final v in ['Good','Damaged','Lost']) {'id':v}], (r) => r['id'].toString(), (v) => body['condition'] = v)]);
+        submit = () => api.returnLibraryLoan(id,body);
+      case 'Add vehicle':
+        fields.addAll([text('Registration','registrationNumber'),number('Seats','seatCapacity'),text('Driver','driverName'),
+          choose('Route','routeId',_routes,'name')]);
+        submit = () => api.createTransportVehicle(body);
+      case 'Assign seat':
+        fields.addAll([student(),recordChoice('Vehicle',_vehicles.where((v) => v['routeId'] != null && v['isActive'] != false),
+          (r) => "${r['registrationNumber']} • ${_label(_routes,r['routeId'],'name')}", (v) {
+            body['vehicleId'] = v;
+            body['routeId'] = _vehicles.firstWhere((r) => r['id'] == v)['routeId'];
+          })]);
+        submit = () => api.createTransportAssignment(body);
+      case 'End transport':
+        fields.add(Text("End transport for ${_label(_students,row!['studentId'],'fullName')}?"));
+        submit = () => api.endTransportAssignment(id);
+      case 'Purchase request':
+        fields.addAll([choose('Item','itemId',_items,'name'),number('Quantity','requestedQuantity'),text('Reason','reason')]);
+        submit = () => api.createPurchaseRequest(body);
+      case 'Receive stock':
+        fields.add(Text("Confirm full delivery of ${row!['requestedQuantity']} × ${_label(_items,row['itemId'],'name')}. This adds stock immediately."));
+        submit = () => api.receivePurchaseRequest(id);
+      case 'Approve purchase':
+        fields.add(Text("${_label(_items,row!['itemId'],'name')} × ${row['requestedQuantity']} • ₹${row['estimatedTotalCost']}"));
+        submit = () => api.approvePurchaseRequest(id);
+      case 'Add room':
+        fields.addAll([choose('Building','buildingId',_buildings,'name'),text('Room number','roomNumber'),
+          number('Beds','bedCapacity'),number('Monthly fee (₹)','monthlyFee',money:true)]);
+        submit = () => api.createHostelRoom(body);
+      case 'Allocate bed':
+        fields.addAll([student(),recordChoice('Room',_rooms,(r) => "${r['label']} • ${r['bedCapacity']} beds",(v) => body['roomId'] = v),
+          number('Bed number','bedNumber')]);
+        submit = () => api.createHostelAllocation(body);
+      case 'Vacate bed':
+        fields.add(Text("Vacate bed ${row!['bedNumber']} for ${_label(_students,row['studentId'],'fullName')}?"));
+        submit = () => api.vacateHostelAllocation(id);
+      default: return;
+    }
     try {
-      final titles = await client.getLibraryTitles();
-      final loans = await client.getLibraryLoans();
-      final routes = await client.getTransportRoutes();
-      final vehicles = await client.getTransportVehicles();
-      final items = await client.getInventoryItems();
-      final buildings = await client.getHostelBuildings();
+      if (!await editWorkflow(context,task,Icons.domain_outlined,fields,action:task) || !mounted) return;
+      if (due != null) body['dueDate'] = due.text.trim();
+      final result = await submit();
       if (!mounted) return;
-      setState(() {
-        _titles = titles;
-        _loans = loans;
-        _routes = routes;
-        _vehicles = vehicles;
-        _items = items;
-        _buildings = buildings;
-      });
-    } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Load failed: $e');
+      await _load();
+      if (mounted && _statusMsg == null) {
+        setState(() => _statusMsg = task == 'Return book' ? "Book returned • ₹${result['fineAmount']} fine" : '$task completed.');
+      }
+    } catch(e) {
+      if (mounted) setState(() => _statusMsg = '$task failed: $e');
+    } finally {
+      due?.dispose();
     }
   }
+
+  Widget _button(String title, [RecordMap? row]) =>
+      OutlinedButton(onPressed: () => _action(title,row),child: Text(title));
 
   Future<void> _addTitleDialog() async {
     final isbnCtrl = TextEditingController(text: '978-93-00000-00-${_titles.length + 1}');
@@ -313,9 +441,11 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final safeTab = widget.initialTabIndex.clamp(0, 3);
+    final tabs = _tabs(ref.watch(appSessionProvider));
+    if (tabs.isEmpty) return const Center(child: Text('Campus access is unavailable.'));
+    final safeTab = tabs.indexOf(widget.initialTabIndex).clamp(0,tabs.length - 1);
     return ModuleTabs(
-      length: 4,
+      length: tabs.length,
       initialIndex: safeTab,
       child: Padding(
         padding: moduleInsets(context),
@@ -332,14 +462,14 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            const TabBar(
+            TabBar(
               isScrollable: true,
               tabAlignment: TabAlignment.start,
               tabs: [
-                Tab(icon: Icon(Icons.menu_book_outlined), text: 'Library'),
-                Tab(icon: Icon(Icons.directions_bus_outlined), text: 'Transport'),
-                Tab(icon: Icon(Icons.inventory_2_outlined), text: 'Inventory'),
-                Tab(icon: Icon(Icons.bed_outlined), text: 'Hostel'),
+                if (tabs.contains(0)) const Tab(icon: Icon(Icons.menu_book_outlined), text: 'Library'),
+                if (tabs.contains(1)) const Tab(icon: Icon(Icons.directions_bus_outlined), text: 'Transport'),
+                if (tabs.contains(2)) const Tab(icon: Icon(Icons.inventory_2_outlined), text: 'Inventory'),
+                if (tabs.contains(3)) const Tab(icon: Icon(Icons.bed_outlined), text: 'Hostel'),
               ],
             ),
             if (_statusMsg != null) ...[
@@ -350,13 +480,14 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
             Expanded(
               child: TabBarView(
                 children: [
-                  ListView(
+                  if (tabs.contains(0)) ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
                         child: FilledButton.icon(onPressed: _addTitleDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Book Title')),
                       ),
+                      if (_isLive) Wrap(spacing:8, children:[_button('Add copy'),_button('Issue book')]),
                       const SizedBox(height: 8),
                       ..._titles.map((t) => Card(
                             child: ModuleRecord(
@@ -371,31 +502,25 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                         ..._loans.map((l) => Card(
                               child: ModuleRecord(
                                 dense: true,
-                                title: Text('Due: ${l['dueDate']} • Status: ${l['status']}'),
-                                trailing: l['returnedAtUtc'] == null
-                                    ? OutlinedButton(
-                                        onPressed: () async {
-                                          if (_isLive) {
-                                            await ref.read(appSessionProvider.notifier).client!.returnLibraryLoan(l['id'].toString(), {'finePerDay': 5});
-                                            await _load();
-                                          }
-                                        },
-                                        child: const Text('Return'),
-                                      )
-                                    : const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Returned'),
+                                title: Text(_label(_copies,l['copyId'],'label')),
+                                subtitle: Text("${_label(_students,l['studentId'],'fullName')} • Due ${l['dueDate']}"),
+                                trailing: l['returnedAtUtc'] == null ? _button('Return book',l) : const Text('Returned'),
                               ),
                             )),
                       ],
                     ],
                   ),
-                  ListView(
+                  if (tabs.contains(1)) ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
                         child: FilledButton.icon(onPressed: _addRouteDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Route')),
                       ),
+                      if (_isLive) Wrap(spacing:8, children:[_button('Add vehicle'),_button('Assign seat')]),
                       const SizedBox(height: 8),
+                      for (final r in _rides) ModuleRecord(title: Text(_label(_students,r['studentId'],'fullName')),
+                        subtitle: Text(_label(_vehicles,r['vehicleId'],'registrationNumber')),trailing:_button('End transport',r)),
                       ..._routes.map((r) => Card(
                             child: ModuleRecord(
                               leading: const Icon(Icons.directions_bus, color: OmegaTheme.primaryNavy),
@@ -413,14 +538,19 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                           )),
                     ],
                   ),
-                  ListView(
+                  if (tabs.contains(2)) ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
                         child: FilledButton.icon(onPressed: _addItemDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Inventory Item')),
                       ),
+                      if (_isLive) Wrap(spacing:8, children:[_button('Purchase request')]),
                       const SizedBox(height: 8),
+                      for (final r in _purchases) ModuleRecord(title: Text("${_label(_items,r['itemId'],'name')} × ${r['requestedQuantity']}"),
+                        subtitle: Text("${r['reason']} • ₹${r['estimatedTotalCost']} • ${r['status']}"),
+                        trailing:r['status'] == 'Pending' && r['requestedByUserId'] != ref.read(appSessionProvider).userId
+                            ? _button('Approve purchase',r) : r['status'] == 'Approved' ? _button('Receive stock',r) : null),
                       ..._items.map((i) => Card(
                             child: ModuleRecord(
                               leading: const Icon(Icons.inventory_outlined, color: OmegaTheme.primaryNavy),
@@ -438,14 +568,17 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                           )),
                     ],
                   ),
-                  ListView(
+                  if (tabs.contains(3)) ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
                         child: FilledButton.icon(onPressed: _addBuildingDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Hostel Building')),
                       ),
+                      if (_isLive) Wrap(spacing:8, children:[_button('Add room'),_button('Allocate bed')]),
                       const SizedBox(height: 8),
+                      for (final r in _beds) ModuleRecord(title:Text(_label(_students,r['studentId'],'fullName')),
+                        subtitle:Text("${_label(_rooms,r['roomId'],'label')} • Bed ${r['bedNumber']}"),trailing:_button('Vacate bed',r)),
                       ..._buildings.map((b) => Card(
                             child: ModuleRecord(
                               leading: const Icon(Icons.hotel_outlined, color: OmegaTheme.primaryNavy),

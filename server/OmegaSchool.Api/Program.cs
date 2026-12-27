@@ -36,8 +36,19 @@ var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP");
 Directory.CreateDirectory(dataDir);
 
-var connectionString = builder.Configuration.GetConnectionString("Default")
-    ?? Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION");
+var installed = OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("OMEGA_INSTALLED_SERVICE") == "1";
+var connectionString = Environment.GetEnvironmentVariable("OMEGA_DB_CONNECTION")
+    ?? builder.Configuration.GetConnectionString("Default");
+if (installed)
+{
+    var configDir = Path.Combine(dataDir, "config");
+    var protectedConnection = File.ReadAllText(Path.Combine(configDir, "database.dpapi")).Trim();
+    connectionString = new CrossPlatformSecretProtector().Unprotect(protectedConnection);
+    var (certificate, pin) = LanTlsCertificateManager.LoadOrCreateServerCert(configDir);
+    builder.Configuration["Omega:CertPinSha256"] = pin;
+    File.WriteAllText(Path.Combine(configDir, "tls.pin"), pin);
+    builder.WebHost.ConfigureKestrel(server => server.ListenAnyIP(54800, listener => listener.UseHttps(certificate)));
+}
 if (string.IsNullOrWhiteSpace(connectionString))
 {
     if (builder.Environment.IsProduction())
@@ -95,6 +106,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
     });
 
+builder.Services.AddHttpClient<RazorpayOrders>(client => client.Timeout = TimeSpan.FromSeconds(15))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddHttpClient("school-integrations", c => c.Timeout = TimeSpan.FromSeconds(20))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
 builder.Services.AddAuthorization();
 builder.Services.ConfigureHttpJsonOptions(o =>
     o.SerializerOptions.ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles);
@@ -139,6 +154,12 @@ builder.Services.AddOpenTelemetry()
     .WithTracing(t => t.AddAspNetCoreInstrumentation());
 
 var app = builder.Build();
+if (installed)
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+    await database.Database.MigrateAsync();
+}
 
 app.UseMiddleware<GlobalExceptionMiddleware>();
 app.UseCors("OmegaPortal");
@@ -171,6 +192,9 @@ app.MapFeesAndFinanceEndpoints();
 app.MapExamsDocsNoticesReportsSyncEndpoints();
 app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
+app.MapCourses();
+app.MapOffice();
+app.MapIntegrations();
 
 app.Run();
 

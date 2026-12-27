@@ -37,6 +37,8 @@ public static class FeesAndFinanceEndpoints
     public static void MapFeesAndFinanceEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1").RequireAuthorization();
+        var live = !app.Environment.IsEnvironment("Testing") && app.Configuration.GetValue<bool>("Omega:LivePayments");
+        var sandbox = app.Environment.IsEnvironment("Testing") || app.Configuration.GetValue<bool>("Omega:PaymentSandbox");
 
         // Fee heads & plans
         api.MapGet("/fees/heads", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
@@ -69,6 +71,18 @@ public static class FeesAndFinanceEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+
+            if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.BillingFrequency) ||
+                req.Rules is not { Length: > 0 } || req.Rules.Any(r => r is null || r.DueDayOfMonth is < 1 or > 28 ||
+                    r.Amount <= 0 || decimal.Round(r.Amount, 2) != r.Amount))
+                throw DomainException.Validation("Provide a plan name, billing frequency and valid fee rules.");
+            var ids = req.Rules.Select(r => r.FeeHeadId).Distinct().ToArray();
+            if (ids.Length != req.Rules.Length || await db.FeeHeads.CountAsync(h =>
+                h.SchoolId == current.SchoolId && h.IsActive && ids.Contains(h.Id)) != ids.Length)
+                throw DomainException.Validation("Choose distinct active fee heads in this school.");
+            if (!await db.AcademicYears.AnyAsync(y => y.SchoolId == current.SchoolId && y.Id == req.AcademicYearId && !y.IsArchived) ||
+                (req.GradeLevelId is Guid grade && !await db.GradeLevels.AnyAsync(g => g.SchoolId == current.SchoolId && g.Id == grade)))
+                throw DomainException.Validation("Select an open year and a valid grade.");
 
             var plan = new FeePlan
             {
@@ -105,6 +119,14 @@ public static class FeesAndFinanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
                 throw DomainException.Forbidden();
 
+            if (string.IsNullOrWhiteSpace(req.Reason) || req.FlatAmount.HasValue == req.Percentage.HasValue ||
+                req.Percentage is <= 0 or > 100 || req.FlatAmount is <= 0 ||
+                req.FlatAmount is decimal flat && flat != decimal.Round(flat, 2) ||
+                req.Percentage is decimal rate && rate != decimal.Round(rate, 2) ||
+                !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
+                    e.Id == req.EnrolmentId && e.IsActive) ||
+                !await db.FeeHeads.AnyAsync(h => h.SchoolId == current.SchoolId && h.Id == req.FeeHeadId && h.IsActive))
+                throw DomainException.Validation("Choose a valid enrolment, fee head and either a positive amount or percentage up to 100.");
             var conc = new Concession
             {
                 SchoolId = current.SchoolId,
@@ -129,6 +151,8 @@ public static class FeesAndFinanceEndpoints
             var conc = await db.Concessions.FirstOrDefaultAsync(c => c.Id == id && c.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Concession", id);
             authz.EnsureCanApproveFinance(conc.RequestedByUserId);
+            if (conc.RequestedByUserId == current.UserId) throw DomainException.Forbidden();
+            if (conc.Status != ApprovalStatus.Pending) throw DomainException.Conflict("Request already decided.");
             conc.Status = ApprovalStatus.Approved;
             conc.ApprovedByUserId = current.UserId;
             conc.DecidedAtUtc = DateTimeOffset.UtcNow;
@@ -238,20 +262,34 @@ public static class FeesAndFinanceEndpoints
                 .FirstOrDefaultAsync(p => p.Id == req.FeePlanId && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("FeePlan", req.FeePlanId);
 
-            var enrolmentsQuery = db.Enrolments.Where(e => e.SchoolId == current.SchoolId && e.AcademicYearId == req.AcademicYearId && e.IsActive);
-            if (plan.GradeLevelId is not null) enrolmentsQuery = enrolmentsQuery.Where(e => e.GradeLevelId == plan.GradeLevelId.Value);
-            var enrolments = await enrolmentsQuery.ToListAsync();
-
-            if (req.PreviewOnly)
-            {
-                var estimated = enrolments.Count * plan.Rules.Sum(r => r.Amount);
-                return Results.Ok(new { previewOnly = true, eligibleEnrolments = enrolments.Count, estimatedTotal = estimated });
-            }
+            if (plan.AcademicYearId != req.AcademicYearId || !await db.AcademicYears.AnyAsync(y =>
+                y.SchoolId == current.SchoolId && y.Id == req.AcademicYearId && !y.IsArchived))
+                throw DomainException.Validation("The plan must belong to the selected open year.");
+            if (!DateOnly.TryParseExact(req.BillingPeriod + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _))
+                throw DomainException.Validation("Enter a billing period in YYYY-MM format.");
 
             await using var tx = await db.Database.BeginTransactionAsync();
-            var period = await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
-            var receivables = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
-            var incomeAcc = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeIncome);
+            if (!req.PreviewOnly)
+            {
+                var batch = $"invoice:{current.SchoolId}:{req.BillingPeriod}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({batch}))");
+            }
+            var enrolmentsQuery = db.Enrolments.AsNoTracking().Where(e => e.SchoolId == current.SchoolId && e.AcademicYearId == req.AcademicYearId && e.IsActive);
+            if (plan.GradeLevelId is not null) enrolmentsQuery = enrolmentsQuery.Where(e => e.GradeLevelId == plan.GradeLevelId.Value);
+            var enrolments = await enrolmentsQuery.Select(e => new { e.Id, e.StudentId }).ToListAsync();
+            var enrolled = enrolmentsQuery.Select(e => e.Id);
+            var billed = (await db.InvoiceLines.Where(l => l.SchoolId == current.SchoolId &&
+                l.BillingPeriod == req.BillingPeriod && enrolled.Contains(l.EnrolmentId))
+                .Select(l => new { l.EnrolmentId, l.FeeHeadId }).ToListAsync())
+                .Select(l => (l.EnrolmentId, l.FeeHeadId)).ToHashSet();
+            var concessions = (await db.Concessions.AsNoTracking().Where(c => c.SchoolId == current.SchoolId &&
+                c.Status == ApprovalStatus.Approved && enrolled.Contains(c.EnrolmentId))
+                .OrderByDescending(c => c.DecidedAtUtc).ThenBy(c => c.Id).ToListAsync())
+                .ToLookup(c => (c.EnrolmentId, c.FeeHeadId));
+            var period = req.PreviewOnly ? null : await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
+            var receivables = req.PreviewOnly ? null : await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
+            var incomeAcc = req.PreviewOnly ? null : await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeIncome);
             var feeHeads = await db.FeeHeads.Where(h => h.SchoolId == current.SchoolId).ToDictionaryAsync(h => h.Id);
 
             var createdInvoices = 0;
@@ -261,12 +299,8 @@ public static class FeesAndFinanceEndpoints
                 var linesToAdd = new List<InvoiceLine>();
                 foreach (var rule in plan.Rules)
                 {
-                    var exists = await db.InvoiceLines.AnyAsync(l =>
-                        l.EnrolmentId == e.Id && l.FeeHeadId == rule.FeeHeadId && l.BillingPeriod == req.BillingPeriod);
-                    if (exists) continue;
-
-                    var concession = await db.Concessions.FirstOrDefaultAsync(c =>
-                        c.EnrolmentId == e.Id && c.FeeHeadId == rule.FeeHeadId && c.Status == ApprovalStatus.Approved);
+                    if (billed.Contains((e.Id, rule.FeeHeadId))) continue;
+                    var concession = concessions[(e.Id, rule.FeeHeadId)].FirstOrDefault();
                     var concAmount = 0m;
                     if (concession is not null)
                     {
@@ -289,6 +323,12 @@ public static class FeesAndFinanceEndpoints
                 }
 
                 if (linesToAdd.Count == 0) continue;
+                if (req.PreviewOnly)
+                {
+                    createdInvoices++;
+                    totalPosted += linesToAdd.Sum(line => line.Amount - line.ConcessionAmount);
+                    continue;
+                }
 
                 var inv = new Invoice
                 {
@@ -312,15 +352,15 @@ public static class FeesAndFinanceEndpoints
                 {
                     var jrn = Journal.CreatePosted(
                         current.SchoolId,
-                        period,
+                        period!,
                         await numbering.NextAsync(current.SchoolId, "journal"),
                         "Invoice",
                         inv.Id,
                         $"Invoice {inv.InvoiceNumber} ({req.BillingPeriod})",
                         current.UserId,
                         [
-                            (receivables.Id, netTotal, 0m, $"AR {inv.InvoiceNumber}"),
-                            (incomeAcc.Id, 0m, netTotal, $"Fee Income {inv.InvoiceNumber}")
+                            (receivables!.Id, netTotal, 0m, $"AR {inv.InvoiceNumber}"),
+                            (incomeAcc!.Id, 0m, netTotal, $"Fee Income {inv.InvoiceNumber}")
                         ]);
                     db.Journals.Add(jrn);
                     inv.PostedJournalId = jrn.Id;
@@ -331,6 +371,8 @@ public static class FeesAndFinanceEndpoints
                 createdInvoices++;
             }
 
+            if (req.PreviewOnly)
+                return Results.Ok(new { previewOnly = true, eligibleEnrolments = createdInvoices, estimatedTotal = totalPosted });
             await db.SaveChangesAsync();
             await tx.CommitAsync();
             await audit.RecordAsync("InvoiceRunCompleted", "FeePlan", plan.Id.ToString(), detailsRedacted: new { createdInvoices, totalPosted });
@@ -371,6 +413,9 @@ public static class FeesAndFinanceEndpoints
                 });
             }
 
+            if (req.Amount != decimal.Round(req.Amount, 2) || req.Allocations is not { Length: > 0 } ||
+                req.Allocations.Any(a => a.Amount <= 0 || a.Amount != decimal.Round(a.Amount, 2)))
+                throw DomainException.Validation("Payments and allocations require positive amounts in whole paise.");
             var paymentAmount = Money.Positive(req.Amount, "Payment amount").Amount;
             var allocSum = decimal.Round(req.Allocations.Sum(a => a.Amount), 2, MidpointRounding.AwayFromZero);
             if (allocSum != paymentAmount)
@@ -399,6 +444,8 @@ public static class FeesAndFinanceEndpoints
                 UpdatedBy = current.UserId
             };
 
+            foreach (var invoiceId in req.Allocations.Select(a => a.InvoiceId).Distinct().Order())
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({invoiceId.ToString()}))");
             foreach (var a in req.Allocations)
             {
                 var inv = await db.Invoices.FirstOrDefaultAsync(i => i.Id == a.InvoiceId && i.SchoolId == current.SchoolId && i.StudentId == req.StudentId)
@@ -459,26 +506,85 @@ public static class FeesAndFinanceEndpoints
             });
         });
 
-        // Approved mirror reversal (never hard-deletes)
-        api.MapPost("/payments/{id:guid}/reverse", async (
-            Guid id,
-            ReversePaymentRequest req,
-            ICurrentUserContext current,
-            IResourceAuthorizationService authz,
-            OmegaSchoolDbContext db,
-            INumberingService numbering,
-            IAuditService audit) =>
+        api.MapGet("/fees/refunds", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Accountant, RoleNames.Principal, RoleNames.Cashier, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await (from refund in db.Refunds
+                join order in db.OnlinePaymentOrders on refund.PaymentId equals order.PaymentId
+                where refund.SchoolId == current.SchoolId && order.SchoolId == current.SchoolId
+                orderby refund.Status, refund.CreatedAtUtc descending
+                select new { refund.Id, refund.Amount, refund.Reason, refund.RequestedByUserId,
+                    refund.Status, order.OrderNumber, order.ProviderPaymentId, refund.PaymentId }).Take(200).ToListAsync());
+        });
+
+        api.MapPost("/fees/refunds", async (RequestRefundRequest req, ICurrentUserContext current,
+            IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Accountant, RoleNames.Principal, RoleNames.Cashier))
+                throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({req.PaymentId.ToString()}))");
+            var order = await db.OnlinePaymentOrders.SingleOrDefaultAsync(o => o.SchoolId == current.SchoolId &&
+                o.PaymentId == req.PaymentId && o.Status == OnlinePaymentStatus.Captured);
+            if (order == null || order.Amount != req.Amount || string.IsNullOrWhiteSpace(req.Reason))
+                throw DomainException.Validation("Select a captured order for full refund and supply a reason.");
+            if (await db.Refunds.AnyAsync(r => r.PaymentId == req.PaymentId && r.SchoolId == current.SchoolId && r.Status != ApprovalStatus.Rejected))
+                throw DomainException.Conflict("This payment already has a refund request.");
+            var refund = new Refund { SchoolId = current.SchoolId, StudentId = order.StudentId, Amount = order.Amount,
+                PaymentId = req.PaymentId, Reason = req.Reason.Trim(), RequestedByUserId = current.UserId, CreatedBy = current.UserId };
+            db.Refunds.Add(refund);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            await audit.RecordAsync("RefundRequested", "Refund", refund.Id.ToString(), reason: refund.Reason);
+            return Results.Ok(refund);
+        });
+
+        api.MapPost("/fees/refunds/{refundId:guid}/approve", async (Guid refundId, ReversePaymentRequest req,
+            ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, INumberingService numbering, IAuditService audit) =>
+        {
+            var refund = await db.Refunds.SingleOrDefaultAsync(r => r.Id == refundId && r.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Refund", refundId);
+            authz.EnsureCanApproveFinance(refund.RequestedByUserId);
+            if (current.UserId == refund.RequestedByUserId) throw DomainException.Forbidden();
+            return await ReverseAsync(refund.PaymentId, req, current, db, numbering, audit, refund);
+        });
+
+        api.MapPost("/payments/{id:guid}/reverse", async (Guid id, ReversePaymentRequest req,
+            ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, INumberingService numbering, IAuditService audit) =>
         {
             authz.EnsureCanApproveFinance();
-            await using var tx = await db.Database.BeginTransactionAsync();
+            return await ReverseAsync(id, req, current, db, numbering, audit, null);
+        });
 
+        static async Task<IResult> ReverseAsync(Guid id, ReversePaymentRequest req, ICurrentUserContext current,
+            OmegaSchoolDbContext db, INumberingService numbering, IAuditService audit, Refund? refund)
+        {
+            if (string.IsNullOrWhiteSpace(req.Reason)) throw DomainException.Validation("Enter the reversal reason or confirmed refund reference.");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
+            var order = await db.OnlinePaymentOrders.SingleOrDefaultAsync(o => o.SchoolId == current.SchoolId && o.PaymentId == id);
+            if (order is not null && refund is null) throw DomainException.Conflict("Use the separate online refund approval process.");
+            if (refund is not null)
+            {
+                await db.Entry(refund).ReloadAsync();
+                if (refund.Status != ApprovalStatus.Pending || order?.Status != OnlinePaymentStatus.Captured || refund.Amount != order.Amount)
+                    throw DomainException.Conflict("This refund cannot be posted.");
+                order.Status = OnlinePaymentStatus.Refunded;
+                order.UpdatedBy = current.UserId;
+                refund.Status = ApprovalStatus.Approved;
+                refund.ApprovedByUserId = current.UserId;
+                refund.DecidedAtUtc = DateTimeOffset.UtcNow;
+                refund.UpdatedBy = current.UserId;
+            }
             var payment = await db.Payments.Include(p => p.Allocations).Include(p => p.Receipt)
                 .FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Payment", id);
             if (payment.IsReversed) throw DomainException.Conflict("Payment has already been reversed.");
 
             var origJournal = await db.Journals.Include(j => j.Lines)
-                .FirstOrDefaultAsync(j => j.Id == payment.PostedJournalId)
+                .FirstOrDefaultAsync(j => j.Id == payment.PostedJournalId && j.SchoolId == current.SchoolId)
                 ?? throw DomainException.Validation("Original payment journal not found.");
 
             var period = await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
@@ -489,9 +595,11 @@ public static class FeesAndFinanceEndpoints
                 current.UserId);
             db.Journals.Add(reversal);
 
-            foreach (var alloc in payment.Allocations)
+            if (refund is not null) refund.PostedJournalId = reversal.Id;
+            foreach (var alloc in payment.Allocations.OrderBy(a => a.InvoiceId))
             {
-                var inv = await db.Invoices.FirstAsync(i => i.Id == alloc.InvoiceId);
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({alloc.InvoiceId.ToString()}))");
+                var inv = await db.Invoices.FirstAsync(i => i.Id == alloc.InvoiceId && i.SchoolId == current.SchoolId);
                 inv.ReversePayment(alloc.AllocatedAmount);
             }
 
@@ -507,8 +615,9 @@ public static class FeesAndFinanceEndpoints
             await db.SaveChangesAsync();
             await tx.CommitAsync();
             await audit.RecordAsync("PaymentReversed", "Payment", payment.Id.ToString(), reason: req.Reason);
+            if (refund is not null) await audit.RecordAsync("RefundPosted", "Refund", refund.Id.ToString(), reason: req.Reason);
             return Results.Ok(new { payment.Id, payment.IsReversed, reversalJournalId = reversal.Id });
-        });
+        }
 
         // Cash sessions & reconciliation
         api.MapPost("/finance/cash-sessions/open", async (OpenCashSessionRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
@@ -603,7 +712,16 @@ public static class FeesAndFinanceEndpoints
 
             var totalDebit = rows.Sum(r => r.debit);
             var totalCredit = rows.Sum(r => r.credit);
-            return Results.Ok(new { accounts = rows, totalDebit, totalCredit, isBalanced = totalDebit == totalCredit });
+            decimal Net(AccountType type) => rows.Where(r => r.type == type.ToString()).Sum(r => r.net);
+            var income = -Net(AccountType.Income);
+            var expenses = Net(AccountType.Expense);
+            var assets = Net(AccountType.Asset);
+            var liabilities = -Net(AccountType.Liability);
+            var equity = -Net(AccountType.Equity);
+            var surplus = income - expenses;
+            var statements = new { income, expenses, surplus, assets, liabilities, equity,
+                reconciles = assets == liabilities + equity + surplus };
+            return Results.Ok(new { accounts = rows, totalDebit, totalCredit, isBalanced = totalDebit == totalCredit, statements });
         });
 
         api.MapGet("/finance/ledger", async (Guid? accountId, ICurrentUserContext current, OmegaSchoolDbContext db) =>
@@ -1069,6 +1187,9 @@ public static class FeesAndFinanceEndpoints
             if (provider is not ("Razorpay" or "UpiIntent"))
                 throw DomainException.Validation("Supported providers are 'Razorpay' and 'UpiIntent'.");
 
+            if (provider == "Razorpay" && req.IsEnabled && req.IsLiveMode &&
+                (!live || sandbox || req.MerchantId?.StartsWith("rzp_live_", StringComparison.Ordinal) != true))
+                throw DomainException.Validation("Live payments require an isolated live server and a live key.");
             var cfg = await db.PaymentGatewayConfigs
                 .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider);
             if (cfg is null)
@@ -1083,6 +1204,13 @@ public static class FeesAndFinanceEndpoints
                 db.PaymentGatewayConfigs.Add(cfg);
             }
 
+            if (provider == "Razorpay" && cfg.IsLiveMode != req.IsLiveMode)
+            {
+                if (await db.OnlinePaymentOrders.AnyAsync(o => o.SchoolId == current.SchoolId && o.Provider == "Razorpay"))
+                    throw DomainException.Conflict("Do not mix sandbox and live payment history.");
+                cfg.EncryptedApiSecret = null;
+                cfg.EncryptedWebhookSecret = null;
+            }
             cfg.MerchantId = string.IsNullOrWhiteSpace(req.MerchantId) ? null : req.MerchantId.Trim();
             cfg.UpiVpa = string.IsNullOrWhiteSpace(req.UpiVpa) ? null : req.UpiVpa.Trim();
             cfg.PayeeName = string.IsNullOrWhiteSpace(req.PayeeName) ? null : req.PayeeName.Trim();
@@ -1117,6 +1245,8 @@ public static class FeesAndFinanceEndpoints
         // ---- Milestone 12: Online Payment Orders (UPI Intent + Razorpay Order Creation) ----
         api.MapPost("/fees/online-orders", async (
             CreateOnlineOrderRequest req,
+            RazorpayOrders gateway,
+            CancellationToken ct,
             ICurrentUserContext current,
             IResourceAuthorizationService authz,
             OmegaSchoolDbContext db,
@@ -1142,6 +1272,8 @@ public static class FeesAndFinanceEndpoints
             if (inv.Status is InvoiceStatus.Paid or InvoiceStatus.Voided || inv.BalanceAmount <= 0m)
                 throw DomainException.Conflict("Invoice has no open balance to pay online.");
 
+            if (req.Amount is decimal requested && requested != decimal.Round(requested, 2))
+                throw DomainException.Validation("Enter a payment in whole paise.");
             var amount = req.Amount is null ? inv.BalanceAmount : Money.Positive(req.Amount.Value, "Order amount").Amount;
             if (amount > inv.BalanceAmount)
                 throw DomainException.Validation($"Order amount ({amount:F2}) exceeds invoice balance ({inv.BalanceAmount:F2}).");
@@ -1154,18 +1286,14 @@ public static class FeesAndFinanceEndpoints
             var cfg = await db.PaymentGatewayConfigs.AsNoTracking()
                 .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider && c.IsEnabled);
 
-            // Fallback to UpiIntent config if Razorpay has no VPA configured
-            var upiVpa = cfg?.UpiVpa;
-            var payeeName = cfg?.PayeeName ?? school.Name;
-            if (string.IsNullOrWhiteSpace(upiVpa))
-            {
-                var upiCfg = await db.PaymentGatewayConfigs.AsNoTracking()
-                    .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == "UpiIntent" && c.IsEnabled);
-                upiVpa = upiCfg?.UpiVpa;
-                if (!string.IsNullOrWhiteSpace(upiCfg?.PayeeName)) payeeName = upiCfg.PayeeName;
-            }
-
+            if (cfg is null) throw DomainException.Validation("Enable this payment provider first.");
+            if (provider == "Razorpay" && (live == sandbox || cfg.IsLiveMode != live)) throw DomainException.Validation("Enable exactly one matching payment mode on the school server.");
+            var upiVpa = provider == "UpiIntent" ? cfg.UpiVpa : null;
+            if (provider == "UpiIntent" && string.IsNullOrWhiteSpace(upiVpa))
+                throw DomainException.Validation("Configure the school UPI address first.");
+            var payeeName = cfg.PayeeName ?? school.Name;
             var orderNumber = await numbering.NextAsync(current.SchoolId, "pgorder");
+            var providerId = provider == "Razorpay" ? await gateway.CreateAsync(cfg, amount, orderNumber, ct) : orderNumber;
             var upiUri = string.IsNullOrWhiteSpace(upiVpa)
                 ? null
                 : PaymentGatewayHelpers.BuildUpiIntentUri(upiVpa, payeeName, orderNumber, amount, $"Fee {inv.InvoiceNumber}");
@@ -1186,7 +1314,7 @@ public static class FeesAndFinanceEndpoints
                 InvoiceId = inv.Id,
                 Provider = provider,
                 OrderNumber = orderNumber,
-                ProviderOrderId = $"order_omega_{orderNumber}",
+                ProviderOrderId = providerId,
                 Amount = amount,
                 Currency = "INR",
                 Status = OnlinePaymentStatus.Created,
@@ -1203,6 +1331,7 @@ public static class FeesAndFinanceEndpoints
                 order.Id,
                 order.OrderNumber,
                 order.ProviderOrderId,
+                cfg.IsLiveMode,
                 order.Provider,
                 order.StudentId,
                 order.InvoiceId,
@@ -1293,6 +1422,7 @@ public static class FeesAndFinanceEndpoints
             var order = await db.OnlinePaymentOrders.FirstOrDefaultAsync(o => o.Id == id && o.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("OnlinePaymentOrder", id);
 
+            if (order.Provider != "UpiIntent") throw DomainException.Validation("Razorpay requires a signed capture.");
             if (order.Status == OnlinePaymentStatus.Captured && order.PaymentId is not null)
             {
                 return Results.Ok(new
@@ -1363,17 +1493,10 @@ public static class FeesAndFinanceEndpoints
 
                 var providerPaymentId = entity.TryGetProperty("id", out var pidProp) ? pidProp.GetString() ?? "" : "";
                 var providerOrderId = entity.TryGetProperty("order_id", out var oidProp) ? oidProp.GetString() : null;
-                string? orderNumberNote = null;
-                if (entity.TryGetProperty("notes", out var notesProp)
-                    && notesProp.ValueKind == JsonValueKind.Object
-                    && notesProp.TryGetProperty("omega_order_number", out var onProp))
-                {
-                    orderNumberNote = onProp.GetString();
-                }
-
+                if (string.IsNullOrWhiteSpace(providerPaymentId) || string.IsNullOrWhiteSpace(providerOrderId))
+                    return Results.BadRequest();
                 var order = await db.OnlinePaymentOrders.FirstOrDefaultAsync(o =>
-                    (!string.IsNullOrEmpty(providerOrderId) && o.ProviderOrderId == providerOrderId)
-                    || (!string.IsNullOrEmpty(orderNumberNote) && o.OrderNumber == orderNumberNote));
+                    o.Provider == "Razorpay" && o.ProviderOrderId == providerOrderId);
                 if (order is null)
                 {
                     return Results.NotFound(new { error = "Matching online payment order not found." });
@@ -1381,7 +1504,7 @@ public static class FeesAndFinanceEndpoints
 
                 var cfg = await db.PaymentGatewayConfigs.AsNoTracking()
                     .FirstOrDefaultAsync(c => c.SchoolId == order.SchoolId && c.Provider == "Razorpay" && c.IsEnabled);
-                if (cfg is null || string.IsNullOrEmpty(cfg.EncryptedWebhookSecret))
+                if (live == sandbox || cfg is null || cfg.IsLiveMode != live || string.IsNullOrEmpty(cfg.EncryptedWebhookSecret))
                 {
                     return Results.Unauthorized();
                 }
@@ -1402,6 +1525,7 @@ public static class FeesAndFinanceEndpoints
                     return Results.Unauthorized();
                 }
 
+                if (order.Status == OnlinePaymentStatus.Refunded) return Results.Ok(new { status = "already_refunded" });
                 var rawEventId = http.Request.Headers["X-Razorpay-Event-Id"].FirstOrDefault() ?? providerPaymentId;
 
                 if (string.Equals(eventType, "payment.captured", StringComparison.OrdinalIgnoreCase))
@@ -1419,6 +1543,8 @@ public static class FeesAndFinanceEndpoints
                         });
                     }
 
+                    if (!entity.TryGetProperty("currency", out var currency) || currency.GetString() != "INR")
+                        throw DomainException.Validation("Expected payment in INR.");
                     if (!entity.TryGetProperty("amount", out var amtProp) || !amtProp.TryGetInt64(out var amountPaise))
                     {
                         throw DomainException.Validation("Webhook payload missing integer 'amount' in paise.");
@@ -1474,16 +1600,19 @@ public static class FeesAndFinanceEndpoints
         string? rawEventId,
         string? notes)
     {
+        await using var tx = await db.Database.BeginTransactionAsync();
         var idemKey = $"pg:{order.Provider}:{externalReference}";
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({idemKey}))");
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({order.InvoiceId.ToString()}))");
+        await db.Entry(order).ReloadAsync();
+        if (order.Status == OnlinePaymentStatus.Refunded)
+            throw DomainException.Conflict("Already refunded.");
         var existingPay = await db.Payments.Include(p => p.Receipt)
             .FirstOrDefaultAsync(p => p.SchoolId == order.SchoolId && p.IdempotencyKey == idemKey);
         if (existingPay is not null)
         {
-            if (order.Status != OnlinePaymentStatus.Captured)
-            {
-                order.MarkCaptured(externalReference, existingPay.Id, existingPay.Receipt?.Id ?? Guid.Empty, actorUserId, rawEventId);
-                await db.SaveChangesAsync();
-            }
+            if (order.PaymentId != existingPay.Id)
+                throw DomainException.Conflict("Transaction reference belongs to another order.");
             return new OnlineSettlementResult(
                 "already_reconciled",
                 order.Id,
@@ -1496,7 +1625,7 @@ public static class FeesAndFinanceEndpoints
                 existingPay.Amount);
         }
 
-        await using var tx = await db.Database.BeginTransactionAsync();
+        if (order.PaymentId.HasValue) throw DomainException.Conflict("Order already settled.");
         var period = await EnsureOpenFiscalPeriodAsync(db, order.SchoolId, actorUserId);
         var bankAcc = await db.Accounts.FirstAsync(a => a.SchoolId == order.SchoolId && a.Code == DefaultAccountCodes.BankUpiClearing);
         var receivables = await db.Accounts.FirstAsync(a => a.SchoolId == order.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);

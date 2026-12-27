@@ -24,6 +24,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) _apps = [];
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -277,7 +278,14 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
   }
 
   Future<void> _approveAndEnrol(String id, String name) async {
-    String? selectedSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
+    final application = _apps.firstWhere((a) => a['id'] == id);
+    final sections = _sections.where((s) => s['academicYearId'] == application['academicYearId'] &&
+        s['gradeLevelId'] == application['targetGradeLevelId']).toList();
+    if (_isLive && sections.isEmpty) {
+      setState(() => _statusMsg = 'Create a section for this application’s year and grade first.');
+      return;
+    }
+    String? selectedSectionId = sections.isNotEmpty ? sections.first['id'].toString() : null;
     final notesCtrl = TextEditingController();
     final ok = await showModuleDialog<bool>(
       context: context,
@@ -288,12 +296,12 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_sections.isNotEmpty)
+                if (sections.isNotEmpty)
                   DropdownButtonFormField<String>(
                     isExpanded: true,
                     initialValue: selectedSectionId,
-                    decoration: const InputDecoration(labelText: 'Target Section (optional)'),
-                    items: _sections
+                    decoration: const InputDecoration(labelText: 'Target Section'),
+                    items: sections
                         .map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('Section ${s['name']} (Cap ${s['capacity'] ?? 40})')))
                         .toList(),
                     onChanged: (v) => setModal(() => selectedSectionId = v),
@@ -383,7 +391,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                   leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
                   title: Text('${a['applicationNumber']} • $name'),
                   subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),
-                  trailing: isPending
+                  trailing: isPending && ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal'])
                       ? OutlinedButton(onPressed: () => _approveAndEnrol(a['id'].toString(), name), child: const Text('Approve / Enrol'))
                       : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: status),
                 );

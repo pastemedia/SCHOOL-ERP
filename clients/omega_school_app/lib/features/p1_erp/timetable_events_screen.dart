@@ -1,3 +1,4 @@
+import '../../core/workflow_form.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -31,12 +32,45 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _slots = [];
+      _events = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
   bool get _isLive {
     final notifier = ref.read(appSessionProvider.notifier);
     return !ref.read(appSessionProvider).isDemoMode && notifier.client != null;
+  }
+
+  List<RecordMap> _cover = [];
+
+  Future<void> _assignCover(RecordMap slot) async {
+    final teachers = _users.where((u) => u['id'] != slot['teacherUserId']);
+    if (teachers.isEmpty) {
+      setState(() => _statusMsg = 'Add another active teacher first.');
+      return;
+    }
+    final now = DateTime.now();
+    final next = now.add(Duration(days: ((slot['dayOfWeek'] as int) - now.weekday) % 7));
+    final date = TextEditingController(text: next.toIso8601String().split('T').first);
+    final data = <String,dynamic>{'timetableSlotId':slot['id']};
+    try {
+      final ok = await editWorkflow(context, 'Assign cover • P${slot['periodNumber']}', Icons.switch_account, [
+        ModuleDateField(controller:date,label:'Date (${_dayNames[slot['dayOfWeek']]})'),
+        recordChoice('Substitute teacher', teachers, (u) => u['fullName'].toString(), (v) => data['substituteTeacherUserId'] = v),
+        requiredValue('Reason', (v) => data['reason'] = v),
+      ]);
+      if (!ok || !mounted) return;
+      data['substitutionDate'] = date.text;
+      await ref.read(appSessionProvider.notifier).client!.createSubstitution(data);
+      if (mounted) await _load();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Cover assignment failed: $e');
+    } finally {
+      date.dispose();
+    }
   }
 
   Future<void> _load() async {
@@ -49,6 +83,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       final slots = await client.getTimetableSlots(
         teacherUserId: (isTeacherOnly && session.userId.isNotEmpty) ? session.userId : null,
       );
+      final cover = isAdmin || isTeacherOnly ? await client.getSubstitutions() : <RecordMap>[];
       final events = await client.getSchoolEvents();
       final years = await client.getAcademicYears();
       final sections = await client.getSections();
@@ -56,11 +91,12 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       List<Map<String, dynamic>> users = [];
       if (isAdmin) {
         try {
-          users = await client.getUsers();
+          users = (await client.getUsers()).where((u) => u['isActive'] == true && (u['roles'] as List).contains('Teacher')).toList();
         } catch (_) {}
       }
       if (!mounted) return;
       setState(() {
+        _cover = cover;
         _slots = slots;
         _events = events;
         _years = years;
@@ -73,8 +109,47 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     }
   }
 
+  Future<void> _planWeek() async {
+    final api = ref.read(appSessionProvider.notifier).client!;
+    final data = <String,dynamic>{};
+    final accepted = await editWorkflow(context,'Plan weekly periods',Icons.auto_awesome,[
+      const Text('Monday to Friday • consecutive periods • one lesson per subject per day. Existing periods count toward each target.'),
+      recordChoice('Section',_sections,(s) => "${s['name']} • ${s['roomNumber'] ?? 'No room'} • ${_years.where((y)=>y['id']==s['academicYearId']).firstOrNull?['code'] ?? ''}",(v)=>data['sectionId']=v),
+      requiredValue('Room number',(v)=>data['roomNumber']=v),
+      TextFormField(initialValue:'09:00',decoration:const InputDecoration(labelText:'First period (24-hour time)'),
+        validator:(v)=>RegExp(r'^([01][0-9]|2[0-3]):[0-5][0-9]$').hasMatch(v??'')?null:'Use HH:MM',
+        onSaved:(v)=>data['start']='${v!}:00'),
+      for(final f in [('periodMinutes','Minutes per period',45,10,120),('periodsPerDay','Periods per day',6,1,12),('weeklyTarget','Weekly periods per subject',3,1,5)])
+        TextFormField(initialValue:f.$3.toString(),keyboardType:TextInputType.number,
+          decoration:InputDecoration(labelText:f.$2),
+          validator:(v){final n=int.tryParse(v??'')??0;return n<f.$4||n>f.$5?'Enter ${f.$4} to ${f.$5}':null;},
+          onSaved:(v)=>data[f.$1]=int.parse(v!)),
+    ],action:'Preview');
+    if(!accepted) return;
+    try {
+      final result = await api.timetableWeek(data);
+      if (!mounted) return;
+      final plan = (result['plan'] as List).cast<RecordMap>();
+      if(plan.isEmpty) {
+        setState(()=>_statusMsg="No periods to add • ${result['missing']} could not fit.");
+        return;
+      }
+      final confirm = await editWorkflow(context,'Review weekly plan',Icons.date_range,[
+        Text("${plan.length} new periods • ${result['missing']} could not fit"),
+        for(final s in plan)
+          ListTile(title:Text("${_dayNames[s['dayOfWeek']]} • P${s['periodNumber']} • ${_subjectName(s['subjectId'])}"),
+            subtitle:Text("${s['startTime']}–${s['endTime']} • ${s['roomNumber']} • ${_users.where((u)=>u['id']==s['teacherUserId']).firstOrNull?['fullName'] ?? ''}")),
+      ],action:'Add periods');
+      if(!confirm) return;
+      await api.timetableWeek({...data,'confirm':plan});
+      if(mounted) await _load();
+    } catch(e) {
+      if(mounted) setState(()=>_statusMsg='Weekly timetable failed: $e');
+    }
+  }
+
   Future<void> _addSlotDialog() async {
-    if (_isLive && (_years.isEmpty || _sections.isEmpty || _subjects.isEmpty)) {
+    if (_isLive && (_years.isEmpty || _sections.isEmpty || _subjects.isEmpty || _users.isEmpty)) {
       setState(() => _statusMsg = 'Configure academic year, section, and subject first.');
       return;
     }
@@ -83,7 +158,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
     final startCtrl = TextEditingController(text: '09:00:00');
     final endCtrl = TextEditingController(text: '09:45:00');
     final roomCtrl = TextEditingController(text: 'R-101');
-    String? yearId = _years.isNotEmpty ? _years.first['id'].toString() : null;
+
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? teacherId = _users.isNotEmpty ? _users.first['id'].toString() : null;
@@ -152,7 +227,7 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
       ),
     );
     final payload = {
-      'academicYearId': yearId,
+      'academicYearId': _sections.where((s) => s['id'] == sectionId).firstOrNull?['academicYearId'],
       'sectionId': sectionId,
       'subjectId': subjectId,
       'teacherUserId': teacherId ?? '00000000-0000-0000-0000-000000000000',
@@ -338,18 +413,25 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       if (isAdmin) ...[
+                        if (_isLive) Align(alignment:Alignment.centerLeft,
+                          child:OutlinedButton.icon(onPressed:_planWeek,icon:const Icon(Icons.date_range),label:const Text('Plan week'))),
                         Align(
                           alignment: Alignment.centerLeft,
                           child: FilledButton.icon(onPressed: _addSlotDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Slot')),
                         ),
                         const SizedBox(height: 8),
                       ],
+                      for (final c in _cover)
+                        ModuleRecord(leading:const Icon(Icons.switch_account_outlined),
+                          title:Text("${c['substitutionDate']} • P${c['periodNumber']} • ${_subjectName(c['subjectId'])}"),
+                          subtitle:Text("Cover by ${c['fullName']} • ${_sectionName(c['sectionId'])} • Room ${c['roomNumber']}")),
                       ..._slots.map((s) {
                         final day = _dayNames[s['dayOfWeek']] ?? 'Day ${s['dayOfWeek'] ?? s['day']}';
                         final subject = _subjectName(s['subjectId']?.toString());
                         final section = _sectionName(s['sectionId']?.toString());
                         return Card(
                           child: ModuleRecord(
+                            trailing: isAdmin && _isLive ? IconButton(tooltip:'Assign substitute', onPressed:() => _assignCover(s), icon:const Icon(Icons.switch_account)) : null,
                             leading: const Icon(Icons.schedule, color: OmegaTheme.primaryNavy),
                             title: Text('$day • P${s['periodNumber'] ?? '-'} • $subject (${s['startTime']}–${s['endTime']})'),
                             subtitle: Text('Section: $section • Room: ${s['roomNumber'] ?? '-'}'),

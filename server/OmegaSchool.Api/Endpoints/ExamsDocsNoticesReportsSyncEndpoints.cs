@@ -16,6 +16,7 @@ using OmegaSchool.Infrastructure.Persistence;
 
 namespace OmegaSchool.Api.Endpoints;
 
+public sealed record NewScheme(string Name, string Code, string Board, GradeBand[] Bands);
 public sealed record CreateExamRequest(Guid AcademicYearId, Guid GradeLevelId, Guid GradingSchemeId, string Name, string ExamType, DateOnly StartDate, DateOnly EndDate, ExamSubjectDto[] Subjects);
 public sealed record ExamSubjectDto(Guid SubjectId, decimal MaxMarks = 100m, decimal PassMarks = 33m);
 public sealed record MarkEntryDto(Guid ExamSubjectId, Guid EnrolmentId, Guid StudentId, decimal? MarksObtained, bool IsAbsent = false, bool IsExempt = false, string? Remarks = null);
@@ -63,6 +64,32 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         api.MapGet("/exams/grading-schemes", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
             Results.Ok(await db.GradingSchemes.AsNoTracking().Where(g => g.SchoolId == current.SchoolId).ToListAsync()));
 
+        api.MapPost("/exams/grading-schemes", async (NewScheme req, ICurrentUserContext current, IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db, IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.Code) || string.IsNullOrWhiteSpace(req.Board) || string.IsNullOrWhiteSpace(req.Name) ||
+                req.Bands is not { Length: >= 2 and <= 30 } || req.Bands.Any(b => b == null || string.IsNullOrWhiteSpace(b.Grade) ||
+                    b.MinPercentage < 0 || b.MinPercentage > 100 || b.MinPercentage != decimal.Round(b.MinPercentage, 2)))
+                throw DomainException.Validation("Enter a code, board, name and 2–30 valid grade thresholds.");
+            var bands = req.Bands.OrderBy(b => b.MinPercentage).ToArray();
+            if (bands[0].MinPercentage != 0 || bands.Select(b => b.MinPercentage).Distinct().Count() != bands.Length ||
+                bands.Select(b => b.Grade.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != bands.Length)
+                throw DomainException.Validation("Use unique grades and percentages including zero.");
+            for (int i = 0; i < bands.Length; i++)
+                bands[i].MaxPercentage = i == bands.Length - 1 ? 100m : bands[i + 1].MinPercentage - 0.01m;
+            var code = req.Code.Trim().ToUpperInvariant();
+            if (await db.GradingSchemes.AnyAsync(g => g.SchoolId == current.SchoolId && g.Code == code))
+                throw DomainException.Conflict("Scheme code already exists.");
+            var scheme = new GradingScheme { Code = code, Name = req.Name.Trim(), Board = req.Board.Trim(), SchoolId = current.SchoolId,
+                BandsJson = JsonSerializer.Serialize(bands), CreatedBy = current.UserId, UpdatedBy = current.UserId };
+            db.GradingSchemes.Add(scheme);
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("GradingSchemeCreated", "GradingScheme", scheme.Id.ToString());
+            return Results.Ok(scheme);
+        });
+
         api.MapGet("/exams", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
             Results.Ok(await db.Exams.AsNoTracking().Include(e => e.Subjects).Where(e => e.SchoolId == current.SchoolId).OrderByDescending(e => e.StartDate).ToListAsync()));
 
@@ -71,6 +98,16 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
 
+            if (req.Subjects is not { Length: > 0 } || req.EndDate < req.StartDate || string.IsNullOrWhiteSpace(req.Name) ||
+                req.Subjects.Any(s => s.MaxMarks <= 0 || s.PassMarks < 0 || s.PassMarks > s.MaxMarks ||
+                    decimal.Round(s.MaxMarks, 2) != s.MaxMarks || decimal.Round(s.PassMarks, 2) != s.PassMarks))
+                throw DomainException.Validation("Check the exam name, dates and pass marks.");
+            var ids = req.Subjects.Select(s => s.SubjectId).ToArray();
+            if (!await db.AcademicYears.AnyAsync(y => y.SchoolId == current.SchoolId && y.Id == req.AcademicYearId && !y.IsArchived) ||
+                !await db.GradeLevels.AnyAsync(g => g.SchoolId == current.SchoolId && g.Id == req.GradeLevelId) ||
+                !await db.GradingSchemes.AnyAsync(g => g.SchoolId == current.SchoolId && g.Id == req.GradingSchemeId) ||
+                await db.Subjects.CountAsync(s => s.SchoolId == current.SchoolId && ids.Contains(s.Id) && s.IsActive) != ids.Length)
+                throw DomainException.Validation("Check the year, grade, scheme and distinct subjects.");
             var exam = new Exam
             {
                 SchoolId = current.SchoolId,
@@ -117,6 +154,10 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (examSubjectId is not null)
                 q = q.Where(m => m.ExamSubjectId == examSubjectId);
 
+            if (current.IsInRole(RoleNames.Teacher) && !current.IsInAnyRole(RoleNames.SchoolAdmin,RoleNames.Principal,RoleNames.Auditor))
+                q = q.Where(m => db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.IsActive &&
+                    t.TeacherUserId == current.UserId && t.SectionId == sectionId &&
+                    (t.IsClassTeacher || db.ExamSubjects.Any(es => es.Id == m.ExamSubjectId && es.SubjectId == t.SubjectId))));
             var marks = await q
                 .Select(m => new
                 {
@@ -137,16 +178,29 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         api.MapPost("/exams/{examId:guid}/marks", async (SaveMarksRequest req, Guid examId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureNotAuditorWrite();
+            var exam = await db.Exams.AsNoTracking().SingleOrDefaultAsync(e => e.SchoolId == current.SchoolId && e.Id == examId)
+                ?? throw DomainException.NotFound("Exam", examId);
+            if (req.Entries is not { Length: > 0 } || req.Entries.Select(e => (e.EnrolmentId, e.ExamSubjectId)).Distinct().Count() != req.Entries.Length)
+                throw DomainException.Validation("Enter one mark per student and subject.");
+            var roster = await db.Enrolments.AsNoTracking().Where(e => e.SchoolId == current.SchoolId && e.SectionId == req.SectionId &&
+                e.IsActive && e.AcademicYearId == exam.AcademicYearId && e.GradeLevelId == exam.GradeLevelId).ToDictionaryAsync(e => e.Id, e => e.StudentId);
             var examSubjects = await db.ExamSubjects.Where(es => es.ExamId == examId && es.SchoolId == current.SchoolId).ToDictionaryAsync(es => es.Id);
-
+            foreach (var id in req.Entries.Select(e => e.ExamSubjectId).Distinct())
+            {
+                if (!examSubjects.TryGetValue(id, out var subject)) throw DomainException.NotFound("ExamSubject", id);
+                await authz.EnsureCanEnterMarksAsync(req.SectionId, subject.SubjectId);
+            }
+            var enrolments = req.Entries.Select(e => e.EnrolmentId).Distinct().ToArray();
+            var previous = await db.MarkEntries.Where(m => m.SchoolId == current.SchoolId && m.ExamId == examId &&
+                enrolments.Contains(m.EnrolmentId)).ToDictionaryAsync(m => (m.EnrolmentId, m.ExamSubjectId));
             foreach (var entry in req.Entries)
             {
-                if (!examSubjects.TryGetValue(entry.ExamSubjectId, out var es))
-                    throw DomainException.NotFound("ExamSubject", entry.ExamSubjectId);
-
-                await authz.EnsureCanEnterMarksAsync(req.SectionId, es.SubjectId);
-
-                var mark = await db.MarkEntries.FirstOrDefaultAsync(m => m.ExamSubjectId == entry.ExamSubjectId && m.EnrolmentId == entry.EnrolmentId);
+                if (!roster.TryGetValue(entry.EnrolmentId, out var student) || student != entry.StudentId)
+                    throw DomainException.Validation("Student is outside this exam roster.");
+                if (entry.MarksObtained is decimal points && points != decimal.Round(points, 2))
+                    throw DomainException.Validation("Use at most two decimals for marks.");
+                var es = examSubjects[entry.ExamSubjectId];
+                previous.TryGetValue((entry.EnrolmentId, entry.ExamSubjectId), out var mark);
                 if (mark is null)
                 {
                     mark = new MarkEntry
@@ -189,6 +243,10 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             var subjectNames = await db.Subjects.Where(s => s.SchoolId == current.SchoolId).ToDictionaryAsync(s => s.Id, s => s.Name);
 
             var marks = await db.MarkEntries.Where(m => m.ExamId == examId && m.SchoolId == current.SchoolId).ToListAsync();
+            if (marks.Count == 0 || marks.GroupBy(m => m.EnrolmentId).Any(g => g.Count() != exam.Subjects.Count || g.All(m => m.IsExempt)))
+                throw DomainException.Validation("Complete every subject for each marked student before publishing.");
+            if (string.IsNullOrWhiteSpace(req.CorrectionReason) && await db.ResultRevisions.AnyAsync(r => r.SchoolId == current.SchoolId && r.ExamId == examId))
+                throw DomainException.Validation("Supply a correction reason before republishing.");
             var byStudent = marks.GroupBy(m => new { m.StudentId, m.EnrolmentId });
             var published = new List<Guid>();
 
@@ -258,6 +316,20 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.Ok(new { examId, publishedRevisionIds = published });
         });
 
+        api.MapGet("/students/{studentId:guid}/transcript", async (Guid studentId, ICurrentUserContext current,
+            IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Guardian, RoleNames.Student, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            await authz.EnsureCanAccessStudentAsync(studentId);
+            return Results.Ok(await (from r in db.ResultRevisions.AsNoTracking()
+                join e in db.Exams on r.ExamId equals e.Id
+                where r.SchoolId == current.SchoolId && e.SchoolId == current.SchoolId && r.StudentId == studentId && r.IsCurrent
+                orderby e.StartDate descending, e.Name
+                select new { e.Name, e.StartDate, r.RevisionNumber, r.TotalObtained, r.TotalMaxMarks, r.Percentage,
+                    r.Grade, r.Passed, r.SnapshotJson, r.PublishedAtUtc }).ToListAsync());
+        });
+
         api.MapGet("/students/{studentId:guid}/results", async (Guid studentId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             await authz.EnsureCanAccessStudentAsync(studentId, requireFinance: false);
@@ -277,20 +349,13 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
-            if (!current.IsInAnyRole(
-                RoleNames.SchoolAdmin,
-                RoleNames.Principal,
-                RoleNames.AdmissionClerk,
-                RoleNames.Teacher,
-                RoleNames.Accountant,
-                RoleNames.Cashier,
-                RoleNames.Librarian,
-                RoleNames.TransportClerk))
-            {
-                throw DomainException.Forbidden();
-            }
+            var staff = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk,
+                RoleNames.Teacher, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Librarian, RoleNames.TransportClerk);
+            if (!staff && !current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)) throw DomainException.Forbidden();
             if (!request.HasFormContentType) throw DomainException.Validation("Multipart form upload required.");
             var form = await request.ReadFormAsync();
+            var owner = form["ownerResourceType"].FirstOrDefault() ?? "General";
+            if (!staff && owner != "HomeworkResponse") throw DomainException.Forbidden();
             var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault()
                 ?? throw DomainException.Validation("Missing 'file' field.");
 
@@ -305,7 +370,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 ContentType = mime,
                 SizeBytes = size,
                 Sha256 = sha,
-                OwnerResourceType = form["ownerResourceType"].FirstOrDefault() ?? "General",
+                OwnerResourceType = owner,
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             };
@@ -336,7 +401,29 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 RoleNames.TransportClerk,
                 RoleNames.Auditor);
 
-            if (string.Equals(att.OwnerResourceType, "QuestionPaper", StringComparison.OrdinalIgnoreCase))
+            if (att.OwnerResourceType is "Homework" or "HomeworkResponse")
+            {
+                var resources = db.Assignments.AsNoTracking().Where(a => a.SchoolId == current.SchoolId);
+                if (att.OwnerResourceType == "Homework") resources = resources.Where(a => a.AttachmentId == id);
+                else resources = resources.Where(a => db.AssignmentSubmissions.Any(sub =>
+                    sub.SchoolId == current.SchoolId && sub.AssignmentId == a.Id && sub.AttachmentId == id));
+                if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+                {
+                    var teacher = current.IsInRole(RoleNames.Teacher) && await resources.AnyAsync(a =>
+                        db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.TeacherUserId == current.UserId &&
+                            t.IsActive && t.SectionId == a.SectionId && (t.SubjectId == a.SubjectId || t.IsClassTeacher)));
+                    if (!teacher)
+                    {
+                        if (!current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)) throw DomainException.Forbidden();
+                        var ids = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                        if (!await resources.AnyAsync(a => db.Enrolments.Any(e => e.IsActive && e.SchoolId == current.SchoolId &&
+                            e.SectionId == a.SectionId && ids.Contains(e.StudentId) && (att.OwnerResourceType == "Homework" ||
+                                db.AssignmentSubmissions.Any(sub => sub.SchoolId == current.SchoolId && sub.AssignmentId == a.Id &&
+                                    sub.AttachmentId == id && sub.StudentId == e.StudentId))))) throw DomainException.Forbidden();
+                    }
+                }
+            }
+            else if (string.Equals(att.OwnerResourceType, "QuestionPaper", StringComparison.OrdinalIgnoreCase))
             {
                 var isPaperStaff = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
                 if (!isPaperStaff)
@@ -589,6 +676,46 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
         });
 
         // Student CR80 ID Card PDF (85.60mm x 53.98mm with opaque QR)
+        api.MapGet("/sections/{id:guid}/enrolment-certificates/pdf", async (Guid id, ICurrentUserContext current,
+            OmegaSchoolDbContext db, IPdfRenderer pdf, IAuditService audit, CancellationToken ct) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            var school = await db.Schools.AsNoTracking().SingleAsync(s => s.Id == current.SchoolId, ct);
+            var rows = await (from enrol in db.Enrolments
+                join student in db.Students on enrol.StudentId equals student.Id
+                join section in db.Sections on enrol.SectionId equals section.Id
+                join grade in db.GradeLevels on enrol.GradeLevelId equals grade.Id
+                join year in db.AcademicYears on enrol.AcademicYearId equals year.Id
+                where enrol.SectionId == id && enrol.SchoolId == current.SchoolId && enrol.IsActive &&
+                    student.SchoolId == current.SchoolId && section.SchoolId == current.SchoolId &&
+                    grade.SchoolId == current.SchoolId && year.SchoolId == current.SchoolId
+                orderby student.AdmissionNumber
+                select new { student.FullName, student.AdmissionNumber, Grade = grade.Name, Section = section.Name, Year = year.Code }).ToListAsync(ct);
+            if (rows.Count == 0) throw DomainException.Validation("The selected section has no active enrolments.");
+            const string template = """
+                <html><head><style>
+                body { font: 16pt serif; color: #152a48; }
+                section { padding: 18mm; border: 2pt solid #23536c; line-height: 1.7; }
+                section + section { break-before: page; }
+                h1 { font: bold 22pt sans-serif; } h2 { color: #22645c; }
+                footer { margin-top: 45mm; text-align: right; }
+                </style></head><body>
+                {{ for row in rows }}<section>
+                <h1>{{ school | html.escape }}</h1>
+                <h2>Certificate of enrolment</h2>
+                <p>Academic year {{ row.year | html.escape }} · Issued {{ issued }}</p>
+                <p>This certifies that <strong>{{ row.full_name | html.escape }}</strong>,
+                admission number {{ row.admission_number | html.escape }}, is enrolled in
+                {{ row.grade | html.escape }}, section {{ row.section | html.escape }}.</p>
+                <footer>_________________________<br>Principal · Signature and seal</footer>
+                </section>{{ end }}</body></html>
+                """;
+            var bytes = await pdf.RenderHtmlToPdfAsync(template, new { school = school.Name, rows,
+                issued = DateTime.UtcNow.ToString("dd MMM yyyy") }, "A4", false, ct: ct);
+            await audit.RecordAsync("EnrolmentCertificatesGenerated", "Section", id.ToString(), detailsRedacted: new { rows.Count });
+            return Results.File(bytes, "application/pdf", "Enrolment-certificates.pdf");
+        });
+
         api.MapGet("/students/{id:guid}/id-card/pdf", async (
             Guid id,
             ICurrentUserContext current,
@@ -612,7 +739,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             {
                 SchoolName = school.Name,
                 SchoolBoard = school.Board,
-                AcademicYear = "2026-27",
+                AcademicYear = await (from e in db.Enrolments join y in db.AcademicYears on e.AcademicYearId equals y.Id
+                    where e.StudentId == id && e.SchoolId == current.SchoolId && e.IsActive && y.SchoolId == current.SchoolId
+                    select y.Code).FirstOrDefaultAsync() ?? "-",
                 StudentName = student.FullName,
                 StudentLocalName = $"{student.LocalScriptName} {student.MeiteiMayekName}".Trim(),
                 AdmissionNumber = student.AdmissionNumber,
@@ -683,6 +812,15 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher))
                 throw DomainException.Forbidden();
 
+            if (string.IsNullOrWhiteSpace(req.Title) || string.IsNullOrWhiteSpace(req.Body) || req.TargetType is not ("School" or "Section"))
+                throw DomainException.Validation("Enter a title and message and select a valid audience.");
+            if (req.TargetType == "Section")
+            {
+                if (!Guid.TryParse(req.TargetValue, out var section) ||
+                    !await db.Sections.AnyAsync(s => s.Id == section && s.SchoolId == current.SchoolId))
+                    throw DomainException.Validation("Select a section in this school.");
+                await authz.EnsureCanAccessSectionAsync(section, requireWrite: true);
+            }
             var notice = new Notice
             {
                 SchoolId = current.SchoolId,
@@ -714,9 +852,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             });
-            await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Title, notice.Priority });
+            await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Priority });
             await db.SaveChangesAsync();
-            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, notice.Title, notice.Priority, notice.PublishedAtUtc });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, title = req.TargetType == "School" ? notice.Title : "New notice", notice.Priority, notice.PublishedAtUtc });
             return Results.Created($"/api/v1/notices/{notice.Id}", notice);
         });
 
@@ -924,7 +1062,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 .ToList();
 
             var nextCursor = entries.Count > 0 ? entries.Max(e => e.SequenceId) : cursor;
-            return Results.Ok(new { fullResyncRequired = false, scopeHash = currentScopeHash, cursor = nextCursor, changes = filtered });
+            return Results.Ok(new { fullResyncRequired = false, scopeHash = currentScopeHash, cursor = nextCursor, hasMore = entries.Count == 500, changes = filtered });
         });
 
         api.MapPost("/sync/commands", async (SyncCommandsRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed) =>
@@ -932,27 +1070,46 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             authz.EnsureNotAuditorWrite();
             var results = new List<object>();
 
-            foreach (var cmd in req.Commands.Take(100))
+            if (req.Commands is not { Length: > 0 and <= 100 } ||
+                req.Commands.Select(c => c.ClientCommandId).Distinct().Count() != req.Commands.Length)
+                throw DomainException.Validation("Send 1 to 100 distinct commands.");
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            var commandIds = req.Commands.Select(c => c.ClientCommandId).ToArray();
+            var processed = await db.ProcessedSyncCommands.AsNoTracking().Where(p =>
+                p.SchoolId == current.SchoolId && commandIds.Contains(p.ClientCommandId)).ToDictionaryAsync(p => p.ClientCommandId);
+            foreach (var cmd in req.Commands)
             {
-                var already = await db.ProcessedSyncCommands.AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.SchoolId == current.SchoolId && p.ClientCommandId == cmd.ClientCommandId);
-                if (already is not null)
+                if (processed.TryGetValue(cmd.ClientCommandId, out var already))
                 {
-                    results.Add(new { clientCommandId = cmd.ClientCommandId, status = "DuplicateAccepted", cachedResponse = already.ResponseJson });
+                    if (already.UserId != current.UserId || already.DeviceId != req.DeviceId || already.CommandType != cmd.CommandType)
+                        throw DomainException.Forbidden();
+                    results.Add(new { clientCommandId = cmd.ClientCommandId,
+                        status = already.Status == "Accepted" ? "DuplicateAccepted" : already.Status,
+                        cachedResponse = already.ResponseJson });
                     continue;
                 }
 
                 if (cmd.CommandType == "AttendanceBatch")
                 {
-                    var sectionId = cmd.Payload.GetProperty("sectionId").GetGuid();
+                    AttendanceBatchRequest? batch;
+                    try { batch = cmd.Payload.Deserialize<AttendanceBatchRequest>(JsonSerializerOptions.Web); }
+                    catch (JsonException) { batch = null; }
+                    if (batch is null || batch.SectionId == Guid.Empty || batch.SessionDate == default)
+                    {
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Rejected", reason = "InvalidAttendance" });
+                        continue;
+                    }
+                    var sectionId = batch.SectionId;
                     await authz.EnsureCanAccessSectionAsync(sectionId, requireWrite: true);
-                    var sessionDate = DateOnly.Parse(cmd.Payload.GetProperty("sessionDate").GetString()!);
-                    var academicYearId = cmd.Payload.GetProperty("academicYearId").GetGuid();
-                    var sessionSlot = cmd.Payload.TryGetProperty("sessionSlot", out var slotProp)
-                        && slotProp.ValueKind == JsonValueKind.String
-                        && !string.IsNullOrWhiteSpace(slotProp.GetString())
-                        ? slotProp.GetString()!.Trim()
-                        : "Morning";
+                    if (!await EnrolmentGuard.ValidRosterAsync(db, current.SchoolId, batch))
+                    {
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Rejected", reason = "RosterMismatch" });
+                        continue;
+                    }
+                    var sessionDate = batch.SessionDate;
+                    var academicYearId = batch.AcademicYearId;
+                    var sessionSlot = string.IsNullOrWhiteSpace(batch.SessionSlot) ? "Morning" : batch.SessionSlot.Trim();
 
                     var session = await db.AttendanceSessions.Include(s => s.Records)
                         .FirstOrDefaultAsync(s => s.SchoolId == current.SchoolId && s.SectionId == sectionId && s.SessionDate == sessionDate && s.SessionSlot == sessionSlot);
@@ -974,7 +1131,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         continue;
                     }
 
-                    if (session is not null && cmd.BaseVersion > 0 && session.RowVersion != cmd.BaseVersion)
+                    if (session is not null && session.RowVersion != cmd.BaseVersion)
                     {
                         var conflictResp = JsonSerializer.Serialize(new { reason = "VersionConflict", serverVersion = session.RowVersion });
                         results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Conflict", serverVersion = session.RowVersion });
@@ -1008,31 +1165,31 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         db.AttendanceSessions.Add(session);
                     }
 
-                    if (cmd.Payload.TryGetProperty("items", out var items))
+                    session.SubmittedByUserId = current.UserId;
+                    session.SubmittedAtUtc = DateTimeOffset.UtcNow;
+                    session.UpdatedBy = current.UserId;
+                    foreach (var item in batch.Items)
                     {
-                        foreach (var it in items.EnumerateArray())
+                        var enrolId = item.EnrolmentId;
+                        var studentId = item.StudentId;
+                        var status = item.Status;
+                        var rec = session.Records.FirstOrDefault(r => r.EnrolmentId == enrolId);
+                        if (rec is null)
                         {
-                            var enrolId = it.GetProperty("enrolmentId").GetGuid();
-                            var studentId = it.GetProperty("studentId").GetGuid();
-                            var status = (AttendanceStatus)it.GetProperty("status").GetInt32();
-                            var rec = session.Records.FirstOrDefault(r => r.EnrolmentId == enrolId);
-                            if (rec is null)
+                            session.Records.Add(new AttendanceRecord
                             {
-                                session.Records.Add(new AttendanceRecord
-                                {
-                                    SchoolId = current.SchoolId,
-                                    AttendanceSessionId = session.Id,
-                                    EnrolmentId = enrolId,
-                                    StudentId = studentId,
-                                    Status = status,
-                                    CreatedBy = current.UserId,
-                                    UpdatedBy = current.UserId
-                                });
-                            }
-                            else
-                            {
-                                rec.Status = status;
-                            }
+                                SchoolId = current.SchoolId,
+                                AttendanceSessionId = session.Id,
+                                EnrolmentId = enrolId,
+                                StudentId = studentId,
+                                Status = status,
+                                CreatedBy = current.UserId,
+                                UpdatedBy = current.UserId
+                            });
+                        }
+                        else
+                        {
+                            rec.Status = status;
                         }
                     }
 
@@ -1060,6 +1217,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             }
 
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Ok(new { results });
         });
 
@@ -1110,7 +1268,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (req.AttachmentId is not null)
             {
                 var attExists = await db.Attachments.AsNoTracking()
-                    .AnyAsync(a => a.Id == req.AttachmentId.Value && a.SchoolId == current.SchoolId);
+                    .AnyAsync(a => a.Id == req.AttachmentId.Value && a.SchoolId == current.SchoolId && a.OwnerResourceType == "QuestionPaper");
                 if (!attExists)
                     throw DomainException.NotFound("Attachment", req.AttachmentId.Value);
             }
@@ -1291,6 +1449,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             if (!isStaffOrAuditor)
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 var childSectionIds = await db.Enrolments.AsNoTracking()
                     .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
@@ -1302,8 +1461,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             else if (current.IsInRole(RoleNames.Teacher)
                      && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
             {
-                var assignedSections = (await authz.GetAssignedSectionIdsAsync()).ToList();
-                q = q.Where(a => a.CreatedByTeacherId == current.UserId || assignedSections.Contains(a.SectionId));
+                q = q.Where(a => db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.IsActive &&
+                    t.TeacherUserId == current.UserId && t.SectionId == a.SectionId && (t.IsClassTeacher || t.SubjectId == a.SubjectId)));
             }
 
             if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
@@ -1353,6 +1512,29 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             var maxScore = Money.Positive(req.MaxScore, "MaxScore").Amount;
             if (req.WeightagePercent < 0m || req.WeightagePercent > 100m)
                 throw DomainException.Validation("WeightagePercent must be between 0 and 100.");
+
+            if (!await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SectionId &&
+                s.AcademicYearId == req.AcademicYearId) ||
+                !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.IsActive && s.Id == req.SubjectId))
+                throw DomainException.Validation("Choose an active subject and a section in the selected year.");
+            if (req.Questions is { Length: > 0 } items)
+            {
+                foreach (var item in items)
+                {
+                    if (item is null || item.Number < 1 || string.IsNullOrWhiteSpace(item.Prompt) ||
+                        item.Marks <= 0 || item.Marks > maxScore || decimal.Round(item.Marks, 2) != item.Marks)
+                        throw DomainException.Validation("Each question needs a number, prompt and positive marks.");
+                    if (item.CorrectOptionIndex is int key &&
+                        (item.Options is not { Length: >= 2 } choices || key < 0 || key >= choices.Length ||
+                         choices.Any(string.IsNullOrWhiteSpace) ||
+                         choices.Select(c => c.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != choices.Length))
+                        throw DomainException.Validation("Use distinct choices and a valid answer key.");
+                }
+                if (items.Select(i => i.Number).Distinct().Count() != items.Length || items.Sum(i => i.Marks) != maxScore)
+                    throw DomainException.Validation("Use unique numbers and ensure marks add up to the maximum score.");
+            }
+            else if (string.IsNullOrWhiteSpace(req.AssessmentType) || req.AssessmentType.Equals("Quiz", StringComparison.OrdinalIgnoreCase))
+                throw DomainException.Validation("Include at least one quiz question.");
 
             var questionsJson = req.Questions is { Length: > 0 }
                 ? JsonSerializer.Serialize(req.Questions)
@@ -1408,6 +1590,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Student, RoleNames.Guardian))
+                throw DomainException.Forbidden();
             await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: false);
 
             var assessment = await db.Assessments.AsNoTracking()
@@ -1417,6 +1601,9 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             {
                 throw DomainException.Conflict("Assessment has not been published yet.");
             }
+            if (!await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.IsActive &&
+                e.StudentId == req.StudentId && e.SectionId == assessment.SectionId && e.AcademicYearId == assessment.AcademicYearId))
+                throw DomainException.Forbidden();
             var duplicate = await db.AssessmentAttempts.AnyAsync(at =>
                 at.SchoolId == current.SchoolId && at.AssessmentId == assessment.Id && at.StudentId == req.StudentId);
             if (duplicate)
@@ -1426,6 +1613,14 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             var questions = DeserializeQuestions(assessment.QuestionsJson);
             var answers = req.Answers ?? [];
+            var byNumber = questions.ToLookup(q => q.Number);
+            var answered = new HashSet<int>();
+            foreach (var answer in answers)
+            {
+                if (answer is null || !answered.Add(answer.Number) || byNumber[answer.Number].FirstOrDefault() is not { } question ||
+                    (answer.SelectedOptionIndex is int choice && (choice < 0 || choice >= (question.Options?.Length ?? 0))))
+                    throw DomainException.Validation("Each answer must refer to a distinct question and a valid option.");
+            }
             var (autoScore, allAutoGraded) = AssessmentScorer.ScoreMcq(questions, answers, assessment.MaxScore);
 
             var attempt = new AssessmentAttempt
@@ -1462,10 +1657,12 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
             {
-                await authz.EnsureCanAccessSectionAsync(assessment.SectionId, requireWrite: false);
+                if (current.IsInRole(RoleNames.Auditor)) await authz.EnsureCanAccessSectionAsync(assessment.SectionId, requireWrite: false);
+                else await authz.EnsureCanEnterMarksAsync(assessment.SectionId, assessment.SubjectId);
             }
             else
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 attemptsQ = attemptsQ.Where(at => authorizedStudentIds.Contains(at.StudentId));
             }

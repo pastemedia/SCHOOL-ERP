@@ -80,7 +80,21 @@ class VaultBackedCachePersistence implements CachePersistenceBackend {
 /// Scoped local offline cache and pending command queue with persistence.
 /// Minimizes cached student records and wipes completely on logout or device revocation.
 class LocalOfflineCache {
-  static const String _storageKey = 'omega_offline_cache_v1';
+  String _storageKey = 'omega_offline_cache_v1';
+
+  Future<void> openFor(String schoolId, String userId) async {
+    if (schoolId.isEmpty || userId.isEmpty) throw StateError('Missing offline account identity.');
+    clearAll();
+    _storageKey = 'omega_offline_cache_v2_${schoolId}_$userId';
+    await loadFromPersistence();
+  }
+
+  void resetSnapshots() {
+    _cachedSnapshot.clear();
+    lastCursor = 0;
+    scopeHash = null;
+  }
+
   final CachePersistenceBackend? persistence;
   final List<PendingSyncCommand> _queue = [];
   final Map<String, dynamic> _cachedSnapshot = {};
@@ -92,9 +106,9 @@ class LocalOfflineCache {
 
   List<PendingSyncCommand> get commands => List.unmodifiable(_queue);
   int get pendingCount => _queue
-      .where((c) => c.status == SyncCommandStatus.pending || c.status == SyncCommandStatus.conflict)
+      .where((c) => c.status != SyncCommandStatus.accepted)
       .length;
-  int get conflictCount => _queue.where((c) => c.status == SyncCommandStatus.conflict).length;
+  int get conflictCount => _queue.where((c) => c.status == SyncCommandStatus.conflict || c.status == SyncCommandStatus.rejected).length;
 
   void enqueue(PendingSyncCommand command) {
     _queue.add(command);

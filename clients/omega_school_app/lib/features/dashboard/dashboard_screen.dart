@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/role_navigation.dart';
+import '../../core/storage/local_cache.dart';
 import '../../core/state/app_state.dart';
 import '../../localization/app_localizations.dart';
 
@@ -64,12 +65,54 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _syncNow() async {
-    final res = await ref.read(appSessionProvider.notifier).runLiveSync();
-    if (!mounted) return;
-    setState(() {
-      _syncFeedback =
-          'Sync complete: ${res.accepted} accepted, ${res.conflicts} conflict(s), ${res.rejected} rejected.';
-    });
+    try {
+      final res = await ref.read(appSessionProvider.notifier).runLiveSync();
+      if (mounted) {
+        setState(() => _syncFeedback =
+          'Sync complete: ${res.accepted} accepted, ${res.conflicts} conflict(s), ${res.rejected} rejected.');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _syncFeedback = 'Sync interrupted. Review pending drafts and retry.');
+    }
+  }
+
+  Future<void> _review(PendingSyncCommand draft) async {
+    final payload = draft.payload;
+    final entries = (payload['items'] as List? ?? []).cast<Map>();
+    final id = payload['sectionId'].toString();
+    final date = payload['sessionDate'].toString();
+    final slot = payload['sessionSlot']?.toString() ?? 'Morning';
+    final notifier = ref.read(appSessionProvider.notifier);
+    if (notifier.client == null || ref.read(appSessionProvider).isDemoMode) return;
+    try {
+      final live = await notifier.client!.getSectionAttendance(id, date: date, sessionSlot: slot);
+      if (!mounted) return;
+      final session = live['session'] as Map?;
+      final names = {for (final r in live['roster'] as List? ?? []) r['id']: r['fullName']};
+      final records = {for (final r in session?['records'] as List? ?? []) r['enrolmentId']: r['status']};
+      const statuses = ['Present','Absent','Late','Excused'];
+      String label(dynamic v) => v is int && v >= 0 && v < statuses.length ? statuses[v] : v?.toString() ?? 'Unmarked';
+      final discard = await showModuleDialog<bool>(context: context, builder: (ctx) => ModuleDialog(
+        icon: Icons.compare_arrows, title: Text('$date • $slot'),
+        content: Column(mainAxisSize:MainAxisSize.min, children:[
+          const Text('Compare this draft with the server. Keep it until any corrections are saved in Attendance.'),
+          for (final e in entries) ListTile(
+            title:Text(names[e['enrolmentId']]?.toString() ?? 'No longer enrolled'),
+            subtitle:Text("Draft: ${label(e['status'])} • Server: ${label(records[e['enrolmentId']])}")),
+        ]),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Discard draft')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Keep draft')),
+        ],
+      ));
+      if (discard != true || !mounted) return;
+      if (await confirmDestructiveDialog(context, title:'Discard this attendance draft?',
+          message:'The server records will stay unchanged. This device copy will be deleted.', confirmLabel:'Discard')) {
+        await notifier.removeReviewedDraft(draft.clientCommandId);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _syncFeedback = 'Could not compare this draft. Reconnect and check class access.');
+    }
   }
 
   @override
@@ -422,7 +465,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                             size: 18,
                             color: c.status.name == 'conflict' ? OmegaTheme.accentAmber : OmegaTheme.primaryNavy,
                           ),
-                          title: Text('${c.commandType} • ${c.status.name.toUpperCase()}'),
+                          title: Text("${c.payload['sessionDate']} • ${c.status.name.toUpperCase()}"),
+                          onTap: session.isOffline || session.isDemoMode ? null : () => _review(c),
                           subtitle:
                               Text(c.serverMessage ?? 'Base v${c.baseVersion} • ${c.clientCommandId.substring(0, 8)}'),
                         )),

@@ -14,7 +14,8 @@ public enum PurchaseRequestStatus
 {
     Pending = 0,
     Approved = 1,
-    Rejected = 2
+    Rejected = 2,
+    Received = 3
 }
 
 public class InventoryLocation : AuditableEntity

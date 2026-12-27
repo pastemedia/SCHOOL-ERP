@@ -7,6 +7,7 @@ using OmegaSchool.Domain.Inventory;
 using OmegaSchool.Domain.Library;
 using OmegaSchool.Domain.Lms;
 using OmegaSchool.Domain.Transport;
+using OmegaSchool.Domain.Students;
 using OmegaSchool.Infrastructure.Persistence;
 
 namespace OmegaSchool.Api.Endpoints;
@@ -28,8 +29,8 @@ public sealed record CreateBuildingRequest(string Name, string GenderCategory = 
 public sealed record CreateHostelRoomRequest(Guid BuildingId, string RoomNumber, int BedCapacity, decimal MonthlyFee);
 public sealed record CreateHostelAllocationRequest(Guid RoomId, Guid StudentId, int BedNumber);
 
-public sealed record CreateAssignmentRequest(Guid SectionId, Guid SubjectId, string Title, string Description, DateOnly DueDate, decimal MaxScore = 100m);
-public sealed record SubmitAssignmentRequest(Guid StudentId, string ResponseText);
+public sealed record CreateAssignmentRequest(Guid SectionId, Guid SubjectId, string Title, string Description, DateOnly DueDate, decimal MaxScore = 100m, Guid? AttachmentId = null);
+public sealed record SubmitAssignmentRequest(Guid StudentId, string ResponseText, Guid? AttachmentId = null);
 public sealed record GradeSubmissionRequest(decimal Score, string? Feedback = null);
 
 public static class P1CampusAndLmsEndpoints
@@ -39,6 +40,50 @@ public static class P1CampusAndLmsEndpoints
         var api = app.MapGroup("/api/v1").RequireAuthorization();
 
         // LIB: Library titles, barcode copies, issue/return with overdue fine
+        api.MapGet("/campus/students", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Librarian, RoleNames.TransportClerk))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.Students.AsNoTracking().Where(s => s.SchoolId == current.SchoolId && s.Status == StudentStatus.Active)
+                .OrderBy(s => s.FullName).Select(s => new { s.Id, s.FullName, s.AdmissionNumber }).ToListAsync());
+        });
+
+        api.MapGet("/transport/assignments", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.TransportClerk, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.TransportAssignments.AsNoTracking().Where(a => a.SchoolId == current.SchoolId && a.IsActive).ToListAsync());
+        });
+
+        api.MapPost("/transport/assignments/{id:guid}/end", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.TransportClerk))
+                throw DomainException.Forbidden();
+            var assignment = await db.TransportAssignments.SingleOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId && a.IsActive)
+                ?? throw DomainException.NotFound("TransportAssignment", id);
+            assignment.IsActive = false;
+            assignment.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            assignment.UpdatedBy = current.UserId;
+            await db.SaveChangesAsync();
+            return Results.Ok(assignment);
+        });
+
+        api.MapGet("/inventory/purchase-requests", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.PurchaseRequests.AsNoTracking().Where(a => a.SchoolId == current.SchoolId)
+                .OrderByDescending(a => a.CreatedAtUtc).ToListAsync());
+        });
+
+        api.MapGet("/hostel/allocations", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.HostelAllocations.AsNoTracking().Where(a => a.SchoolId == current.SchoolId && a.IsActive).ToListAsync());
+        });
+
         api.MapGet("/library/titles", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
             Results.Ok(await db.LibraryTitles.AsNoTracking().Include(t => t.Copies)
                 .Where(t => t.SchoolId == current.SchoolId).OrderBy(t => t.Title).ToListAsync()));
@@ -67,6 +112,10 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Librarian)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.Barcode) || !await db.LibraryTitles.AnyAsync(t => t.SchoolId == current.SchoolId && t.Id == req.TitleId))
+                throw DomainException.Validation("Select a title and enter a barcode.");
+            if (await db.LibraryCopies.AnyAsync(c => c.SchoolId == current.SchoolId && c.Barcode == req.Barcode.Trim().ToUpperInvariant()))
+                throw DomainException.Conflict("Barcode already in use.");
             var copy = new LibraryCopy
             {
                 SchoolId = current.SchoolId,
@@ -93,11 +142,18 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Librarian)) throw DomainException.Forbidden();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            if (req.StudentId.HasValue == req.EmployeeId.HasValue ||
+                (req.StudentId is Guid sid && !await db.Students.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == sid && s.Status == StudentStatus.Active)) ||
+                (req.EmployeeId is Guid eid && !await db.Employees.AnyAsync(e => e.SchoolId == current.SchoolId && e.Id == eid && e.IsActive)))
+                throw DomainException.Validation("Select one active borrower.");
             var copy = await db.LibraryCopies.FirstOrDefaultAsync(c => c.Id == req.CopyId && c.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("LibraryCopy", req.CopyId);
             var loan = LibraryLoan.Issue(current.SchoolId, copy, current.UserId, req.StudentId, req.EmployeeId, req.DueDate);
             db.LibraryLoans.Add(loan);
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/library/loans/{loan.Id}", loan);
         });
 
@@ -107,7 +163,9 @@ public static class P1CampusAndLmsEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Librarian)) throw DomainException.Forbidden();
             var loan = await db.LibraryLoans.FirstOrDefaultAsync(l => l.Id == id && l.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("LibraryLoan", id);
-            var copy = await db.LibraryCopies.FirstAsync(c => c.Id == loan.CopyId);
+            if (req.FinePerDay < 0 || req.Condition is not ("Good" or "Damaged" or "Lost"))
+                throw DomainException.Validation("Choose a valid return condition and non-negative daily fine.");
+            var copy = await db.LibraryCopies.FirstAsync(c => c.Id == loan.CopyId && c.SchoolId == current.SchoolId);
             var fine = loan.Return(copy, DateTimeOffset.UtcNow, req.FinePerDay, req.Condition);
             await db.SaveChangesAsync();
             return Results.Ok(new { loan.Id, fineAmount = fine, copyStatus = copy.Status.ToString(), loan.ReturnedAtUtc });
@@ -136,13 +194,20 @@ public static class P1CampusAndLmsEndpoints
         });
 
         api.MapGet("/transport/vehicles", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.TransportVehicles.AsNoTracking().Where(v => v.SchoolId == current.SchoolId).ToListAsync()));
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.TransportClerk, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            return Results.Ok(await db.TransportVehicles.AsNoTracking().Where(v => v.SchoolId == current.SchoolId).ToListAsync());
+        });
 
         api.MapPost("/transport/vehicles", async (CreateVehicleRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.TransportClerk)) throw DomainException.Forbidden();
             if (req.SeatCapacity <= 0) throw DomainException.Validation("SeatCapacity must be positive.");
+            if (string.IsNullOrWhiteSpace(req.RegistrationNumber) || (req.RouteId is Guid route &&
+                !await db.TransportRoutes.AnyAsync(r => r.SchoolId == current.SchoolId && r.Id == route && r.IsActive)))
+                throw DomainException.Validation("Enter a registration and select an active route.");
             var v = new TransportVehicle
             {
                 SchoolId = current.SchoolId,
@@ -163,8 +228,18 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.TransportClerk)) throw DomainException.Forbidden();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            if (!await db.Students.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.StudentId && s.Status == StudentStatus.Active) ||
+                !await db.TransportRoutes.AnyAsync(r => r.SchoolId == current.SchoolId && r.Id == req.RouteId && r.IsActive) ||
+                (req.StopId is Guid stop && !await db.TransportStops.AnyAsync(t => t.SchoolId == current.SchoolId && t.RouteId == req.RouteId && t.Id == stop)))
+                throw DomainException.Validation("Select an active student and a valid route.");
+            if (await db.TransportAssignments.AnyAsync(a => a.SchoolId == current.SchoolId && a.StudentId == req.StudentId && a.IsActive))
+                throw DomainException.Conflict("End the existing transport assignment first.");
             var vehicle = await db.TransportVehicles.AsNoTracking().FirstOrDefaultAsync(v => v.Id == req.VehicleId && v.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("TransportVehicle", req.VehicleId);
+            if (!vehicle.IsActive || (vehicle.RouteId.HasValue && vehicle.RouteId != req.RouteId))
+                throw DomainException.Validation("Vehicle does not serve this route.");
             var activeCount = await db.TransportAssignments.CountAsync(a => a.VehicleId == vehicle.Id && a.IsActive);
             if (activeCount >= vehicle.SeatCapacity)
                 throw DomainException.Conflict($"Vehicle '{vehicle.RegistrationNumber}' is at full capacity ({vehicle.SeatCapacity} seats).");
@@ -182,6 +257,7 @@ public static class P1CampusAndLmsEndpoints
             };
             db.TransportAssignments.Add(assign);
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/transport/assignments/{assign.Id}", assign);
         });
 
@@ -218,17 +294,22 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({req.ItemId.ToString()}))");
             var item = await db.InventoryItems.FirstOrDefaultAsync(i => i.Id == req.ItemId && i.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("InventoryItem", req.ItemId);
             var movement = item.ApplyMovement(req.MovementType, req.Quantity, current.UserId, req.Reason?.Trim());
             db.StockMovements.Add(movement);
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Results.Created($"/api/v1/inventory/movements/{movement.Id}", new { movement.Id, itemId = item.Id, balanceAfter = movement.BalanceAfter });
         });
 
         api.MapPost("/inventory/purchase-requests", async (CreatePurchaseRequestDto req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.Reason)) throw DomainException.Validation("Enter a reason.");
             var item = await db.InventoryItems.AsNoTracking().FirstOrDefaultAsync(i => i.Id == req.ItemId && i.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("InventoryItem", req.ItemId);
             var qty = Money.Positive(req.RequestedQuantity).Amount;
@@ -254,11 +335,32 @@ public static class P1CampusAndLmsEndpoints
             var pr = await db.PurchaseRequests.FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("PurchaseRequest", id);
             authz.EnsureCanApproveFinance(pr.RequestedByUserId);
+            if (current.UserId == pr.RequestedByUserId) throw DomainException.Forbidden();
+            if (pr.Status != PurchaseRequestStatus.Pending) throw DomainException.Conflict("This request has already been decided.");
             pr.Status = PurchaseRequestStatus.Approved;
             pr.ApprovedByUserId = current.UserId;
             pr.DecidedAtUtc = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync();
             return Results.Ok(pr);
+        });
+
+        api.MapPost("/inventory/purchase-requests/{id:guid}/receive", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var changed = await db.PurchaseRequests.Where(r => r.SchoolId == current.SchoolId && r.Id == id &&
+                r.Status == PurchaseRequestStatus.Approved).ExecuteUpdateAsync(set => set
+                    .SetProperty(r => r.Status, PurchaseRequestStatus.Received).SetProperty(r => r.UpdatedBy, current.UserId));
+            if (changed != 1) throw DomainException.Conflict("Only an approved, unreceived purchase can be received.");
+            var request = await db.PurchaseRequests.AsNoTracking().SingleAsync(r => r.Id == id && r.SchoolId == current.SchoolId);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({request.ItemId.ToString()}))");
+            var item = await db.InventoryItems.SingleAsync(i => i.Id == request.ItemId && i.SchoolId == current.SchoolId);
+            var movement = item.ApplyMovement(StockMovementType.Receipt, request.RequestedQuantity, current.UserId, $"Purchase {id}");
+            db.StockMovements.Add(movement);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return Results.Ok(new { movement.Id, movement.BalanceAfter });
         });
 
         // HST: Hostel buildings, rooms, bed capacity allocations
@@ -283,6 +385,8 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.RoomNumber) || !await db.HostelBuildings.AnyAsync(b => b.SchoolId == current.SchoolId && b.Id == req.BuildingId))
+                throw DomainException.Validation("Select a building and enter a room number.");
             if (req.BedCapacity <= 0) throw DomainException.Validation("BedCapacity must be positive.");
             var r = new HostelRoom
             {
@@ -303,8 +407,16 @@ public static class P1CampusAndLmsEndpoints
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            if (!await db.Students.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.StudentId && s.Status == StudentStatus.Active))
+                throw DomainException.Validation("Select an active student.");
+            if (await db.HostelAllocations.AnyAsync(a => a.SchoolId == current.SchoolId && a.StudentId == req.StudentId && a.IsActive))
+                throw DomainException.Conflict("Vacate the current bed first.");
             var room = await db.HostelRooms.AsNoTracking().FirstOrDefaultAsync(r => r.Id == req.RoomId && r.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("HostelRoom", req.RoomId);
+            if (req.BedNumber < 1 || req.BedNumber > room.BedCapacity)
+                throw DomainException.Validation("Bed number is out of range.");
             var activeInRoom = await db.HostelAllocations.Where(a => a.RoomId == room.Id && a.IsActive).ToListAsync();
             if (activeInRoom.Count >= room.BedCapacity)
                 throw DomainException.Conflict($"Hostel room '{room.RoomNumber}' is at full bed capacity ({room.BedCapacity}).");
@@ -323,6 +435,7 @@ public static class P1CampusAndLmsEndpoints
             };
             db.HostelAllocations.Add(alloc);
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/hostel/allocations/{alloc.Id}", alloc);
         });
 
@@ -353,6 +466,12 @@ public static class P1CampusAndLmsEndpoints
                     .ToListAsync();
                 q = q.Where(a => childSectionIds.Contains(a.SectionId));
             }
+            else if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                if (!current.IsInRole(RoleNames.Teacher)) throw DomainException.Forbidden();
+                q = q.Where(a => db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.IsActive &&
+                    t.TeacherUserId == current.UserId && t.SectionId == a.SectionId && (t.SubjectId == a.SubjectId || t.IsClassTeacher)));
+            }
             if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
             return Results.Ok(await q.OrderByDescending(a => a.DueDate).ToListAsync());
         });
@@ -360,8 +479,17 @@ public static class P1CampusAndLmsEndpoints
         api.MapPost("/lms/assignments", async (CreateAssignmentRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             await authz.EnsureCanEnterMarksAsync(req.SectionId, req.SubjectId);
+            if (string.IsNullOrWhiteSpace(req.Title) ||
+                !await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SectionId) ||
+                !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SubjectId && s.IsActive))
+                throw DomainException.Validation("Select an active subject, section and title.");
+            if (req.AttachmentId is Guid attachment && !await db.Attachments.AnyAsync(a =>
+                a.SchoolId == current.SchoolId && a.Id == attachment && a.CreatedBy == current.UserId &&
+                a.OwnerResourceType == "Homework" && a.ContentType == "application/pdf"))
+                throw DomainException.Validation("Choose your own PDF attachment.");
             var a = new Assignment
             {
+                AttachmentId = req.AttachmentId,
                 SchoolId = current.SchoolId,
                 SectionId = req.SectionId,
                 SubjectId = req.SubjectId,
@@ -388,10 +516,12 @@ public static class P1CampusAndLmsEndpoints
 
             if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
             {
-                await authz.EnsureCanAccessSectionAsync(assignment.SectionId, requireWrite: false);
+                if (current.IsInRole(RoleNames.Auditor)) await authz.EnsureCanAccessSectionAsync(assignment.SectionId, requireWrite: false);
+                else await authz.EnsureCanEnterMarksAsync(assignment.SectionId, assignment.SubjectId);
             }
             else
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 subsQ = subsQ.Where(s => authorizedStudentIds.Contains(s.StudentId));
             }
@@ -408,6 +538,7 @@ public static class P1CampusAndLmsEndpoints
                         sub.StudentId,
                         studentName = st.FullName,
                         admissionNumber = st.AdmissionNumber,
+                        sub.AttachmentId,
                         sub.ResponseText,
                         sub.Status,
                         sub.Score,
@@ -427,8 +558,17 @@ public static class P1CampusAndLmsEndpoints
             await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: false);
             var assignment = await db.Assignments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Assignment", id);
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Guardian, RoleNames.Student, RoleNames.Teacher)
+                || !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
+                    e.SectionId == assignment.SectionId && e.IsActive)) throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(req.ResponseText)) throw DomainException.Validation("Enter a response.");
+            if (req.AttachmentId is Guid attachment && !await db.Attachments.AnyAsync(a =>
+                a.SchoolId == current.SchoolId && a.Id == attachment && a.CreatedBy == current.UserId &&
+                a.OwnerResourceType == "HomeworkResponse" && a.ContentType == "application/pdf"))
+                throw DomainException.Validation("Choose your own PDF attachment.");
             var sub = new AssignmentSubmission
             {
+                AttachmentId = req.AttachmentId,
                 SchoolId = current.SchoolId,
                 AssignmentId = assignment.Id,
                 StudentId = req.StudentId,

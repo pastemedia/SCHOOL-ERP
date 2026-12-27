@@ -44,6 +44,10 @@ class _StaffSelfServiceScreenState extends ConsumerState<StaffSelfServiceScreen>
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _leaves = [];
+      _payslips = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 

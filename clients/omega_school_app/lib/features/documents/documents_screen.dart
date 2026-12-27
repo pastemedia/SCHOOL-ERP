@@ -24,6 +24,9 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _templates = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 

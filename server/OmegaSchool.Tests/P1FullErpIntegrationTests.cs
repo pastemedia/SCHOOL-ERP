@@ -41,6 +41,13 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         _factory = new WebApplicationFactory<ApiAssemblyMarker>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.UseSetting("Omega:AlertRelay", "https://fixture.invalid/alert");
+            builder.UseSetting("Omega:AlertToken", "fixture-only");
+            builder.UseSetting("Omega:LocalBriefModel", "fixture-model");
+            builder.ConfigureServices(services => services.AddHttpClient("school-integrations")
+                .ConfigurePrimaryHttpMessageHandler(() => new IntegrationFixture()));
+            builder.ConfigureServices(services => services.AddHttpClient<OmegaSchool.Api.Endpoints.RazorpayOrders>()
+                .ConfigurePrimaryHttpMessageHandler(() => new ProviderFixture()));
             builder.UseSetting("ConnectionStrings:Default", _pg.GetConnectionString());
             builder.UseSetting("Omega:DataDir", _dataDir);
             builder.UseSetting("Omega:BootstrapToken", BootstrapToken);
@@ -176,11 +183,23 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.Conflict, roomClash.StatusCode);
 
+        var teacherUserResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Teacher One (Demo)", email = "teacher1@p1.test", password = "Password123", roles = new[] { RoleNames.Teacher }
+        });
+        teacherUserResp.EnsureSuccessStatusCode();
+        var teacherUserId = (await teacherUserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
         var subResp = await _client.PostAsJsonAsync("/api/v1/timetable/substitutions", new
         {
-            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = Guid.NewGuid(), reason = "Sick leave"
+            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = teacherUserId, reason = "Sick leave"
         });
         subResp.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/timetable/substitutions", new
+        {
+            timetableSlotId = slot1Id, substitutionDate = "2026-04-06", substituteTeacherUserId = teacherUserId, reason = "Duplicate"
+        })).StatusCode);
+        Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/api/v1/timetable/substitutions")).EnumerateArray());
 
         // 2. HR & Double-Entry Payroll + Payslip PDF + Mirror Reversal
         var emp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
@@ -226,8 +245,15 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         // 3. Library (Librarian role) + RBAC isolation check
         SetBearer(libToken);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/finance/trial-balance")).StatusCode);
+        var directory = await _client.GetFromJsonAsync<JsonElement>("/api/v1/campus/students");
+        Assert.All(directory.EnumerateArray(), s => Assert.Equal(3, s.EnumerateObject().Count()));
+        Assert.Contains(directory.EnumerateArray(), s => s.GetProperty("id").GetGuid() == studentAId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/transport/assignments")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/transport/vehicles")).StatusCode);
         var titleId = (await (await _client.PostAsJsonAsync("/api/v1/library/titles", new { isbn = "978-0-123456-78-9", title = "Manipuri Grammar", author = "Demo Author" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var copyId = (await (await _client.PostAsJsonAsync("/api/v1/library/copies", new { titleId, barcode = "BK-001" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync("/api/v1/library/loans/issue",
+            new { copyId, studentId = Guid.NewGuid(), dueDate = "2026-04-01" })).StatusCode);
         var loanResp = await _client.PostAsJsonAsync("/api/v1/library/loans/issue", new { copyId, studentId = studentAId, dueDate = "2026-04-01" });
         loanResp.EnsureSuccessStatusCode();
         var loanId = (await loanResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -243,6 +269,9 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         (await _client.PostAsJsonAsync("/api/v1/transport/assignments", new { studentId = studentAId, vehicleId, routeId })).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/transport/assignments", new { studentId = studentBId, vehicleId, routeId })).StatusCode);
 
+        var rides = await _client.GetFromJsonAsync<JsonElement>("/api/v1/transport/assignments");
+        Assert.Contains(rides.EnumerateArray(), r => r.GetProperty("vehicleId").GetGuid() == vehicleId);
+
         // 5. Inventory stock ledger & negative stock guard
         SetBearer(adminToken);
         var itemId = (await (await _client.PostAsJsonAsync("/api/v1/inventory/items", new { sku = "NB-A4", name = "A4 Register", unit = "pcs", unitCost = 85m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -251,9 +280,30 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(6m, issueOk.GetProperty("balanceAfter").GetDecimal());
         Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync("/api/v1/inventory/movements", new { itemId, movementType = (int)StockMovementType.Issue, quantity = 10m })).StatusCode);
 
+        var order = await _client.PostAsJsonAsync("/api/v1/inventory/purchase-requests", new { itemId, requestedQuantity = 2, reason = "Replenish" });
+        order.EnsureSuccessStatusCode();
+        var orderIdForStock = (await order.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var ordersForStock = await _client.GetFromJsonAsync<JsonElement>("/api/v1/inventory/purchase-requests");
+        Assert.Contains(ordersForStock.EnumerateArray(), r => r.GetProperty("id").GetGuid() == orderIdForStock &&
+            r.GetProperty("estimatedTotalCost").GetDecimal() == 170m);
+        var approveUrl = $"/api/v1/inventory/purchase-requests/{orderIdForStock}/approve";
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(approveUrl, null)).StatusCode);
+        (await _client.PostAsJsonAsync("/api/v1/users", new { fullName = "Approver", email = "approve@p1.test", password = "Password123", roles = new[] { RoleNames.Principal } })).EnsureSuccessStatusCode();
+        var approver = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "approve@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
+        (await _client.PostAsync(approveUrl, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(approveUrl, null)).StatusCode);
+
+        SetBearer(adminToken);
+        var receiveUrl = approveUrl.Replace("/approve", "/receive");
+        (await _client.PostAsync(receiveUrl, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(receiveUrl, null)).StatusCode);
+
         // 6. Hostel bed capacity & vacate flow
         var bldgId = (await (await _client.PostAsJsonAsync("/api/v1/hostel/buildings", new { name = "Kangla Boys Hostel", genderCategory = "Male" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var roomId = (await (await _client.PostAsJsonAsync("/api/v1/hostel/rooms", new { buildingId = bldgId, roomNumber = "101", bedCapacity = 1, monthlyFee = 3500m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsJsonAsync("/api/v1/hostel/allocations",
+            new { roomId, studentId = studentAId, bedNumber = 0 })).StatusCode);
         var allocA = (await (await _client.PostAsJsonAsync("/api/v1/hostel/allocations", new { roomId, studentId = studentAId, bedNumber = 1 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/hostel/allocations", new { roomId, studentId = studentBId, bedNumber = 1 })).StatusCode);
         (await _client.PostAsJsonAsync($"/api/v1/hostel/allocations/{allocA}/vacate", new { })).EnsureSuccessStatusCode();
@@ -277,17 +327,29 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         extraSecResp.EnsureSuccessStatusCode();
         extraSectionId = (await extraSecResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
-        var teacherUserResp = await _client.PostAsJsonAsync("/api/v1/users", new
-        {
-            fullName = "Teacher One (Demo)", email = "teacher1@p1.test", password = "Password123", roles = new[] { RoleNames.Teacher }
-        });
-        teacherUserResp.EnsureSuccessStatusCode();
-        var teacherUserId = (await teacherUserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-
         (await _client.PostAsJsonAsync("/api/v1/teacher-assignments", new
         {
             academicYearId = yearId, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = true
         })).EnsureSuccessStatusCode();
+        var week = new Dictionary<string,object> { ["sectionId"] = sectionAId, ["roomNumber"] = "R-101",
+            ["start"] = "09:00:00", ["periodMinutes"] = 45, ["periodsPerDay"] = 4, ["weeklyTarget"] = 3 };
+        var previewWeek = await _client.PostAsJsonAsync("/api/v1/timetable/week", week);
+        previewWeek.EnsureSuccessStatusCode();
+        var proposed = (await previewWeek.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plan");
+        Assert.Equal(2, proposed.GetArrayLength());
+        week["confirm"] = proposed;
+        (await _client.PostAsJsonAsync("/api/v1/timetable/week", week)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/timetable/week", week)).StatusCode);
+
+
+        foreach (var year in new[] { Guid.NewGuid(), yearId })
+        {
+            var invalid = await _client.PostAsJsonAsync("/api/v1/teacher-assignments", new
+            {
+                academicYearId = year, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = false
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        }
 
         var teacherEmpResp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
         {
@@ -296,6 +358,16 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         });
         teacherEmpResp.EnsureSuccessStatusCode();
         var teacherEmpId = (await teacherEmpResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        foreach (var account in new[] { Guid.NewGuid(), teacherUserId })
+        {
+            var invalid = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
+            {
+                employeeCode = "EMP-T02", fullName = "Invalid link", department = "Math",
+                designation = "Teacher", basicMonthlySalary = 100m, userId = account
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        }
 
         var teacherRunResp = await _client.PostAsJsonAsync("/api/v1/payroll/runs", new { payPeriodCode = "2026-05" });
         teacherRunResp.EnsureSuccessStatusCode();
@@ -443,12 +515,18 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var secANoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section A Meeting", body = "Only for A", priority = "High", targetType = "Section", targetValue = sectionAId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraNoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section Z Meeting", body = "Only for Z", priority = "Normal", targetType = "Section", targetValue = extraSectionId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var extraAssignId = (await (await _client.PostAsJsonAsync("/api/v1/lms/assignments", new { sectionId = extraSectionId, subjectId, title = "Other Class HW", description = "Hidden", dueDate = "2026-04-25", maxScore = 10m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
-        var extraSlotId = (await (await _client.PostAsJsonAsync("/api/v1/timetable/slots", new { academicYearId = yearId, sectionId = extraSectionId, subjectId, teacherUserId = Guid.NewGuid(), dayOfWeek = 3, periodNumber = 4, startTime = "11:00:00", endTime = "11:45:00", roomNumber = "R-999" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var extraSlotId = (await (await _client.PostAsJsonAsync("/api/v1/timetable/slots", new { academicYearId = yearId, sectionId = extraSectionId, subjectId, teacherUserId, dayOfWeek = 3, periodNumber = 4, startTime = "11:00:00", endTime = "11:45:00", roomNumber = "R-999" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var alertUrl = $"/api/v1/office/notices/{secANoticeId}/alerts/SMS";
+        (await _client.PostAsync(alertUrl, null)).EnsureSuccessStatusCode();
+        Assert.Contains("Already accepted", await (await _client.PostAsync(alertUrl, null)).Content.ReadAsStringAsync());
+        Assert.Contains("Fixture priorities", await (await _client.PostAsync("/api/v1/office/brief", null)).Content.ReadAsStringAsync());
 
         // Log in as Guardian 1
         var g1Login = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "guardian1@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
         SetBearer(g1Login.GetProperty("accessToken").GetString()!);
 
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(alertUrl, null)).StatusCode);
         var overview = await _client.GetFromJsonAsync<JsonElement>("/api/v1/parent/overview");
         var children = overview.GetProperty("children");
         Assert.Equal(1, children.GetArrayLength());
@@ -604,6 +682,52 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var g1QpPdf = await _client.GetByteArrayAsync($"/api/v1/question-papers/{qpId}/pdf");
         Assert.Equal("%PDF-"u8.ToArray(), g1QpPdf[..5]);
 
+        SetBearer(adminToken);
+        var draft = await _client.PostAsJsonAsync("/api/v1/lms/courses", new { sectionId = sectionAId, subjectId, title = "Hosted course" });
+        draft.EnsureSuccessStatusCode();
+        var draftId = (await draft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var importUrl = $"/api/v1/lms/courses/{draftId}/scorm";
+        var package = new {
+            manifest = "<manifest><organizations><organization><item identifierref='a'><title>Unit 1</title></item></organization></organizations><resources><resource identifier='a' href='start.html'/></resources></manifest>",
+            folder = "https://example.org/course/"
+        };
+        (await _client.PostAsJsonAsync(importUrl, package)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(importUrl, package)).StatusCode);
+        var courseResponse = await _client.PostAsJsonAsync("/api/v1/lms/courses", new { sectionId = sectionAId, subjectId, title = "Foundations" });
+        courseResponse.EnsureSuccessStatusCode();
+        var courseId = (await courseResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var lessonsUrl = $"/api/v1/lms/courses/{courseId}/lessons";
+        async Task<Guid> AddLesson(string title)
+        {
+            var added = await _client.PostAsJsonAsync(lessonsUrl, new
+            {
+                title, content = "Lesson content", competency = "Arithmetic", requiresPrevious = true, resourceUrl = "https://example.org/material"
+            });
+            added.EnsureSuccessStatusCode();
+            return (await added.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+        var firstLesson = await AddLesson("Numbers");
+        var nextLesson = await AddLesson("Addition");
+        var familyCourses = $"/api/v1/lms/courses?studentId={studentAId}";
+        SetBearer(g1Tok);
+        Assert.Empty((await _client.GetFromJsonAsync<JsonElement>(familyCourses)).EnumerateArray());
+        SetBearer(adminToken);
+        (await _client.PostAsync($"/api/v1/lms/courses/{courseId}/publish", null)).EnsureSuccessStatusCode();
+        SetBearer(g1Tok);
+        var lessonList = (await _client.GetFromJsonAsync<JsonElement>(familyCourses))[0].GetProperty("lessons");
+        Assert.True(lessonList[1].GetProperty("locked").GetBoolean());
+        Assert.DoesNotContain("Lesson content", lessonList[1].ToString());
+        Task<HttpResponseMessage> Complete(Guid lesson) => _client.PostAsync($"/api/v1/lms/lessons/{lesson}/complete/{studentAId}", null);
+        Assert.Equal(HttpStatusCode.Conflict, (await Complete(nextLesson)).StatusCode);
+        (await Complete(firstLesson)).EnsureSuccessStatusCode();
+        (await Complete(firstLesson)).EnsureSuccessStatusCode();
+        (await Complete(nextLesson)).EnsureSuccessStatusCode();
+        var progress = (await _client.GetFromJsonAsync<JsonElement>(familyCourses))[0].GetProperty("lessons");
+        Assert.Equal(1, progress[0].GetProperty("completions").GetInt32());
+        Assert.False(progress[1].GetProperty("locked").GetBoolean());
+        SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(familyCourses)).StatusCode);
+
         // 10e. Assessments & Quizzes lifecycle (answer key stripped, server-side auto-grade, teacher override)
         SetBearer(adminToken);
         var asmResp = await _client.PostAsJsonAsync("/api/v1/assessments", new
@@ -630,6 +754,11 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var quiz = g1Asms.EnumerateArray().First(a => a.GetProperty("id").GetGuid() == asmId);
         Assert.DoesNotContain("correctOptionIndex", quiz.GetProperty("questionsJson").GetString()!, StringComparison.OrdinalIgnoreCase);
 
+        var invalidChoice = await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/submit", new
+        {
+            studentId = studentAId, answers = new[] { new { number = 1, selectedOptionIndex = 9 } }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidChoice.StatusCode);
         var submitResp = await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/submit", new
         {
             studentId = studentAId,
@@ -656,6 +785,33 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         // ============================================================
         // 11. Milestone 12 — Tally XML, UDISE+/APAAR, Online Payment Gateway (UPI/Razorpay), Biometric Import & CBSE/NEP-2020 HPC PDFs
         // ============================================================
+
+        SetBearer(g1Tok);
+        var bookUrl = $"/api/v1/lms/gradebook/{studentAId}";
+        var book = await _client.GetFromJsonAsync<JsonElement>(bookUrl);
+        Assert.Contains(book.EnumerateArray(), r => r.GetProperty("feedback").GetString() == "Bonus for step clarity" && r.GetProperty("score").GetDecimal() == 7.5m);
+        Assert.Contains(book.EnumerateArray(), r => r.GetProperty("feedback").GetString() == "Excellent work");
+        SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(bookUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentAId}/transcript")).StatusCode);
+
+        SetBearer(g1Tok);
+        using (var homework = new MultipartFormDataContent())
+        {
+            var pdf = new ByteArrayContent(samplePdf);
+            pdf.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            homework.Add(pdf, "file", "response.pdf");
+            homework.Add(new StringContent("HomeworkResponse"), "ownerResourceType");
+            var upload = await _client.PostAsync("/api/v1/attachments", homework);
+            upload.EnsureSuccessStatusCode();
+            var fileId = (await upload.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            var response = await _client.PostAsJsonAsync($"/api/v1/lms/assignments/{assignId}/submissions",
+                new { studentId = studentAId, responseText = "Additional work", attachmentId = fileId });
+            response.EnsureSuccessStatusCode();
+            Assert.Equal(samplePdf, await _client.GetByteArrayAsync($"/api/v1/attachments/{fileId}"));
+            SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/attachments/{fileId}")).StatusCode);
+        }
 
         // 11a. Tally XML export (staff allowed, balanced signed vouchers, Guardian forbidden)
         SetBearer(g1Tok);
@@ -732,8 +888,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, order1Resp.StatusCode);
         var order1Json = await order1Resp.Content.ReadFromJsonAsync<JsonElement>();
         var order1ProviderId = order1Json.GetProperty("providerOrderId").GetString()!;
-        Assert.StartsWith("upi://pay?pa=omega.school%40okaxis", order1Json.GetProperty("upiIntentUri").GetString()!);
-        Assert.StartsWith("data:image/png;base64,", order1Json.GetProperty("qrCodeDataUri").GetString()!);
+        Assert.Equal("order_testverified", order1ProviderId);
+        Assert.Equal(JsonValueKind.Null, order1Json.GetProperty("upiIntentUri").ValueKind);
 
         // Signed webhook payload
         var webhookPayload = JsonSerializer.Serialize(new
@@ -747,7 +903,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
                     {
                         id = "pay_rzp_m12_001",
                         order_id = order1ProviderId,
-                        amount = 150000L
+                        currency = "INR", amount = 150000L
                     }
                 }
             }
@@ -785,9 +941,26 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var replayJson = await (await anonClient.SendAsync(replayWhReq)).Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("already_reconciled", replayJson.GetProperty("status").GetString());
 
+        var refundResponse = await _client.PostAsJsonAsync("/api/v1/fees/refunds", new {
+            paymentId = goodWhJson.GetProperty("paymentId").GetGuid(), amount = 1500m, reason = "Course cancelled" });
+        refundResponse.EnsureSuccessStatusCode();
+        var refundId = (await refundResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var postRefund = $"/api/v1/fees/refunds/{refundId}/approve";
+        var confirmation = new { reason = "Test provider confirmation rfnd_001" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
+        (await _client.PostAsJsonAsync(postRefund, confirmation)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        SetBearer(adminToken);
+
         // Manual UTR reconciliation on order 2
+        (await _client.PutAsJsonAsync("/api/v1/fees/gateway-config", new
+        {
+            provider = "UpiIntent", upiVpa = "omega.school@okaxis", isEnabled = true, isLiveMode = false
+        })).EnsureSuccessStatusCode();
         var order2Resp = await _client.PostAsJsonAsync("/api/v1/fees/online-orders", new { studentId = studentAId, invoiceId = inv2Id, provider = "UpiIntent" });
         Assert.Equal(HttpStatusCode.Created, order2Resp.StatusCode);
+        Assert.Contains("data:image/png;base64,", await order2Resp.Content.ReadAsStringAsync());
         var order2Id = (await order2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var recResp = await _client.PostAsJsonAsync($"/api/v1/fees/online-orders/{order2Id}/reconcile", new { externalReference = "UTR-M12-778899" });
         recResp.EnsureSuccessStatusCode();
@@ -796,6 +969,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         // Double-entry trial balance must remain balanced after gateway settlements
         var tbAfterM12 = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
         Assert.True(tbAfterM12.GetProperty("isBalanced").GetBoolean());
+        Assert.True(tbAfterM12.GetProperty("statements").GetProperty("reconciles").GetBoolean());
 
         // 11d. Biometric device config, CSV dry-run + commit, signed webhook, and locked session skip
         var stuList = await _client.GetFromJsonAsync<JsonElement>("/api/v1/students?pageSize=20");
@@ -866,6 +1040,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
 
         // 11e. CBSE 8-Point & NEP-2020 Holistic Progress Card PDF generation
         var studentAResults = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/results");
+        var transcript = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/transcript");
+        Assert.Equal(studentAResults.GetArrayLength(), transcript.GetArrayLength());
         if (studentAResults.GetArrayLength() > 0)
         {
             var revId = studentAResults[0].GetProperty("id").GetGuid();
@@ -873,6 +1049,98 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             Assert.Equal("%PDF-"u8.ToArray(), cbsePdf[..5]);
             var nepPdf = await _client.GetByteArrayAsync($"/api/v1/results/{revId}/report-card/pdf?format=nep2020");
             Assert.Equal("%PDF-"u8.ToArray(), nepPdf[..5]);
+        }
+
+        var nextYear = await _client.PostAsJsonAsync("/api/v1/academic-years", new
+        {
+            code = "2027-28", name = "Next year", startDate = "2027-04-01", endDate = "2028-03-31"
+        });
+        nextYear.EnsureSuccessStatusCode();
+        var nextId = (await nextYear.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var nextSection = await _client.PostAsJsonAsync("/api/v1/sections", new
+        {
+            academicYearId = nextId, gradeLevelId = gradeId, name = "Promotion", capacity = 2
+        });
+        nextSection.EnsureSuccessStatusCode();
+        var nextSectionId = (await nextSection.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Task<HttpResponseMessage> Promote(params Guid[] ids) => _client.PostAsJsonAsync("/api/v1/enrolments/promote", new
+        {
+            fromAcademicYearId = yearId, toAcademicYearId = nextId, toGradeLevelId = gradeId,
+            toSectionId = nextSectionId, studentIds = ids
+        });
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId, Guid.NewGuid())).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId, studentBId, Guid.NewGuid())).StatusCode);
+        var promoted = await Promote(studentAId, studentAId);
+        promoted.EnsureSuccessStatusCode();
+        Assert.Equal(1, (await promoted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("promotedCount").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await Promote(studentAId)).StatusCode);
+
+        SetBearer(g1Tok);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/office/cases")).StatusCode);
+        SetBearer(teacherToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/office/visits")).StatusCode);
+        SetBearer(adminToken);
+        async Task<Guid> Register(string route, object data)
+        {
+            var response = await _client.PostAsJsonAsync("/api/v1/office/" + route, data);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+        var campusId = await Register("campuses", new { name = "North", address = "Test lane" });
+        var visitId = await Register("visits", new { campusId, visitor = "Example", host = "Principal", purpose = "Meeting" });
+        var visitUrl = $"/api/v1/office/visits/{visitId}/checkout";
+        (await _client.PostAsync(visitUrl, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(visitUrl, null)).StatusCode);
+        var caseId = await Register("cases", new { studentId = studentAId, category = "Health", notes = "Synthetic test" });
+        await Register($"cases/{caseId}/resolve", new { resolution = "Closed" });
+        var assetId = await Register("assets", new { campusId, name = "Printer", assetTag = "IT-1", location = "Office", custodianId = teacherEmpId });
+        (await _client.PostAsync($"/api/v1/office/assets/{assetId}/retire", null)).EnsureSuccessStatusCode();
+        var day = DateOnly.FromDateTime(DateTime.UtcNow);
+        var presenceId = await Register("presence", new { employeeId = teacherEmpId, day, status = "Late" });
+        Assert.Equal(presenceId, await Register("presence", new { employeeId = teacherEmpId, day, status = "Present" }));
+        var summary = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/overview");
+        Assert.Equal(1, summary.GetProperty("staffPresent").GetInt32());
+        Assert.Equal(0, summary.GetProperty("visitors").GetInt32());
+        Assert.Equal(0, summary.GetProperty("openCases").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).StatusCode);
+        var ride = rides.EnumerateArray().First(r => r.GetProperty("studentId").GetGuid() == studentAId).GetProperty("id").GetGuid();
+        (await _client.PostAsync($"/api/v1/transport/assignments/{ride}/end", null)).EnsureSuccessStatusCode();
+        (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).EnsureSuccessStatusCode();
+        var alumni = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/alumni");
+        Assert.Contains(alumni.EnumerateArray(), a => a.GetProperty("id").GetGuid() == studentAId);
+    }
+
+    private sealed class IntegrationFixture : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var data = await request.Content!.ReadAsStringAsync(ct);
+            Assert.DoesNotContain("Section A Meeting", data);
+            Assert.DoesNotContain("Only for A", data);
+            if (request.RequestUri!.IsLoopback)
+            {
+                Assert.Contains("ungradedHomework", data);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { response = "Fixture priorities" }) };
+            }
+            Assert.True(request.Headers.Contains("Idempotency-Key"));
+            Assert.Contains("SMS", data);
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        }
+    }
+
+    private sealed class ProviderFixture : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("https://api.razorpay.com/v1/orders", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Basic", request.Headers.Authorization!.Scheme);
+            var data = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal(150000, data.GetProperty("amount").GetInt64());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { id = "order_testverified", status = "created", amount = 150000,
+                    currency = "INR", receipt = data.GetProperty("receipt").GetString() })
+            };
         }
     }
 }
