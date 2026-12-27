@@ -91,6 +91,9 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<ExamSubject> ExamSubjects => Set<ExamSubject>();
     public DbSet<MarkEntry> MarkEntries => Set<MarkEntry>();
     public DbSet<ResultRevision> ResultRevisions => Set<ResultRevision>();
+    public DbSet<QuestionPaper> QuestionPapers => Set<QuestionPaper>();
+    public DbSet<Assessment> Assessments => Set<Assessment>();
+    public DbSet<AssessmentAttempt> AssessmentAttempts => Set<AssessmentAttempt>();
 
     // docs
     public DbSet<Attachment> Attachments => Set<Attachment>();
@@ -401,6 +404,26 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
             e.Property(x => x.TotalObtained).HasPrecision(10, 2);
             e.Property(x => x.TotalMaxMarks).HasPrecision(10, 2);
             e.Property(x => x.Percentage).HasPrecision(6, 2);
+        });
+        b.Entity<QuestionPaper>(e =>
+        {
+            e.ToTable("question_papers", "exams");
+            e.HasIndex(x => new { x.SchoolId, x.PaperCode }).IsUnique();
+            e.Property(x => x.MaxMarks).HasPrecision(18, 2);
+        });
+        b.Entity<Assessment>(e =>
+        {
+            e.ToTable("assessments", "exams");
+            e.HasIndex(x => new { x.SchoolId, x.SectionId, x.DueDate });
+            e.Property(x => x.MaxScore).HasPrecision(18, 2);
+            e.Property(x => x.WeightagePercent).HasPrecision(5, 2);
+        });
+        b.Entity<AssessmentAttempt>(e =>
+        {
+            e.ToTable("assessment_attempts", "exams");
+            e.HasIndex(x => new { x.AssessmentId, x.StudentId }).IsUnique();
+            e.Property(x => x.AutoScore).HasPrecision(18, 2);
+            e.Property(x => x.FinalScore).HasPrecision(18, 2);
         });
 
         // docs schema

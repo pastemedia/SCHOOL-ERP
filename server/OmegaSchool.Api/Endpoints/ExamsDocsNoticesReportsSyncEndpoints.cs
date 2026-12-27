@@ -25,6 +25,33 @@ public sealed record CreateNoticeRequest(string Title, string Body, string Prior
 public sealed record CreateReportJobRequest(string ReportType, string Format = "csv");
 public sealed record SyncCommandDto(Guid ClientCommandId, string CommandType, long BaseVersion, JsonElement Payload);
 public sealed record SyncCommandsRequest(Guid DeviceId, SyncCommandDto[] Commands);
+public sealed record CreateQuestionPaperRequest(
+    Guid AcademicYearId,
+    Guid GradeLevelId,
+    Guid SubjectId,
+    string Title,
+    Guid? ExamId = null,
+    string? PaperCode = null,
+    string SetLabel = "Set A",
+    int DurationMinutes = 180,
+    decimal MaxMarks = 100m,
+    string Instructions = "",
+    string? QuestionsJson = null,
+    Guid? AttachmentId = null);
+public sealed record ApproveQuestionPaperRequest(bool ReleaseToStudents = false);
+public sealed record CreateAssessmentRequest(
+    Guid AcademicYearId,
+    Guid SectionId,
+    Guid SubjectId,
+    string Title,
+    string AssessmentType = "Quiz",
+    decimal MaxScore = 20m,
+    decimal WeightagePercent = 10m,
+    DateOnly? DueDate = null,
+    Guid? ExamId = null,
+    AssessmentQuestionItem[]? Questions = null);
+public sealed record SubmitAssessmentRequest(Guid StudentId, AssessmentAnswerItem[] Answers);
+public sealed record GradeAssessmentAttemptRequest(decimal FinalScore, string? Feedback = null);
 
 public static class ExamsDocsNoticesReportsSyncEndpoints
 {
@@ -286,6 +313,60 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             await db.SaveChangesAsync();
             return Results.Created($"/api/v1/attachments/{att.Id}", new { att.Id, att.ContentType, att.SizeBytes, att.Sha256 });
         }).RequireRateLimiting("uploads");
+
+        api.MapGet("/attachments/{id:guid}", async (
+            Guid id,
+            IAttachmentStore store,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            var att = await db.Attachments.AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Attachment", id);
+
+            var isStaffOrAuditor = current.IsInAnyRole(
+                RoleNames.SchoolAdmin,
+                RoleNames.Principal,
+                RoleNames.AdmissionClerk,
+                RoleNames.Teacher,
+                RoleNames.Accountant,
+                RoleNames.Cashier,
+                RoleNames.Librarian,
+                RoleNames.TransportClerk,
+                RoleNames.Auditor);
+
+            if (string.Equals(att.OwnerResourceType, "QuestionPaper", StringComparison.OrdinalIgnoreCase))
+            {
+                var isPaperStaff = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
+                if (!isPaperStaff)
+                {
+                    var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                    var childGradeIds = await db.Enrolments.AsNoTracking()
+                        .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                        .Select(e => e.GradeLevelId)
+                        .Distinct()
+                        .ToListAsync();
+                    var released = await db.QuestionPapers.AsNoTracking().AnyAsync(qp =>
+                        qp.SchoolId == current.SchoolId
+                        && qp.AttachmentId == att.Id
+                        && qp.Status == "Approved"
+                        && qp.IsReleasedToStudents
+                        && childGradeIds.Contains(qp.GradeLevelId));
+                    if (!released)
+                    {
+                        throw DomainException.Forbidden("Question paper attachments are confidential until approved and released.");
+                    }
+                }
+            }
+            else if (!isStaffOrAuditor && att.CreatedBy != current.UserId)
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var stream = await store.OpenReadAsync(att.OpaqueKey);
+            return Results.File(stream, att.ContentType, att.OriginalFileName);
+        });
 
         api.MapGet("/templates", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
@@ -901,5 +982,474 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             await db.SaveChangesAsync();
             return Results.Ok(new { results });
         });
+
+        // QPR: Question Papers (draft -> approved -> optionally released to students/guardians; printable A4 PDF)
+        api.MapGet("/question-papers", async (
+            Guid? examId,
+            Guid? gradeLevelId,
+            Guid? subjectId,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            var q = db.QuestionPapers.AsNoTracking().Where(p => p.SchoolId == current.SchoolId);
+            var isStaffOrAuditor = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
+            if (!isStaffOrAuditor)
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childGradeIds = await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.GradeLevelId)
+                    .Distinct()
+                    .ToListAsync();
+                q = q.Where(p => p.Status == "Approved" && p.IsReleasedToStudents && childGradeIds.Contains(p.GradeLevelId));
+            }
+            if (examId is not null) q = q.Where(p => p.ExamId == examId);
+            if (gradeLevelId is not null) q = q.Where(p => p.GradeLevelId == gradeLevelId);
+            if (subjectId is not null) q = q.Where(p => p.SubjectId == subjectId);
+            return Results.Ok(await q.OrderByDescending(p => p.CreatedAtUtc).ToListAsync());
+        });
+
+        api.MapPost("/question-papers", async (
+            CreateQuestionPaperRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            INumberingService numbering,
+            IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher))
+                throw DomainException.Forbidden();
+
+            if (string.IsNullOrWhiteSpace(req.Title))
+                throw DomainException.Validation("Title is required.");
+            var maxMarks = Money.Positive(req.MaxMarks, "MaxMarks").Amount;
+            if (req.DurationMinutes <= 0)
+                throw DomainException.Validation("DurationMinutes must be positive.");
+            if (req.AttachmentId is not null)
+            {
+                var attExists = await db.Attachments.AsNoTracking()
+                    .AnyAsync(a => a.Id == req.AttachmentId.Value && a.SchoolId == current.SchoolId);
+                if (!attExists)
+                    throw DomainException.NotFound("Attachment", req.AttachmentId.Value);
+            }
+
+            var code = string.IsNullOrWhiteSpace(req.PaperCode)
+                ? await numbering.NextAsync(current.SchoolId, "qpaper")
+                : req.PaperCode.Trim().ToUpperInvariant();
+
+            var paper = new QuestionPaper
+            {
+                SchoolId = current.SchoolId,
+                AcademicYearId = req.AcademicYearId,
+                ExamId = req.ExamId,
+                GradeLevelId = req.GradeLevelId,
+                SubjectId = req.SubjectId,
+                PaperCode = code,
+                Title = req.Title.Trim(),
+                SetLabel = string.IsNullOrWhiteSpace(req.SetLabel) ? "Set A" : req.SetLabel.Trim(),
+                DurationMinutes = req.DurationMinutes,
+                MaxMarks = maxMarks,
+                Instructions = req.Instructions?.Trim() ?? string.Empty,
+                QuestionsJson = string.IsNullOrWhiteSpace(req.QuestionsJson) ? "[]" : req.QuestionsJson.Trim(),
+                AttachmentId = req.AttachmentId,
+                Status = "Draft",
+                IsReleasedToStudents = false,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.QuestionPapers.Add(paper);
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("QuestionPaperCreated", "QuestionPaper", paper.Id.ToString(), detailsRedacted: new { paper.PaperCode, paper.Title, paper.SetLabel });
+            return Results.Created($"/api/v1/question-papers/{paper.Id}", paper);
+        });
+
+        api.MapPost("/question-papers/{id:guid}/approve", async (
+            Guid id,
+            ApproveQuestionPaperRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            IAuditService audit) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+                throw DomainException.Forbidden("Only Principal or SchoolAdmin can approve or release question papers.");
+
+            var paper = await db.QuestionPapers.FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("QuestionPaper", id);
+
+            paper.Status = "Approved";
+            paper.ApprovedByUserId = current.UserId;
+            paper.ApprovedAtUtc = DateTimeOffset.UtcNow;
+            paper.IsReleasedToStudents = req.ReleaseToStudents;
+            paper.UpdatedBy = current.UserId;
+
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("QuestionPaperApproved", "QuestionPaper", paper.Id.ToString(), detailsRedacted: new { paper.PaperCode, releaseToStudents = paper.IsReleasedToStudents });
+            return Results.Ok(paper);
+        });
+
+        api.MapGet("/question-papers/{id:guid}/pdf", async (
+            Guid id,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            IAttachmentStore store,
+            IPdfRenderer pdf) =>
+        {
+            var paper = await db.QuestionPapers.AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("QuestionPaper", id);
+
+            var isStaffOrAuditor = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
+            if (!isStaffOrAuditor)
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childGradeIds = await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.GradeLevelId)
+                    .Distinct()
+                    .ToListAsync();
+                if (paper.Status != "Approved" || !paper.IsReleasedToStudents || !childGradeIds.Contains(paper.GradeLevelId))
+                {
+                    throw DomainException.Forbidden("Question paper is confidential until approved and released.");
+                }
+            }
+
+            if (paper.AttachmentId is not null && (string.IsNullOrWhiteSpace(paper.QuestionsJson) || paper.QuestionsJson.Trim() == "[]"))
+            {
+                var att = await db.Attachments.AsNoTracking()
+                    .FirstOrDefaultAsync(a => a.Id == paper.AttachmentId.Value && a.SchoolId == current.SchoolId)
+                    ?? throw DomainException.NotFound("Attachment", paper.AttachmentId.Value);
+                var stream = await store.OpenReadAsync(att.OpaqueKey);
+                return Results.File(stream, att.ContentType, att.OriginalFileName);
+            }
+
+            var school = await db.Schools.AsNoTracking().FirstAsync(s => s.Id == current.SchoolId);
+            var grade = await db.GradeLevels.AsNoTracking().FirstOrDefaultAsync(g => g.Id == paper.GradeLevelId);
+            var subject = await db.Subjects.AsNoTracking().FirstOrDefaultAsync(s => s.Id == paper.SubjectId);
+
+            var questionsHtml = new System.Text.StringBuilder();
+            try
+            {
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(paper.QuestionsJson) ? "[]" : paper.QuestionsJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    var idx = 1;
+                    foreach (var el in doc.RootElement.EnumerateArray())
+                    {
+                        var num = el.TryGetProperty("number", out var np) && np.TryGetInt32(out var nv) ? nv : idx;
+                        var prompt = el.TryGetProperty("prompt", out var pp) ? (pp.GetString() ?? "") : "";
+                        var marks = el.TryGetProperty("marks", out var mp) && mp.TryGetDecimal(out var mv) ? mv.ToString("0.##") : "";
+                        questionsHtml.Append($"<div style='margin:10px 0;'><strong>Q{num}.</strong> {System.Net.WebUtility.HtmlEncode(prompt)}");
+                        if (!string.IsNullOrEmpty(marks))
+                            questionsHtml.Append($" <span style='float:right;color:#333;'>[{System.Net.WebUtility.HtmlEncode(marks)} marks]</span>");
+                        if (el.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array)
+                        {
+                            questionsHtml.Append("<ul style='list-style-type:none;padding-left:20px;margin:4px 0;'>");
+                            var optChar = 'A';
+                            foreach (var o in opts.EnumerateArray())
+                            {
+                                questionsHtml.Append($"<li>({optChar++}) {System.Net.WebUtility.HtmlEncode(o.GetString() ?? "")}</li>");
+                            }
+                            questionsHtml.Append("</ul>");
+                        }
+                        questionsHtml.Append("</div>");
+                        idx++;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                questionsHtml.Append($"<p>{System.Net.WebUtility.HtmlEncode(paper.QuestionsJson)}</p>");
+            }
+
+            var html = $$"""
+                <!DOCTYPE html>
+                <html><head><meta charset="utf-8"><style>
+                  body { font-family: sans-serif; margin: 28px; color: #111; line-height: 1.45; }
+                  .hdr { text-align: center; border-bottom: 2px solid #1E293B; padding-bottom: 10px; margin-bottom: 16px; }
+                  .meta { width: 100%; border-collapse: collapse; margin-bottom: 14px; font-size: 13px; }
+                  .meta td { padding: 4px 6px; border: 1px solid #cbd5e1; }
+                </style></head><body>
+                  <div class="hdr">
+                    <h2 style="margin:0;">{{System.Net.WebUtility.HtmlEncode(school.Name)}}</h2>
+                    <h3 style="margin:6px 0 0 0;">{{System.Net.WebUtility.HtmlEncode(paper.Title)}} ({{System.Net.WebUtility.HtmlEncode(paper.SetLabel)}})</h3>
+                    <div style="font-size:12px;color:#475569;">Paper Code: {{System.Net.WebUtility.HtmlEncode(paper.PaperCode)}} • Status: {{System.Net.WebUtility.HtmlEncode(paper.Status)}}</div>
+                  </div>
+                  <table class="meta">
+                    <tr>
+                      <td><strong>Class:</strong> {{System.Net.WebUtility.HtmlEncode(grade?.Name ?? "-")}}</td>
+                      <td><strong>Subject:</strong> {{System.Net.WebUtility.HtmlEncode(subject?.Name ?? "-")}}</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Duration:</strong> {{paper.DurationMinutes}} mins</td>
+                      <td><strong>Max Marks:</strong> {{paper.MaxMarks:0.##}}</td>
+                    </tr>
+                  </table>
+                  {{(string.IsNullOrWhiteSpace(paper.Instructions) ? "" : $"<p><strong>Instructions:</strong> {System.Net.WebUtility.HtmlEncode(paper.Instructions)}</p><hr/>")}}
+                  {{questionsHtml}}
+                </body></html>
+                """;
+
+            var bytes = await pdf.RenderHtmlToPdfAsync(html, new { }, "A4", false);
+            return Results.File(bytes, "application/pdf", $"{paper.PaperCode}.pdf");
+        });
+
+        // ASM: Continuous Assessments & MCQ Quizzes
+        api.MapGet("/assessments", async (
+            Guid? sectionId,
+            Guid? subjectId,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            var q = db.Assessments.AsNoTracking().Where(a => a.SchoolId == current.SchoolId);
+            var isStaffOrAuditor = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
+
+            if (!isStaffOrAuditor)
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childSectionIds = await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync();
+                q = q.Where(a => a.IsPublished && childSectionIds.Contains(a.SectionId));
+            }
+            else if (current.IsInRole(RoleNames.Teacher)
+                     && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                var assignedSections = (await authz.GetAssignedSectionIdsAsync()).ToList();
+                q = q.Where(a => a.CreatedByTeacherId == current.UserId || assignedSections.Contains(a.SectionId));
+            }
+
+            if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
+            if (subjectId is not null) q = q.Where(a => a.SubjectId == subjectId);
+
+            var list = await q.OrderByDescending(a => a.DueDate).ThenByDescending(a => a.CreatedAtUtc).ToListAsync();
+            if (isStaffOrAuditor)
+            {
+                return Results.Ok(list);
+            }
+
+            // Strip answer keys for Guardians and Students
+            var sanitized = list.Select(a =>
+            {
+                var items = DeserializeQuestions(a.QuestionsJson)
+                    .Select(qi => new { number = qi.Number, prompt = qi.Prompt, options = qi.Options, marks = qi.Marks })
+                    .ToList();
+                return new
+                {
+                    a.Id,
+                    a.AcademicYearId,
+                    a.SectionId,
+                    a.SubjectId,
+                    a.ExamId,
+                    a.Title,
+                    a.AssessmentType,
+                    a.MaxScore,
+                    a.WeightagePercent,
+                    a.DueDate,
+                    a.IsPublished,
+                    questionsJson = JsonSerializer.Serialize(items)
+                };
+            }).ToList();
+            return Results.Ok(sanitized);
+        });
+
+        api.MapPost("/assessments", async (
+            CreateAssessmentRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            IAuditService audit) =>
+        {
+            await authz.EnsureCanEnterMarksAsync(req.SectionId, req.SubjectId);
+            if (string.IsNullOrWhiteSpace(req.Title))
+                throw DomainException.Validation("Title is required.");
+            var maxScore = Money.Positive(req.MaxScore, "MaxScore").Amount;
+            if (req.WeightagePercent < 0m || req.WeightagePercent > 100m)
+                throw DomainException.Validation("WeightagePercent must be between 0 and 100.");
+
+            var questionsJson = req.Questions is { Length: > 0 }
+                ? JsonSerializer.Serialize(req.Questions)
+                : "[]";
+
+            var assessment = new Assessment
+            {
+                SchoolId = current.SchoolId,
+                AcademicYearId = req.AcademicYearId,
+                SectionId = req.SectionId,
+                SubjectId = req.SubjectId,
+                ExamId = req.ExamId,
+                Title = req.Title.Trim(),
+                AssessmentType = string.IsNullOrWhiteSpace(req.AssessmentType) ? "Quiz" : req.AssessmentType.Trim(),
+                MaxScore = maxScore,
+                WeightagePercent = decimal.Round(req.WeightagePercent, 2, MidpointRounding.AwayFromZero),
+                DueDate = req.DueDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7)),
+                QuestionsJson = questionsJson,
+                IsPublished = false,
+                CreatedByTeacherId = current.UserId,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.Assessments.Add(assessment);
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("AssessmentCreated", "Assessment", assessment.Id.ToString(), detailsRedacted: new { assessment.Title, assessment.AssessmentType, assessment.MaxScore });
+            return Results.Created($"/api/v1/assessments/{assessment.Id}", assessment);
+        });
+
+        api.MapPost("/assessments/{id:guid}/publish", async (
+            Guid id,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db,
+            IAuditService audit) =>
+        {
+            var assessment = await db.Assessments.FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Assessment", id);
+            await authz.EnsureCanEnterMarksAsync(assessment.SectionId, assessment.SubjectId);
+
+            assessment.IsPublished = true;
+            assessment.UpdatedBy = current.UserId;
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("AssessmentPublished", "Assessment", assessment.Id.ToString());
+            return Results.Ok(assessment);
+        });
+
+        api.MapPost("/assessments/{id:guid}/submit", async (
+            Guid id,
+            SubmitAssessmentRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: false);
+
+            var assessment = await db.Assessments.AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Assessment", id);
+            if (!assessment.IsPublished)
+            {
+                throw DomainException.Conflict("Assessment has not been published yet.");
+            }
+            var duplicate = await db.AssessmentAttempts.AnyAsync(at =>
+                at.SchoolId == current.SchoolId && at.AssessmentId == assessment.Id && at.StudentId == req.StudentId);
+            if (duplicate)
+            {
+                throw DomainException.Conflict("An attempt has already been submitted for this student.");
+            }
+
+            var questions = DeserializeQuestions(assessment.QuestionsJson);
+            var answers = req.Answers ?? [];
+            var (autoScore, allAutoGraded) = AssessmentScorer.ScoreMcq(questions, answers, assessment.MaxScore);
+
+            var attempt = new AssessmentAttempt
+            {
+                SchoolId = current.SchoolId,
+                AssessmentId = assessment.Id,
+                StudentId = req.StudentId,
+                AnswersJson = JsonSerializer.Serialize(answers),
+                AutoScore = autoScore,
+                FinalScore = allAutoGraded ? autoScore : null,
+                Status = allAutoGraded ? "Graded" : "Submitted",
+                SubmittedAtUtc = DateTimeOffset.UtcNow,
+                GradedAtUtc = allAutoGraded ? DateTimeOffset.UtcNow : null,
+                CreatedBy = current.UserId,
+                UpdatedBy = current.UserId
+            };
+            db.AssessmentAttempts.Add(attempt);
+            await db.SaveChangesAsync();
+            return Results.Created($"/api/v1/assessments/{assessment.Id}/attempts/{attempt.Id}", attempt);
+        });
+
+        api.MapGet("/assessments/{id:guid}/attempts", async (
+            Guid id,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            var assessment = await db.Assessments.AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Assessment", id);
+
+            var attemptsQ = db.AssessmentAttempts.AsNoTracking()
+                .Where(at => at.SchoolId == current.SchoolId && at.AssessmentId == assessment.Id);
+
+            if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                await authz.EnsureCanAccessSectionAsync(assessment.SectionId, requireWrite: false);
+            }
+            else
+            {
+                var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                attemptsQ = attemptsQ.Where(at => authorizedStudentIds.Contains(at.StudentId));
+            }
+
+            var rows = await attemptsQ
+                .Join(
+                    db.Students.AsNoTracking().Where(st => st.SchoolId == current.SchoolId),
+                    at => at.StudentId,
+                    st => st.Id,
+                    (at, st) => new
+                    {
+                        at.Id,
+                        at.AssessmentId,
+                        at.StudentId,
+                        studentName = st.FullName,
+                        admissionNumber = st.AdmissionNumber,
+                        at.AnswersJson,
+                        at.AutoScore,
+                        at.FinalScore,
+                        at.Status,
+                        at.Feedback,
+                        at.SubmittedAtUtc,
+                        at.GradedAtUtc
+                    })
+                .OrderByDescending(x => x.SubmittedAtUtc)
+                .ToListAsync();
+
+            return Results.Ok(rows);
+        });
+
+        api.MapPost("/assessments/attempts/{attemptId:guid}/grade", async (
+            Guid attemptId,
+            GradeAssessmentAttemptRequest req,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            authz.EnsureNotAuditorWrite();
+            var attempt = await db.AssessmentAttempts
+                .FirstOrDefaultAsync(at => at.Id == attemptId && at.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("AssessmentAttempt", attemptId);
+            var assessment = await db.Assessments.AsNoTracking()
+                .FirstAsync(a => a.Id == attempt.AssessmentId);
+            await authz.EnsureCanEnterMarksAsync(assessment.SectionId, assessment.SubjectId);
+
+            attempt.ApplyGrade(req.FinalScore, assessment.MaxScore, req.Feedback, current.UserId);
+            attempt.UpdatedBy = current.UserId;
+            await db.SaveChangesAsync();
+            return Results.Ok(attempt);
+        });
+    }
+
+    private static List<AssessmentQuestionItem> DeserializeQuestions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<AssessmentQuestionItem>>(
+                json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
     }
 }

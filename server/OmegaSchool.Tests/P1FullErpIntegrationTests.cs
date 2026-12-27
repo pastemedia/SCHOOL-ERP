@@ -488,5 +488,169 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var g2Invoices = await _client.GetFromJsonAsync<JsonElement>("/api/v1/fees/invoices");
         Assert.Equal(0, g2Invoices.GetArrayLength());
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentBId}/receipts")).StatusCode);
+
+        // 10. Milestone 11 — Bug fixes, service-scoped billing (Hostel/Bus/Ad-hoc), attachment download, Question Papers & Assessments
+        SetBearer(adminToken);
+
+        // 10a. GET /students without pageSize returns 200; malformed query param returns 400 (never 500)
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/students")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.GetAsync("/api/v1/students?pageSize=abc")).StatusCode);
+
+        // 10b. Upload & download attachment + QuestionPaper confidentiality gate
+        var samplePdf = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n"u8.ToArray();
+        Guid qpAttId;
+        using (var form = new MultipartFormDataContent())
+        {
+            var fc = new ByteArrayContent(samplePdf);
+            fc.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/pdf");
+            form.Add(fc, "file", "secret-qp.pdf");
+            form.Add(new StringContent("QuestionPaper"), "ownerResourceType");
+            var up = await _client.PostAsync("/api/v1/attachments", form);
+            Assert.Equal(HttpStatusCode.Created, up.StatusCode);
+            qpAttId = (await up.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+        var dlAdmin = await _client.GetByteArrayAsync($"/api/v1/attachments/{qpAttId}");
+        Assert.Equal(samplePdf, dlAdmin);
+
+        var g1Relogin = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "guardian1@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        var g1Tok = g1Relogin.GetProperty("accessToken").GetString()!;
+
+        SetBearer(g1Tok);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/attachments/{qpAttId}")).StatusCode);
+
+        // 10c. Assignment-scoped Hostel & Transport billing + Per-student Ad-hoc invoice
+        SetBearer(adminToken);
+        var hstRun = await (await _client.PostAsJsonAsync("/api/v1/fees/hostel-invoice-runs", new
+        {
+            academicYearId = yearId,
+            billingPeriod = "2026-04-HST",
+            dueDate = "2026-04-15"
+        })).Content.ReadFromJsonAsync<JsonElement>();
+        // Only studentBId is actively allocated in Hostel (studentAId vacated in section 6)
+        Assert.Equal(1, hstRun.GetProperty("createdInvoices").GetInt32());
+        Assert.Equal(3500m, hstRun.GetProperty("totalPosted").GetDecimal());
+
+        var trnRun = await (await _client.PostAsJsonAsync("/api/v1/fees/transport-invoice-runs", new
+        {
+            academicYearId = yearId,
+            billingPeriod = "2026-04-TRN",
+            dueDate = "2026-04-15"
+        })).Content.ReadFromJsonAsync<JsonElement>();
+        // Only studentAId is actively assigned to Transport (RT-1, 800/mo)
+        Assert.Equal(1, trnRun.GetProperty("createdInvoices").GetInt32());
+        Assert.Equal(800m, trnRun.GetProperty("totalPosted").GetDecimal());
+
+        var miscHeadId = (await (await _client.PostAsJsonAsync("/api/v1/fees/heads", new { code = "MISC", name = "Misc Charge" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var adhocResp = await _client.PostAsJsonAsync("/api/v1/fees/invoices/ad-hoc", new
+        {
+            studentId = studentAId,
+            academicYearId = yearId,
+            feeHeadId = miscHeadId,
+            billingPeriod = "2026-ADHOC-1",
+            amount = 750m,
+            dueDate = "2026-04-20",
+            description = "Lab Coat Fee"
+        });
+        Assert.Equal(HttpStatusCode.Created, adhocResp.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/fees/invoices/ad-hoc", new
+        {
+            studentId = studentAId,
+            academicYearId = yearId,
+            feeHeadId = miscHeadId,
+            billingPeriod = "2026-ADHOC-1",
+            amount = 750m,
+            dueDate = "2026-04-20"
+        })).StatusCode);
+
+        var tbFinal = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
+        Assert.True(tbFinal.GetProperty("isBalanced").GetBoolean());
+
+        // 10d. Question Papers lifecycle & PDF generation
+        Guid qpGradeId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            qpGradeId = (await db.Enrolments.FirstAsync(e => e.SchoolId == schoolId && e.StudentId == studentAId && e.IsActive)).GradeLevelId;
+        }
+        var qpCreate = await _client.PostAsJsonAsync("/api/v1/question-papers", new
+        {
+            academicYearId = yearId,
+            gradeLevelId = qpGradeId,
+            subjectId,
+            title = "Mid-Term Mathematics",
+            setLabel = "Set A",
+            durationMinutes = 120,
+            maxMarks = 50m,
+            instructions = "Show all steps.",
+            questionsJson = JsonSerializer.Serialize(new[]
+            {
+                new { number = 1, prompt = "Solve 2x + 3 = 11.", marks = 5m, options = new[] { "2", "4", "6", "8" } }
+            })
+        });
+        Assert.Equal(HttpStatusCode.Created, qpCreate.StatusCode);
+        var qpId = (await qpCreate.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        SetBearer(g1Tok);
+        Assert.Equal(0, (await _client.GetFromJsonAsync<JsonElement>("/api/v1/question-papers")).GetArrayLength());
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/question-papers/{qpId}/pdf")).StatusCode);
+
+        SetBearer(adminToken);
+        var staffQpPdf = await _client.GetByteArrayAsync($"/api/v1/question-papers/{qpId}/pdf");
+        Assert.Equal("%PDF-"u8.ToArray(), staffQpPdf[..5]);
+
+        (await _client.PostAsJsonAsync($"/api/v1/question-papers/{qpId}/approve", new { releaseToStudents = true })).EnsureSuccessStatusCode();
+        SetBearer(g1Tok);
+        Assert.Single((await _client.GetFromJsonAsync<JsonElement>("/api/v1/question-papers")).EnumerateArray());
+        var g1QpPdf = await _client.GetByteArrayAsync($"/api/v1/question-papers/{qpId}/pdf");
+        Assert.Equal("%PDF-"u8.ToArray(), g1QpPdf[..5]);
+
+        // 10e. Assessments & Quizzes lifecycle (answer key stripped, server-side auto-grade, teacher override)
+        SetBearer(adminToken);
+        var asmResp = await _client.PostAsJsonAsync("/api/v1/assessments", new
+        {
+            academicYearId = yearId,
+            sectionId = sectionAId,
+            subjectId,
+            title = "Chapter 1 MCQ Quiz",
+            assessmentType = "Quiz",
+            maxScore = 10m,
+            weightagePercent = 10m,
+            questions = new[]
+            {
+                new { number = 1, prompt = "2+2?", options = new[] { "3", "4" }, correctOptionIndex = 1, marks = 5m },
+                new { number = 2, prompt = "3+3?", options = new[] { "5", "6" }, correctOptionIndex = 1, marks = 5m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, asmResp.StatusCode);
+        var asmId = (await asmResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        (await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/publish", new { })).EnsureSuccessStatusCode();
+
+        SetBearer(g1Tok);
+        var g1Asms = await _client.GetFromJsonAsync<JsonElement>("/api/v1/assessments");
+        var quiz = g1Asms.EnumerateArray().First(a => a.GetProperty("id").GetGuid() == asmId);
+        Assert.DoesNotContain("correctOptionIndex", quiz.GetProperty("questionsJson").GetString()!, StringComparison.OrdinalIgnoreCase);
+
+        var submitResp = await _client.PostAsJsonAsync($"/api/v1/assessments/{asmId}/submit", new
+        {
+            studentId = studentAId,
+            answers = new[]
+            {
+                new { number = 1, selectedOptionIndex = 1, textAnswer = (string?)null },
+                new { number = 2, selectedOptionIndex = 0, textAnswer = (string?)null }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, submitResp.StatusCode);
+        var attemptJson = await submitResp.Content.ReadFromJsonAsync<JsonElement>();
+        var attemptId = attemptJson.GetProperty("id").GetGuid();
+        Assert.Equal(5m, attemptJson.GetProperty("autoScore").GetDecimal());
+        Assert.Equal(5m, attemptJson.GetProperty("finalScore").GetDecimal());
+        Assert.Equal("Graded", attemptJson.GetProperty("status").GetString());
+
+        SetBearer(adminToken);
+        var attemptsList = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/assessments/{asmId}/attempts");
+        Assert.Single(attemptsList.EnumerateArray());
+        var overrideResp = await _client.PostAsJsonAsync($"/api/v1/assessments/attempts/{attemptId}/grade", new { finalScore = 7.5m, feedback = "Bonus for step clarity" });
+        overrideResp.EnsureSuccessStatusCode();
+        Assert.Equal(7.5m, (await overrideResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("finalScore").GetDecimal());
     }
 }

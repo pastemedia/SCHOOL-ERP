@@ -51,6 +51,15 @@ public sealed class GlobalExceptionMiddleware
                 "A duplicate or conflicting record already exists.",
                 null);
         }
+        catch (BadHttpRequestException ex)
+        {
+            await WriteErrorAsync(
+                context,
+                ex.StatusCode is >= 400 and < 500 ? ex.StatusCode : StatusCodes.Status400BadRequest,
+                ErrorCodes.ValidationFailed,
+                ex.Message,
+                null);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Unhandled exception on {Method} {Path} (TraceId={TraceId})",

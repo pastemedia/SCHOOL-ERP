@@ -80,7 +80,8 @@ public static class ReferenceDataSeeder
             ("receipt", "RCP-", 5, true),
             ("journal", "JRN-", 6, true),
             ("tc", "TC-", 4, true),
-            ("payroll", "PAYRUN-", 4, true)
+            ("payroll", "PAYRUN-", 4, true),
+            ("qpaper", "QP-", 5, true)
         };
 
         foreach (var (key, prefix, pad, includeYear) in sequences)

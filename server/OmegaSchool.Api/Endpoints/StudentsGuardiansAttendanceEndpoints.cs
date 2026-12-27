@@ -44,7 +44,7 @@ public static class StudentsGuardiansAttendanceEndpoints
         api.MapGet("/students", async (
             string? search,
             Guid? sectionId,
-            int pageSize,
+            int? pageSize,
             Guid? cursor,
             ICurrentUserContext current,
             IResourceAuthorizationService authz,
@@ -69,7 +69,8 @@ public static class StudentsGuardiansAttendanceEndpoints
             }
 
             if (cursor is not null) q = q.Where(s => s.Id.CompareTo(cursor.Value) > 0);
-            var take = pageSize <= 0 ? 50 : Math.Min(pageSize, 200);
+            var requested = pageSize ?? 50;
+            var take = requested <= 0 ? 50 : Math.Min(requested, 200);
             var items = await q.OrderBy(s => s.Id).Take(take + 1).Select(s => new
             {
                 s.Id,

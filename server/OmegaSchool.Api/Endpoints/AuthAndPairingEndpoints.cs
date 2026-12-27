@@ -162,6 +162,17 @@ public static class AuthAndPairingEndpoints
 
             var expectedToken = Environment.GetEnvironmentVariable("OMEGA_BOOTSTRAP_TOKEN")
                 ?? config["Omega:BootstrapToken"];
+            if (string.IsNullOrWhiteSpace(expectedToken))
+            {
+                var dataDir = Environment.GetEnvironmentVariable("OMEGA_DATA_DIR")
+                    ?? config["Omega:DataDir"]
+                    ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Omega", "SchoolERP");
+                var tokenFile = Path.Combine(dataDir, "config", "bootstrap.token");
+                if (File.Exists(tokenFile))
+                {
+                    expectedToken = File.ReadAllText(tokenFile).Trim();
+                }
+            }
             if (string.IsNullOrWhiteSpace(expectedToken) || !string.Equals(req.BootstrapToken, expectedToken, StringComparison.Ordinal))
             {
                 throw DomainException.Forbidden("Invalid or missing bootstrap token.");

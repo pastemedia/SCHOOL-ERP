@@ -242,4 +242,38 @@ public sealed class DomainAndSecurityUnitTests
         var upgrade = new UpdateManifest("1.1.0", "1.0.0", "stable", "p.zip", validSha, true, DateTimeOffset.UtcNow);
         Assert.True(UpdateManifestValidator.Validate(upgrade, "1.0.0").Valid);
     }
+
+    [Fact]
+    public void AssessmentScorer_AutoScoresMcq_And_ValidatesGradeBounds()
+    {
+        var questions = new[]
+        {
+            new OmegaSchool.Domain.Exams.AssessmentQuestionItem(1, "2+2?", ["3", "4"], 1, 5m),
+            new OmegaSchool.Domain.Exams.AssessmentQuestionItem(2, "3+3?", ["5", "6"], 1, 5m)
+        };
+        var answers = new[]
+        {
+            new OmegaSchool.Domain.Exams.AssessmentAnswerItem(1, 1, null),
+            new OmegaSchool.Domain.Exams.AssessmentAnswerItem(2, 0, null)
+        };
+
+        var (autoScore, allAuto) = OmegaSchool.Domain.Exams.AssessmentScorer.ScoreMcq(questions, answers, 10m);
+        Assert.True(allAuto);
+        Assert.Equal(5m, autoScore);
+
+        var mixed = new[]
+        {
+            new OmegaSchool.Domain.Exams.AssessmentQuestionItem(1, "2+2?", ["3", "4"], 1, 5m),
+            new OmegaSchool.Domain.Exams.AssessmentQuestionItem(2, "Explain gravity.", null, null, 5m)
+        };
+        var (mixedScore, mixedAll) = OmegaSchool.Domain.Exams.AssessmentScorer.ScoreMcq(mixed, answers, 10m);
+        Assert.False(mixedAll);
+        Assert.Equal(5m, mixedScore);
+
+        var attempt = new OmegaSchool.Domain.Exams.AssessmentAttempt();
+        Assert.Throws<DomainException>(() => attempt.ApplyGrade(12m, 10m, "Too high", Guid.NewGuid()));
+        attempt.ApplyGrade(8.5m, 10m, "Good effort", Guid.NewGuid());
+        Assert.Equal(8.5m, attempt.FinalScore);
+        Assert.Equal("Graded", attempt.Status);
+    }
 }
