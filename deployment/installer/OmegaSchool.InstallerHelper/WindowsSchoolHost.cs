@@ -16,10 +16,18 @@ internal static class WindowsSchoolHost
 
     private static void Run(string executable, params string[] args)
     {
-        var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in args) info.ArgumentList.Add(argument);
         using var process = Process.Start(info) ?? throw new IOException($"Cannot start {executable}");
-        if (!process.WaitForExit(120000)) throw new System.TimeoutException(Path.GetFileName(executable));
+        var output = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(120000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new System.TimeoutException(Path.GetFileName(executable));
+        }
+        Console.WriteLine(output.GetAwaiter().GetResult());
+        Console.Error.WriteLine(errors.GetAwaiter().GetResult());
         if (process.ExitCode != 0) throw new IOException($"{Path.GetFileName(executable)} failed ({process.ExitCode}).");
     }
 
@@ -105,14 +113,24 @@ internal static class WindowsSchoolHost
         {
             var admin = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             File.WriteAllText(adminFile, Protect(admin));
+            // initdb drops the Administrators group from its token. Grant only
+            // the invoking identity temporary access to the empty cluster.
+            using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+            var installer = "*" + identity.User!.Value;
+            Run(Tool("icacls"), db, "/grant", installer + ":(OI)(CI)M");
             var passwordFile = Path.Combine(data, "staging", Path.GetRandomFileName());
             try
             {
                 File.WriteAllText(passwordFile, admin);
+                Run(Tool("icacls"), passwordFile, "/grant", installer + ":R");
                 Run(Path.Combine(bin, "initdb.exe"), "-D", db, "-U", "postgres", "--encoding=UTF8",
                     "--locale=C", "--auth=scram-sha-256", "--pwfile=" + passwordFile);
             }
-            finally { File.Delete(passwordFile); }
+            finally
+            {
+                File.Delete(passwordFile);
+                if (Directory.Exists(db)) Run(Tool("icacls"), db, "/remove:g", installer);
+            }
             File.WriteAllText(Path.Combine(db, "postgresql.conf"), DedicatedPostgresConfigBuilder.BuildPostgresqlConf(54832));
             File.WriteAllText(Path.Combine(db, "pg_hba.conf"), DedicatedPostgresConfigBuilder.BuildPgHbaConf());
             var appPassword = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
