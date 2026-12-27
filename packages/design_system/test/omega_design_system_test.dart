@@ -78,4 +78,71 @@ void main() {
     await tester.pumpAndSettle();
     expect(tapped, 6);
   });
+
+  test('friendlyErrorMessage translates technical errors into plain English', () {
+    expect(friendlyErrorMessage('SocketException: Connection refused'), contains('Cannot reach the school server'));
+    expect(friendlyErrorMessage('TimeoutException after 0:00:10'), contains('took too long'));
+    expect(friendlyErrorMessage('OmegaApiException(401, Unauthorized): bad token'), contains('Incorrect email or password'));
+    expect(friendlyErrorMessage('OmegaApiException(403, Forbidden): denied'), contains('does not have permission'));
+    expect(friendlyErrorMessage('FiscalPeriodLocked'), contains('accounting period is locked'));
+    expect(friendlyErrorMessage('SessionLocked'), contains('attendance register is locked'));
+    expect(friendlyErrorMessage('OmegaApiException(422, ValidationFailed): Amount exceeds balance.'), 'Amount exceeds balance.');
+  });
+
+  testWidgets('OmegaFeedbackBanner dismisses and OmegaEmptyState triggers action', (tester) async {
+    var dismissed = false;
+    var actionTapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              OmegaFeedbackBanner(
+                message: 'Saved receipt successfully.',
+                onDismiss: () => dismissed = true,
+              ),
+              OmegaEmptyState(
+                icon: Icons.people_outline,
+                title: 'No students yet',
+                subtitle: 'Add your first student.',
+                actionLabel: 'Add Student',
+                onAction: () => actionTapped = true,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.tap(find.text('Add Student'));
+    expect(dismissed, isTrue);
+    expect(actionTapped, isTrue);
+  });
+
+  testWidgets('OmegaShellScaffold scrolls 15 NavigationRail items cleanly at 1280x720', (tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final items = List.generate(
+      15,
+      (i) => OmegaNavItem(label: 'Module $i', icon: Icons.dashboard_outlined, route: '/m$i'),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: OmegaShellScaffold(
+          schoolName: 'Test School',
+          academicYear: '2026-27',
+          navItems: items,
+          selectedIndex: 0,
+          onDestinationSelected: (_) {},
+          body: const Center(child: Text('Body')),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }
+
