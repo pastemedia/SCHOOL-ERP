@@ -37,11 +37,13 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
   if (lower.contains('teacher') && !lower.contains('schooladmin') && !lower.contains('principal')) {
     return [
       OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+      OmegaNavItem(label: l10n.t('students'), icon: Icons.people_outline, route: '/students'),
       OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
       OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
       OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),
       OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
       OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+      OmegaNavItem(label: l10n.t('myStaffPortal'), icon: Icons.badge_outlined, route: '/staff-self-service'),
     ];
   }
 

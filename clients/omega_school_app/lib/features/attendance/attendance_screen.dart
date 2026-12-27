@@ -9,11 +9,15 @@ class _RosterEntry {
   final String enrolmentId;
   final String studentId;
   final String label;
+  final String? recordId;
+  final bool isLocked;
   String status;
   _RosterEntry({
     required this.enrolmentId,
     required this.studentId,
     required this.label,
+    this.recordId,
+    this.isLocked = false,
     this.status = 'Present',
   });
 }
@@ -90,8 +94,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           );
       final rawRoster = (data['roster'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       final session = data['session'] as Map<String, dynamic>?;
+      final sessionLocked = session?['isLocked'] == true || session?['status']?.toString() == 'Locked';
       final existingRecords = (session?['records'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       final statusByEnrol = <String, String>{};
+      final recordIdByEnrol = <String, String>{};
+      final lockedByEnrol = <String, bool>{};
       for (final rec in existingRecords) {
         final eid = rec['enrolmentId']?.toString() ?? '';
         final rawSt = rec['status'];
@@ -100,6 +107,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         } else if (rawSt != null && _statusToInt.containsKey(rawSt.toString())) {
           statusByEnrol[eid] = rawSt.toString();
         }
+        final rid = rec['id']?.toString();
+        if (rid != null && rid.isNotEmpty) {
+          recordIdByEnrol[eid] = rid;
+        }
+        lockedByEnrol[eid] = sessionLocked || rec['isLocked'] == true;
       }
       if (!mounted) return;
       setState(() {
@@ -113,6 +125,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                 enrolmentId: eid,
                 studentId: sid,
                 label: '$adm • $name',
+                recordId: recordIdByEnrol[eid],
+                isLocked: lockedByEnrol[eid] ?? false,
                 status: statusByEnrol[eid] ?? 'Present',
               );
             })
@@ -123,6 +137,131 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       if (mounted) setState(() => _statusMsg = 'Roster load failed: $e');
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _markAllPresent() {
+    setState(() {
+      for (final r in _roster) {
+        if (!r.isLocked) r.status = 'Present';
+      }
+      _statusMsg = 'Marked all unlocked students Present (save to persist).';
+    });
+  }
+
+  Future<void> _showMonthlySummaryDialog() async {
+    final parts = _dateCtrl.text.trim().split('-');
+    final year = parts.isNotEmpty ? (int.tryParse(parts[0]) ?? DateTime.now().year) : DateTime.now().year;
+    final month = parts.length > 1 ? (int.tryParse(parts[1]) ?? DateTime.now().month) : DateTime.now().month;
+
+    Map<String, dynamic> summary;
+    if (!_isLive || _selectedSectionId == null) {
+      summary = {
+        'year': year,
+        'month': month,
+        'totalRecords': _roster.length * 20,
+        'presentCount': _roster.where((r) => r.status == 'Present').length * 19,
+        'absentCount': _roster.where((r) => r.status == 'Absent').length * 10,
+        'lateCount': _roster.where((r) => r.status == 'Late').length * 5,
+        'excusedCount': _roster.where((r) => r.status == 'Excused').length * 3,
+      };
+    } else {
+      try {
+        summary = await ref.read(appSessionProvider.notifier).client!.getAttendanceMonthlySummary(
+              sectionId: _selectedSectionId!,
+              year: year,
+              month: month,
+            );
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Monthly summary failed: $e');
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Monthly Summary ($year-${month.toString().padLeft(2, '0')})'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: summary.entries
+                .map((e) => Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(e.key, style: const TextStyle(fontWeight: FontWeight.w600)),
+                          Text('${e.value}'),
+                        ],
+                      ),
+                    ))
+                .toList(),
+          ),
+        ),
+        actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+      ),
+    );
+  }
+
+  Future<void> _correctRecordDialog(_RosterEntry entry) async {
+    if (entry.recordId == null) return;
+    String newStatus = entry.status;
+    final reasonCtrl = TextEditingController();
+    String? err;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('Correct Attendance • ${entry.label}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              DropdownButtonFormField<String>(
+                isExpanded: true,
+                initialValue: newStatus,
+                decoration: const InputDecoration(labelText: 'Corrected Status'),
+                items: _statusToInt.keys.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                onChanged: (v) => setModal(() => newStatus = v ?? entry.status),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: reasonCtrl,
+                decoration: InputDecoration(labelText: 'Audit Reason *', errorText: err),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                if (reasonCtrl.text.trim().isEmpty) {
+                  setModal(() => err = 'Audit reason is required.');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text('Apply Correction'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final reason = reasonCtrl.text.trim();
+    reasonCtrl.dispose();
+    if (ok != true || !mounted) return;
+    try {
+      await ref.read(appSessionProvider.notifier).client!.correctAttendance(
+            entry.recordId!,
+            newStatus: _statusToInt[newStatus] ?? 0,
+            reason: reason,
+          );
+      await _loadRoster();
+      if (mounted) setState(() => _statusMsg = 'Corrected attendance for ${entry.label} to $newStatus.');
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Correction failed: $e');
     }
   }
 
@@ -167,6 +306,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         'sessionSlot': _slot,
         'items': itemsPayload,
       });
+      await _loadRoster();
       if (mounted) {
         setState(() => _statusMsg = 'Saved ${res['recordCount'] ?? itemsPayload.length} attendance record(s) atomically to server.');
       }
@@ -180,9 +320,15 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final l10n = AppLocalizations.of(context);
     final session = ref.watch(appSessionProvider);
     final cache = ref.watch(localCacheProvider);
+    final canCorrectLocked = session.hasAnyRole(['SchoolAdmin', 'Principal']);
     final safeSectionId = _sections.any((s) => s['id'].toString() == _selectedSectionId)
         ? _selectedSectionId
         : (_sections.isNotEmpty ? _sections.first['id'].toString() : null);
+
+    final presentCount = _roster.where((r) => r.status == 'Present').length;
+    final absentCount = _roster.where((r) => r.status == 'Absent').length;
+    final lateCount = _roster.where((r) => r.status == 'Late').length;
+    final excusedCount = _roster.where((r) => r.status == 'Excused').length;
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -194,10 +340,26 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(l10n.t('attendance'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-            FilledButton.icon(
-              onPressed: _loading ? null : _submit,
-              icon: Icon(session.isOffline ? Icons.save_outlined : Icons.cloud_upload_outlined),
-              label: Text(session.isOffline ? 'Queue Offline Draft' : 'Save Attendance'),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _loading ? null : _showMonthlySummaryDialog,
+                  icon: const Icon(Icons.calendar_month_outlined, size: 16),
+                  label: const Text('Monthly Summary'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: (_loading || _roster.isEmpty) ? null : _markAllPresent,
+                  icon: const Icon(Icons.done_all, size: 16),
+                  label: const Text('Mark All Present'),
+                ),
+                FilledButton.icon(
+                  onPressed: _loading ? null : _submit,
+                  icon: Icon(session.isOffline ? Icons.save_outlined : Icons.cloud_upload_outlined),
+                  label: Text(session.isOffline ? 'Queue Offline Draft' : 'Save Attendance'),
+                ),
+              ],
             ),
           ],
         ),
@@ -256,6 +418,19 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             ),
           ),
         ),
+        if (_roster.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Present: $presentCount'),
+              StatusIndicatorBadge(level: absentCount > 0 ? OmegaHealthLevel.failed : OmegaHealthLevel.normal, label: 'Absent: $absentCount'),
+              StatusIndicatorBadge(level: lateCount > 0 ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal, label: 'Late: $lateCount'),
+              StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Excused: $excusedCount'),
+            ],
+          ),
+        ],
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
@@ -275,15 +450,31 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                               runSpacing: 6,
                               children: [
                                 Text(entry.label, style: const TextStyle(fontWeight: FontWeight.w500)),
-                                SegmentedButton<String>(
-                                  segments: const [
-                                    ButtonSegment(value: 'Present', label: Text('P')),
-                                    ButtonSegment(value: 'Absent', label: Text('A')),
-                                    ButtonSegment(value: 'Late', label: Text('L')),
-                                    ButtonSegment(value: 'Excused', label: Text('E')),
+                                Wrap(
+                                  spacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    SegmentedButton<String>(
+                                      segments: const [
+                                        ButtonSegment(value: 'Present', label: Text('P')),
+                                        ButtonSegment(value: 'Absent', label: Text('A')),
+                                        ButtonSegment(value: 'Late', label: Text('L')),
+                                        ButtonSegment(value: 'Excused', label: Text('E')),
+                                      ],
+                                      selected: {entry.status},
+                                      onSelectionChanged: entry.isLocked
+                                          ? null
+                                          : (sel) => setState(() => entry.status = sel.first),
+                                    ),
+                                    if (entry.isLocked && canCorrectLocked && entry.recordId != null)
+                                      TextButton.icon(
+                                        onPressed: () => _correctRecordDialog(entry),
+                                        icon: const Icon(Icons.edit_note, size: 16),
+                                        label: const Text('Correct'),
+                                      )
+                                    else if (entry.isLocked)
+                                      const StatusIndicatorBadge(level: OmegaHealthLevel.degraded, label: 'Locked'),
                                   ],
-                                  selected: {entry.status},
-                                  onSelectionChanged: (sel) => setState(() => entry.status = sel.first),
                                 ),
                               ],
                             ),

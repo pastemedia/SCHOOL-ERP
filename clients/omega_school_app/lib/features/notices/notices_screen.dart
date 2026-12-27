@@ -29,6 +29,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
       publishedAtUtc: '2026-12-20',
     ),
   ];
+  List<Map<String, dynamic>> _sections = [];
   String? _statusMsg;
 
   @override
@@ -42,7 +43,16 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) return;
     try {
       final res = await notifier.client!.getNotices();
-      if (mounted) setState(() => _notices = res);
+      List<Map<String, dynamic>> sections = [];
+      try {
+        sections = await notifier.client!.getSections();
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _notices = res;
+          _sections = sections;
+        });
+      }
     } catch (_) {}
   }
 
@@ -50,6 +60,7 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
     final titleCtrl = TextEditingController();
     final bodyCtrl = TextEditingController();
     String priority = 'Normal';
+    String audience = 'School'; // 'School' or section ID
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -64,10 +75,22 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
                 TextField(controller: bodyCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Message')),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
+                  isExpanded: true,
                   initialValue: priority,
                   decoration: const InputDecoration(labelText: 'Priority'),
                   items: ['Normal', 'High'].map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
                   onChanged: (v) => setModal(() => priority = v ?? 'Normal'),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  initialValue: audience,
+                  decoration: const InputDecoration(labelText: 'Audience'),
+                  items: [
+                    const DropdownMenuItem(value: 'School', child: Text('Whole School')),
+                    ..._sections.map((s) => DropdownMenuItem(value: s['id'].toString(), child: Text('Section: ${s['name']}'))),
+                  ],
+                  onChanged: (v) => setModal(() => audience = v ?? 'School'),
                 ),
               ],
             ),
@@ -79,22 +102,36 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
         ),
       ),
     );
-    if (ok != true || !mounted) return;
+    final title = titleCtrl.text.trim();
+    final body = bodyCtrl.text.trim();
+    titleCtrl.dispose();
+    bodyCtrl.dispose();
+    if (ok != true || title.isEmpty || !mounted) return;
+
+    final targetType = audience == 'School' ? 'School' : 'Section';
+    final targetValue = audience == 'School' ? null : audience;
+
     final notifier = ref.read(appSessionProvider.notifier);
     if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
       setState(() {
         _notices = [
-          NoticeDto(id: 'n-${_notices.length + 1}', title: titleCtrl.text.trim(), body: bodyCtrl.text.trim(), priority: priority, publishedAtUtc: 'Today'),
+          NoticeDto(id: 'n-${_notices.length + 1}', title: title, body: body, priority: priority, publishedAtUtc: 'Today'),
           ..._notices,
         ];
-        _statusMsg = 'Notice published with sanitized push outbox (demo).';
+        _statusMsg = 'Notice published ($targetType) with sanitized push outbox (demo).';
       });
       return;
     }
     try {
-      await notifier.client!.createNotice(title: titleCtrl.text.trim(), body: bodyCtrl.text.trim(), priority: priority);
+      await notifier.client!.createNotice(
+        title: title,
+        body: body,
+        priority: priority,
+        targetType: targetType,
+        targetValue: targetValue,
+      );
       await _load();
-      if (mounted) setState(() => _statusMsg = 'Notice published to server.');
+      if (mounted) setState(() => _statusMsg = 'Notice published to server ($targetType).');
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Publish failed: $e');
     }

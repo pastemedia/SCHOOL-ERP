@@ -18,6 +18,7 @@ class AppSessionState {
   final String schoolId;
   final String schoolName;
   final String academicYear;
+  final String userId;
   final String userName;
   final List<String> roles;
   final Locale locale;
@@ -37,6 +38,7 @@ class AppSessionState {
     this.schoolId = '',
     this.schoolName = 'Kangla Valley Public School',
     this.academicYear = '2026-27',
+    this.userId = '',
     this.userName = '',
     this.roles = const [],
     this.locale = const Locale('en'),
@@ -60,6 +62,7 @@ class AppSessionState {
     String? schoolId,
     String? schoolName,
     String? academicYear,
+    String? userId,
     String? userName,
     List<String>? roles,
     Locale? locale,
@@ -79,6 +82,7 @@ class AppSessionState {
         schoolId: schoolId ?? this.schoolId,
         schoolName: schoolName ?? this.schoolName,
         academicYear: academicYear ?? this.academicYear,
+        userId: userId ?? this.userId,
         userName: userName ?? this.userName,
         roles: roles ?? this.roles,
         locale: locale ?? this.locale,
@@ -195,6 +199,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       serverEndpoint: endpoint,
       schoolId: me['schoolId']?.toString() ?? tokens.schoolId ?? '',
       schoolName: me['schoolName']?.toString() ?? 'Omega School',
+      userId: me['userId']?.toString() ?? tokens.userId ?? '',
       userName: me['userName']?.toString() ?? tokens.fullName ?? email,
       roles: roles,
       pendingSyncCount: cache.pendingCount,
@@ -245,6 +250,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       schoolId: tokens.schoolId ?? '',
       schoolName: schoolName.trim(),
       academicYear: academicYearCode.trim(),
+      userId: tokens.userId ?? '',
       userName: adminEmail.trim(),
       roles: ['SchoolAdmin', 'Principal'],
     );

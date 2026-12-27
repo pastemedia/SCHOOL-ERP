@@ -230,4 +230,55 @@ void main() {
     expect((await client.createEmployee({'employeeCode': 'E1'}))['id'], 'ok-1');
     expect((await client.issueLibraryLoan({'copyId': 'c1'}))['id'], 'ok-1');
   });
+
+  test('calls Teacher UAT endpoints (assignedOnly sections, teacher timetable, exam marks, LMS subs, self leave & payslips, attendance correction)', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/sections' ||
+          opts.path == '/api/v1/timetable/slots' ||
+          opts.path == '/api/v1/exams/ex-1/marks' ||
+          opts.path == '/api/v1/lms/assignments/a-1/submissions' ||
+          opts.path == '/api/v1/payroll/payslips/mine') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'item-1', 'status': 'OK'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'id': 'mut-1', 'status': 'Saved'}),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+
+    final secs = await client.getSections(assignedOnly: true);
+    expect(secs.single['id'], 'item-1');
+    expect(adapter.captured.last.queryParameters['assignedOnly'], isTrue);
+
+    final slots = await client.getTimetableSlots(teacherUserId: 'u-teacher');
+    expect(slots.single['id'], 'item-1');
+    expect(adapter.captured.last.queryParameters['teacherUserId'], 'u-teacher');
+
+    final marks = await client.getExamMarks('ex-1', sectionId: 'sec-1', examSubjectId: 'sub-1');
+    expect(marks.single['id'], 'item-1');
+    expect(adapter.captured.last.queryParameters['sectionId'], 'sec-1');
+    expect(adapter.captured.last.queryParameters['examSubjectId'], 'sub-1');
+
+    final subs = await client.getLmsSubmissions('a-1');
+    expect(subs.single['id'], 'item-1');
+
+    final slips = await client.getMyPayslips();
+    expect(slips.single['id'], 'item-1');
+
+    final leave = await client.createStaffLeave({'employeeId': '00000000-0000-0000-0000-000000000000', 'leaveType': 'Casual'});
+    expect(leave['id'], 'mut-1');
+
+    final corrected = await client.correctAttendance('rec-1', newStatus: 3, reason: 'Medical note');
+    expect(corrected['id'], 'mut-1');
+    expect(adapter.captured.last.path, '/api/v1/attendance/rec-1/correct');
+  });
 }

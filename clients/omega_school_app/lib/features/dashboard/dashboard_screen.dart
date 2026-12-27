@@ -16,6 +16,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _studentCount = 482;
   int _noticeCount = 4;
   int _pendingApps = 2;
+  int _assignedSectionsCount = 2;
+  int _myTimetableSlotsCount = 18;
+  int _openAssignmentsCount = 3;
   num _receivablesTotal = 348500;
   String _dbStatus = 'up';
   String _backupStatus = 'verified';
@@ -42,6 +45,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         _studentCount = (summary['activeStudents'] as num?)?.toInt() ?? 0;
         _noticeCount = (summary['activeNotices'] as num?)?.toInt() ?? 0;
         _pendingApps = (summary['pendingApplications'] as num?)?.toInt() ?? 0;
+        _assignedSectionsCount = (summary['assignedSectionsCount'] as num?)?.toInt() ?? 0;
+        _myTimetableSlotsCount = (summary['myTimetableSlotsCount'] as num?)?.toInt() ?? 0;
+        _openAssignmentsCount = (summary['openAssignmentsCount'] as num?)?.toInt() ?? 0;
         _receivablesTotal = (summary['totalReceivables'] as num?) ?? 0;
         _backupStatus = summary['lastBackupVerified'] == true
             ? 'verified'
@@ -67,6 +73,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final session = ref.watch(appSessionProvider);
     final cache = ref.watch(localCacheProvider);
     final l10n = AppLocalizations.of(context);
+    final isTeacherOnly = session.hasAnyRole(['Teacher']) &&
+        !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant', 'Cashier', 'Auditor']);
 
     return ListView(
       padding: const EdgeInsets.all(20),
@@ -83,10 +91,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   : (_dbStatus == 'up' ? OmegaHealthLevel.normal : OmegaHealthLevel.failed),
               label: session.isOffline ? 'Offline Cache Active' : (session.isDemoMode ? 'Demo Workspace' : 'DB: $_dbStatus'),
             ),
-            StatusIndicatorBadge(
-              level: _backupStatus == 'verified' ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
-              label: 'Backup: $_backupStatus',
-            ),
+            if (!isTeacherOnly)
+              StatusIndicatorBadge(
+                level: _backupStatus == 'verified' ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
+                label: 'Backup: $_backupStatus',
+              ),
             OutlinedButton.icon(
               onPressed: _loading ? null : _refreshMetrics,
               icon: const Icon(Icons.refresh, size: 16),
@@ -105,17 +114,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               crossAxisSpacing: 12,
               mainAxisSpacing: 12,
               childAspectRatio: 2.0,
-              children: [
-                _KpiCard(title: 'Active Students', value: '$_studentCount', subtitle: 'Session ${session.academicYear}', icon: Icons.people),
-                _KpiCard(title: 'Pending Admissions', value: '$_pendingApps', subtitle: '$_noticeCount active notice(s)', icon: Icons.how_to_reg_outlined),
-                _KpiCard(title: 'Open Receivables', value: formatInr(_receivablesTotal), subtitle: 'Double-entry INR', icon: Icons.payments),
-                _KpiCard(
-                  title: 'Offline Queue',
-                  value: '${session.pendingSyncCount}',
-                  subtitle: '${session.conflictSyncCount} conflict(s)',
-                  icon: Icons.sync,
-                ),
-              ],
+              children: isTeacherOnly
+                  ? [
+                      _KpiCard(title: 'Assigned Classes', value: '$_assignedSectionsCount', subtitle: 'Session ${session.academicYear}', icon: Icons.class_outlined),
+                      _KpiCard(title: 'My Weekly Periods', value: '$_myTimetableSlotsCount', subtitle: 'Active timetable slots', icon: Icons.schedule_outlined),
+                      _KpiCard(title: 'Open Homework', value: '$_openAssignmentsCount', subtitle: 'Due today or later', icon: Icons.assignment_turned_in_outlined),
+                      _KpiCard(title: 'Active Notices', value: '$_noticeCount', subtitle: '${session.pendingSyncCount} offline draft(s)', icon: Icons.campaign_outlined),
+                    ]
+                  : [
+                      _KpiCard(title: 'Active Students', value: '$_studentCount', subtitle: 'Session ${session.academicYear}', icon: Icons.people),
+                      _KpiCard(title: 'Pending Admissions', value: '$_pendingApps', subtitle: '$_noticeCount active notice(s)', icon: Icons.how_to_reg_outlined),
+                      _KpiCard(title: 'Open Receivables', value: formatInr(_receivablesTotal), subtitle: 'Double-entry INR', icon: Icons.payments),
+                      _KpiCard(
+                        title: 'Offline Queue',
+                        value: '${session.pendingSyncCount}',
+                        subtitle: '${session.conflictSyncCount} conflict(s)',
+                        icon: Icons.sync,
+                      ),
+                    ],
             );
           },
         ),

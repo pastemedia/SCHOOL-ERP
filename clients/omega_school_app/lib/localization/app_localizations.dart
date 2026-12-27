@@ -60,6 +60,7 @@ class AppLocalizations {
       'hrPayroll': 'HR & Payroll',
       'campusOps': 'Campus Ops',
       'homework': 'Homework',
+      'myStaffPortal': 'My Leave & Pay',
     },
     'hi': {
       'appTitle': 'ओमेगा स्कूल ईआरपी',
@@ -87,6 +88,7 @@ class AppLocalizations {
       'hrPayroll': 'स्टाफ एवं वेतन',
       'campusOps': 'परिसर सेवाएँ',
       'homework': 'गृहकार्य',
+      'myStaffPortal': 'मेरा अवकाश व वेतन',
     },
     'mni': {
       'appTitle': 'ওমেগা স্কুল ইআরপি',
@@ -114,6 +116,7 @@ class AppLocalizations {
       'hrPayroll': 'স্টাফ অমসুং পে-রোল',
       'campusOps': 'কেম্পস ওপস',
       'homework': 'হোমৱার্ক',
+      'myStaffPortal': 'ঐগী ছুটি অমসুং তোলোব',
     },
     'mni_Mtei': {
       'appTitle': 'ꯑꯣꯃꯦꯒꯥ ꯁ꯭ꯀꯨꯜ ꯏ.ꯑꯥꯔ.ꯄꯤ.',
@@ -141,6 +144,7 @@ class AppLocalizations {
       'hrPayroll': 'ꯁ꯭ꯇꯥꯐ ꯑꯃꯁꯨꯡ ꯄꯦꯔꯣꯜ',
       'campusOps': 'ꯀꯦꯝꯄꯁ ꯑꯣꯞꯁ',
       'homework': 'ꯍꯣꯝꯋꯥꯔ꯭ꯛ',
+      'myStaffPortal': 'ꯑꯩꯒꯤ ꯂꯤꯚ ꯑꯃꯁꯨꯡ ꯄꯦ',
     },
   };
 

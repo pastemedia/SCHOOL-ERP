@@ -16,6 +16,7 @@ import 'features/onboarding/onboarding_screen.dart';
 import 'features/p1_erp/campus_ops_screen.dart';
 import 'features/p1_erp/hr_payroll_screen.dart';
 import 'features/p1_erp/lms_screen.dart';
+import 'features/p1_erp/staff_self_service_screen.dart';
 import 'features/p1_erp/timetable_events_screen.dart';
 import 'features/parent_portal/parent_portal_screen.dart';
 import 'features/reports/reports_screen.dart';
@@ -83,6 +84,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/exams' => const ExamsScreen(),
       '/timetable' => const TimetableEventsScreen(),
       '/hr-payroll' => const HrPayrollScreen(),
+      '/staff-self-service' => const StaffSelfServiceScreen(),
       '/campus' => const CampusOpsScreen(initialTabIndex: 0),
       '/campus-transport' => const CampusOpsScreen(initialTabIndex: 1),
       '/lms' => const LmsScreen(),

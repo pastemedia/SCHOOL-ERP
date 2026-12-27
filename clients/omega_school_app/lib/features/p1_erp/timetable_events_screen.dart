@@ -41,17 +41,24 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
 
   Future<void> _load() async {
     if (!_isLive) return;
+    final session = ref.read(appSessionProvider);
+    final isAdmin = session.hasAnyRole(['SchoolAdmin', 'Principal']);
+    final isTeacherOnly = session.hasAnyRole(['Teacher']) && !isAdmin;
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
-      final slots = await client.getTimetableSlots();
+      final slots = await client.getTimetableSlots(
+        teacherUserId: (isTeacherOnly && session.userId.isNotEmpty) ? session.userId : null,
+      );
       final events = await client.getSchoolEvents();
       final years = await client.getAcademicYears();
       final sections = await client.getSections();
       final subjects = await client.getSubjects();
       List<Map<String, dynamic>> users = [];
-      try {
-        users = await client.getUsers();
-      } catch (_) {}
+      if (isAdmin) {
+        try {
+          users = await client.getUsers();
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
         _slots = slots;
@@ -275,6 +282,10 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final session = ref.watch(appSessionProvider);
+    final isAdmin = session.hasAnyRole(['SchoolAdmin', 'Principal']);
+    final isTeacherOnly = session.hasAnyRole(['Teacher']) && !isAdmin;
+
     return DefaultTabController(
       length: 2,
       child: Padding(
@@ -288,7 +299,10 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text('Timetable & School Calendar', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-                const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Clash Detection Active'),
+                StatusIndicatorBadge(
+                  level: OmegaHealthLevel.normal,
+                  label: isTeacherOnly ? 'My Teaching Schedule' : 'Clash Detection Active',
+                ),
               ],
             ),
             const SizedBox(height: 10),
@@ -307,11 +321,13 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                 children: [
                   ListView(
                     children: [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton.icon(onPressed: _addSlotDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Slot')),
-                      ),
-                      const SizedBox(height: 8),
+                      if (isAdmin) ...[
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: FilledButton.icon(onPressed: _addSlotDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Slot')),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       ..._slots.map((s) {
                         final day = _dayNames[s['dayOfWeek']] ?? 'Day ${s['dayOfWeek'] ?? s['day']}';
                         return Card(
@@ -326,15 +342,17 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
                   ),
                   ListView(
                     children: [
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          FilledButton.icon(onPressed: _addEventDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Event')),
-                          OutlinedButton.icon(onPressed: _importCsvDialog, icon: const Icon(Icons.upload_file, size: 16), label: const Text('Import Holidays CSV')),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
+                      if (isAdmin) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            FilledButton.icon(onPressed: _addEventDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Event')),
+                            OutlinedButton.icon(onPressed: _importCsvDialog, icon: const Icon(Icons.upload_file, size: 16), label: const Text('Import Holidays CSV')),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       ..._events.map((e) => Card(
                             child: ListTile(
                               leading: Icon(e['isHoliday'] == true ? Icons.beach_access : Icons.event, color: OmegaTheme.secondaryTeal),

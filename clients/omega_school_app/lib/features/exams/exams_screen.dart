@@ -52,6 +52,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     _DraftMarkRow(enrolmentId: 'e4', studentId: 's4', student: 'ADM-2026-00004 • Chingkheinganbi Chanu', isExempt: true),
   ];
   int _revision = 1;
+  int _marksReloadNonce = 0;
   bool _published = false;
   List<String> _publishedRevisionIds = [];
   String? _statusMsg;
@@ -107,21 +108,71 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   Future<void> _loadSectionRoster(String sectionId) async {
     if (!_isLive) return;
     try {
-      final data = await ref.read(appSessionProvider.notifier).client!.getSectionAttendance(sectionId);
+      final client = ref.read(appSessionProvider.notifier).client!;
+      final data = await client.getSectionAttendance(sectionId);
       final roster = (data['roster'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+      final marksByEnrol = <String, Map<String, dynamic>>{};
+      if (_selectedExamId != null && _selectedExamSubjectId != null) {
+        try {
+          final saved = await client.getExamMarks(
+            _selectedExamId!,
+            sectionId: sectionId,
+            examSubjectId: _selectedExamSubjectId,
+          );
+          for (final m in saved) {
+            final eid = m['enrolmentId']?.toString() ?? '';
+            if (eid.isNotEmpty) marksByEnrol[eid] = m;
+          }
+        } catch (_) {}
+      }
       if (!mounted) return;
       setState(() {
-        _rows = roster
-            .map((r) => _DraftMarkRow(
-                  enrolmentId: r['id'].toString(),
-                  studentId: r['studentId'].toString(),
-                  student: '${r['admissionNumber']} • ${r['fullName']}',
-                ))
-            .toList();
+        _rows = roster.map((r) {
+          final eid = r['id'].toString();
+          final existing = marksByEnrol[eid];
+          final isAb = existing?['isAbsent'] == true;
+          final isEx = existing?['isExempt'] == true;
+          final rawScore = existing?['marksObtained'];
+          return _DraftMarkRow(
+            enrolmentId: eid,
+            studentId: r['studentId'].toString(),
+            student: '${r['admissionNumber']} • ${r['fullName']}',
+            score: (isAb || isEx) ? null : (rawScore as num?)?.toDouble(),
+            isAbsent: isAb,
+            isExempt: isEx,
+          );
+        }).toList();
+        _marksReloadNonce++;
       });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Roster load failed: $e');
     }
+  }
+
+  Future<void> _reloadMarksOnly() async {
+    if (!_isLive || _selectedExamId == null || _selectedSectionId == null) return;
+    try {
+      final saved = await ref.read(appSessionProvider.notifier).client!.getExamMarks(
+            _selectedExamId!,
+            sectionId: _selectedSectionId!,
+            examSubjectId: _selectedExamSubjectId,
+          );
+      final byEnrol = <String, Map<String, dynamic>>{
+        for (final m in saved) m['enrolmentId']?.toString() ?? '': m,
+      };
+      if (!mounted) return;
+      setState(() {
+        for (final r in _rows) {
+          final existing = byEnrol[r.enrolmentId];
+          final isAb = existing?['isAbsent'] == true;
+          final isEx = existing?['isExempt'] == true;
+          r.isAbsent = isAb;
+          r.isExempt = isEx;
+          r.score = (isAb || isEx) ? null : (existing?['marksObtained'] as num?)?.toDouble();
+        }
+        _marksReloadNonce++;
+      });
+    } catch (_) {}
   }
 
   Future<void> _createExamDialog() async {
@@ -425,6 +476,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                           _selectedExamSubjectId = subs.isNotEmpty ? subs.first['id'].toString() : null;
                           _published = ex?['status']?.toString() == 'Published';
                         });
+                        _reloadMarksOnly();
                       },
                     ),
                   ),
@@ -436,7 +488,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                       initialValue: safeExamSubId,
                       decoration: const InputDecoration(labelText: 'Subject'),
                       items: examSubs.map((es) => DropdownMenuItem(value: es['id'].toString(), child: Text(_subjectLabel(es), overflow: TextOverflow.ellipsis))).toList(),
-                      onChanged: (v) => setState(() => _selectedExamSubjectId = v),
+                      onChanged: (v) {
+                        setState(() => _selectedExamSubjectId = v);
+                        _reloadMarksOnly();
+                      },
                     ),
                   ),
                 if (_sections.isNotEmpty)
@@ -483,7 +538,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                     SizedBox(
                                       width: 90,
                                       child: TextFormField(
-                                        key: ValueKey('${r.enrolmentId}-${r.isAbsent}-${r.isExempt}'),
+                                        key: ValueKey('${r.enrolmentId}-$_marksReloadNonce-${r.isAbsent}-${r.isExempt}'),
                                         enabled: !r.isAbsent && !r.isExempt,
                                         initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toStringAsFixed(0) ?? ''),
                                         keyboardType: TextInputType.number,

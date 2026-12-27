@@ -226,6 +226,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     String? transferSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     final enrolments = (detail['enrolments'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final links = (detail['guardianLinks'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+    final canManageStudents = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
 
     await showDialog<void>(
       context: context,
@@ -240,8 +241,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text('Status: ${s.status} • Scripts: ${[s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' / ')}'),
+                  if (s.emergencyPhone != null && s.emergencyPhone!.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('Emergency Phone: ${s.emergencyPhone}', style: const TextStyle(fontWeight: FontWeight.w600, color: OmegaTheme.primaryNavy)),
+                  ],
                   const Divider(height: 18),
-                  const Text('Guardians', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const Text('Guardians & Emergency Contacts', style: TextStyle(fontWeight: FontWeight.w700)),
                   if (links.isEmpty) const Text('No linked guardians yet.', style: TextStyle(fontSize: 12)),
                   ...links.map((l) => ListTile(
                         dense: true,
@@ -249,43 +254,45 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                         title: Text(l['guardian']?['fullName']?.toString() ?? 'Guardian'),
                         subtitle: Text('${l['relationship']} • ${l['guardian']?['phone'] ?? ''}'),
                       )),
-                  const SizedBox(height: 8),
-                  TextField(controller: guardianNameCtrl, decoration: const InputDecoration(labelText: 'New Guardian Name')),
-                  const SizedBox(height: 6),
-                  TextField(controller: guardianPhoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: relationship,
-                    decoration: const InputDecoration(labelText: 'Relationship'),
-                    items: ['Parent', 'Mother', 'Father', 'Guardian'].map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
-                    onChanged: (v) => setModal(() => relationship = v ?? 'Parent'),
-                  ),
-                  const SizedBox(height: 6),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: OutlinedButton.icon(
-                      onPressed: () async {
-                        final gName = guardianNameCtrl.text.trim();
-                        if (gName.isEmpty) return;
-                        if (_isLive) {
-                          final client = ref.read(appSessionProvider.notifier).client!;
-                          final g = await client.createGuardian({'fullName': gName, 'phone': guardianPhoneCtrl.text.trim()});
-                          await client.linkGuardian(g['id'].toString(), {
-                            'studentId': s.id,
-                            'relationship': relationship,
-                            'isPrimary': links.isEmpty,
-                            'isEmergencyContact': true,
-                          });
-                        }
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        if (mounted) setState(() => _statusMsg = 'Linked guardian $gName to ${s.admissionNumber}.');
-                      },
-                      icon: const Icon(Icons.link, size: 16),
-                      label: const Text('Link Guardian'),
+                  if (canManageStudents) ...[
+                    const SizedBox(height: 8),
+                    TextField(controller: guardianNameCtrl, decoration: const InputDecoration(labelText: 'New Guardian Name')),
+                    const SizedBox(height: 6),
+                    TextField(controller: guardianPhoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: relationship,
+                      decoration: const InputDecoration(labelText: 'Relationship'),
+                      items: ['Parent', 'Mother', 'Father', 'Guardian'].map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
+                      onChanged: (v) => setModal(() => relationship = v ?? 'Parent'),
                     ),
-                  ),
-                  if (enrolments.isNotEmpty && _sections.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final gName = guardianNameCtrl.text.trim();
+                          if (gName.isEmpty) return;
+                          if (_isLive) {
+                            final client = ref.read(appSessionProvider.notifier).client!;
+                            final g = await client.createGuardian({'fullName': gName, 'phone': guardianPhoneCtrl.text.trim()});
+                            await client.linkGuardian(g['id'].toString(), {
+                              'studentId': s.id,
+                              'relationship': relationship,
+                              'isPrimary': links.isEmpty,
+                              'isEmergencyContact': true,
+                            });
+                          }
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) setState(() => _statusMsg = 'Linked guardian $gName to ${s.admissionNumber}.');
+                        },
+                        icon: const Icon(Icons.link, size: 16),
+                        label: const Text('Link Guardian'),
+                      ),
+                    ),
+                  ],
+                  if (canManageStudents && enrolments.isNotEmpty && _sections.isNotEmpty) ...[
                     const Divider(height: 18),
                     const Text('Transfer Active Section', style: TextStyle(fontWeight: FontWeight.w700)),
                     const SizedBox(height: 6),
@@ -409,6 +416,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canManageStudents = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
     return ListView(
       padding: const EdgeInsets.all(20),
       children: [
@@ -435,7 +443,8 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                     ),
                   ),
                 ),
-                FilledButton.icon(onPressed: _addStudentDialog, icon: const Icon(Icons.person_add), label: const Text('Add Student')),
+                if (canManageStudents)
+                  FilledButton.icon(onPressed: _addStudentDialog, icon: const Icon(Icons.person_add), label: const Text('Add Student')),
               ],
             ),
           ],
@@ -452,7 +461,11 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                       onTap: () => _openStudentProfile(s),
                       leading: const CircleAvatar(child: Icon(Icons.person_outline)),
                       title: Text('${s.admissionNumber} • ${s.fullName}'),
-                      subtitle: Text([s.localScriptName, s.meiteiMayekName].where((x) => x != null && x.isNotEmpty).join(' • ')),
+                      subtitle: Text([
+                        s.localScriptName,
+                        s.meiteiMayekName,
+                        if (s.emergencyPhone != null && s.emergencyPhone!.isNotEmpty) 'Emergency: ${s.emergencyPhone}',
+                      ].where((x) => x != null && x.isNotEmpty).join(' • ')),
                       trailing: Wrap(
                         spacing: 4,
                         children: [
@@ -461,11 +474,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                             icon: const Icon(Icons.badge_outlined),
                             onPressed: () => _downloadIdCard(s),
                           ),
-                          IconButton(
-                            tooltip: 'Withdraw / TC',
-                            icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
-                            onPressed: () => _confirmWithdraw(s),
-                          ),
+                          if (canManageStudents)
+                            IconButton(
+                              tooltip: 'Withdraw / TC',
+                              icon: const Icon(Icons.exit_to_app, color: OmegaTheme.dangerRed),
+                              onPressed: () => _confirmWithdraw(s),
+                            ),
                         ],
                       ),
                     ))

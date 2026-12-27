@@ -132,6 +132,134 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     }
   }
 
+  Future<void> _openSubmissionsDialog(Map<String, dynamic> assignment) async {
+    final assignId = assignment['id']?.toString() ?? '';
+    final maxScore = (assignment['maxScore'] as num?)?.toDouble() ?? 100;
+    final canGrade = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
+
+    List<Map<String, dynamic>> submissions;
+    if (!_isLive) {
+      submissions = [
+        {
+          'id': 'sub-demo-1',
+          'studentName': 'Thoiba Singh (Demo)',
+          'admissionNumber': 'ADM-2026-00001',
+          'responseText': 'Completed Q1 to Q10 in workbook.',
+          'status': 'Submitted',
+          'score': null,
+          'feedback': '',
+        },
+      ];
+    } else {
+      try {
+        submissions = await ref.read(appSessionProvider.notifier).client!.getLmsSubmissions(assignId);
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Failed to load submissions: $e');
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => AlertDialog(
+          title: Text('Submissions • ${assignment['title']}'),
+          content: SizedBox(
+            width: 520,
+            child: submissions.isEmpty
+                ? const Text('No student submissions received yet.')
+                : SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: submissions.map((s) {
+                        final isGraded = s['status']?.toString() == 'Graded';
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          child: ListTile(
+                            title: Text('${s['admissionNumber'] ?? ''} • ${s['studentName'] ?? 'Student'}'),
+                            subtitle: Text(
+                              '${s['responseText'] ?? ''}\n'
+                              '${isGraded ? 'Score: ${s['score']} / $maxScore • ${s['feedback'] ?? ''}' : 'Pending review'}',
+                            ),
+                            isThreeLine: true,
+                            trailing: canGrade
+                                ? OutlinedButton(
+                                    onPressed: () async {
+                                      final scoreCtrl = TextEditingController(text: s['score']?.toString() ?? '');
+                                      final fbCtrl = TextEditingController(text: s['feedback']?.toString() ?? '');
+                                      final save = await showDialog<bool>(
+                                        context: ctx,
+                                        builder: (gCtx) => AlertDialog(
+                                          title: Text('Grade • ${s['studentName'] ?? ''}'),
+                                          content: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              TextField(
+                                                controller: scoreCtrl,
+                                                keyboardType: TextInputType.number,
+                                                decoration: InputDecoration(labelText: 'Score (Max $maxScore)'),
+                                              ),
+                                              const SizedBox(height: 8),
+                                              TextField(
+                                                controller: fbCtrl,
+                                                maxLines: 2,
+                                                decoration: const InputDecoration(labelText: 'Feedback'),
+                                              ),
+                                            ],
+                                          ),
+                                          actions: [
+                                            TextButton(onPressed: () => Navigator.pop(gCtx, false), child: const Text('Cancel')),
+                                            FilledButton(onPressed: () => Navigator.pop(gCtx, true), child: const Text('Save Grade')),
+                                          ],
+                                        ),
+                                      );
+                                      final parsedScore = double.tryParse(scoreCtrl.text.trim()) ?? 0;
+                                      final fb = fbCtrl.text.trim();
+                                      scoreCtrl.dispose();
+                                      fbCtrl.dispose();
+                                      if (save != true || !ctx.mounted) return;
+                                      if (!_isLive) {
+                                        setModal(() {
+                                          s['score'] = parsedScore;
+                                          s['feedback'] = fb;
+                                          s['status'] = 'Graded';
+                                        });
+                                        return;
+                                      }
+                                      try {
+                                        await ref.read(appSessionProvider.notifier).client!.gradeLmsSubmission(
+                                              s['id'].toString(),
+                                              {'score': parsedScore, 'feedback': fb},
+                                            );
+                                        setModal(() {
+                                          s['score'] = parsedScore;
+                                          s['feedback'] = fb;
+                                          s['status'] = 'Graded';
+                                        });
+                                        if (mounted) setState(() => _statusMsg = 'Graded submission for ${s['studentName']}.');
+                                      } catch (e) {
+                                        if (mounted) setState(() => _statusMsg = 'Grading failed: $e');
+                                      }
+                                    },
+                                    child: Text(isGraded ? 'Update Grade' : 'Grade'),
+                                  )
+                                : StatusIndicatorBadge(
+                                    level: isGraded ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
+                                    label: isGraded ? 'Graded' : 'Submitted',
+                                  ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+          ),
+          actions: [FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final canCreate = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'Teacher']);
@@ -160,9 +288,10 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         const SizedBox(height: 12),
         ..._assignments.map((a) => Card(
               child: ListTile(
+                onTap: () => _openSubmissionsDialog(a),
                 leading: const Icon(Icons.assignment_turned_in_outlined, color: OmegaTheme.primaryNavy),
                 title: Text('${a['title']}'),
-                subtitle: Text('Due: ${a['dueDate'] ?? '-'} • Max Score: ${a['maxScore'] ?? '-'}'),
+                subtitle: Text('Due: ${a['dueDate'] ?? '-'} • Max Score: ${a['maxScore'] ?? '-'} • Tap to view submissions'),
                 trailing: const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Open'),
               ),
             )),
