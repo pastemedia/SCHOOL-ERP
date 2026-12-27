@@ -28,9 +28,20 @@ public static class P1OperationsEndpoints
         var api = app.MapGroup("/api/v1").RequireAuthorization();
 
         // TIM: Timetable with teacher, section, and room clash detection
-        api.MapGet("/timetable/slots", async (Guid? sectionId, Guid? teacherUserId, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        api.MapGet("/timetable/slots", async (Guid? sectionId, Guid? teacherUserId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             var q = db.TimetableSlots.AsNoTracking().Where(s => s.SchoolId == current.SchoolId && s.IsActive);
+            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childSectionIds = await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync();
+                q = q.Where(s => childSectionIds.Contains(s.SectionId));
+            }
             if (sectionId is not null) q = q.Where(s => s.SectionId == sectionId);
             if (teacherUserId is not null) q = q.Where(s => s.TeacherUserId == teacherUserId);
             return Results.Ok(await q.OrderBy(s => s.DayOfWeek).ThenBy(s => s.PeriodNumber).ToListAsync());

@@ -438,13 +438,56 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.File(bytes, "application/pdf", $"IDCard-{student.AdmissionNumber}.pdf");
         });
 
-        // MSG: Notices (sanitized push outbox - zero sensitive student data)
-        api.MapGet("/notices", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.Notices.AsNoTracking().Include(n => n.Audiences)
+        // MSG: Notices (sanitized push outbox - zero sensitive student data; section-scoped for Guardian/Student)
+        api.MapGet("/notices", async (ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            var notices = await db.Notices.AsNoTracking().Include(n => n.Audiences)
                 .Where(n => n.SchoolId == current.SchoolId && n.IsActive)
                 .OrderByDescending(n => n.PublishedAtUtc)
                 .Take(100)
-                .ToListAsync()));
+                .ToListAsync();
+
+            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childSectionStrs = (await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync())
+                    .Select(id => id.ToString().ToLowerInvariant())
+                    .ToHashSet();
+
+                notices = notices.Where(n =>
+                    n.Audiences.Count == 0
+                    || n.Audiences.Any(a =>
+                        string.Equals(a.TargetType, "School", StringComparison.OrdinalIgnoreCase)
+                        || (string.Equals(a.TargetType, "Section", StringComparison.OrdinalIgnoreCase)
+                            && a.TargetValue is not null
+                            && childSectionStrs.Contains(a.TargetValue.Trim().ToLowerInvariant()))))
+                    .ToList();
+            }
+
+            var ackedIds = (await db.NoticeAcknowledgements.AsNoTracking()
+                .Where(a => a.SchoolId == current.SchoolId && a.UserId == current.UserId)
+                .Select(a => a.NoticeId)
+                .ToListAsync())
+                .ToHashSet();
+
+            return Results.Ok(notices.Select(n => new
+            {
+                n.Id,
+                n.Title,
+                n.Body,
+                n.Priority,
+                n.PublishedAtUtc,
+                n.ExpiresAtUtc,
+                n.IsActive,
+                n.Audiences,
+                isAcknowledgedByMe = ackedIds.Contains(n.Id)
+            }).ToList());
+        });
 
         api.MapPost("/notices", async (CreateNoticeRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed, IHubContext<SchoolHub> hub) =>
         {

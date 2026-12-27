@@ -331,9 +331,20 @@ public static class P1CampusAndLmsEndpoints
         });
 
         // LMS: Homework & Assignments
-        api.MapGet("/lms/assignments", async (Guid? sectionId, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        api.MapGet("/lms/assignments", async (Guid? sectionId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             var q = db.Assignments.AsNoTracking().Where(a => a.SchoolId == current.SchoolId);
+            if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                var childSectionIds = await db.Enrolments.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                    .Select(e => e.SectionId)
+                    .Distinct()
+                    .ToListAsync();
+                q = q.Where(a => childSectionIds.Contains(a.SectionId));
+            }
             if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
             return Results.Ok(await q.OrderByDescending(a => a.DueDate).ToListAsync());
         });

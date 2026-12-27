@@ -139,7 +139,7 @@ public static class FeesAndFinanceEndpoints
             return Results.Ok(list);
         });
 
-        // Invoices list (student/guardian scoped)
+        // Invoices list (student/guardian scoped, strictly enforcing CanViewFinance)
         api.MapGet("/fees/invoices", async (Guid? studentId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             if (studentId is not null)
@@ -147,9 +147,35 @@ public static class FeesAndFinanceEndpoints
                 await authz.EnsureCanAccessStudentAsync(studentId.Value, requireFinance: true);
             }
             var allowedStudents = await authz.GetAuthorizedStudentIdsAsync();
+            if (studentId is null
+                && current.IsInRole(RoleNames.Guardian)
+                && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Auditor))
+            {
+                var financeAllowedIds = (await db.StudentGuardians.AsNoTracking()
+                    .Join(db.Guardians.AsNoTracking(), sg => sg.GuardianId, g => g.Id, (sg, g) => new { sg, g })
+                    .Where(x => x.g.SchoolId == current.SchoolId
+                                && x.g.UserId == current.UserId
+                                && !x.sg.IsRevoked
+                                && x.sg.IsVerified
+                                && x.sg.CanViewFinance)
+                    .Select(x => x.sg.StudentId)
+                    .ToListAsync()).ToHashSet();
+
+                if (current.IsInRole(RoleNames.Student))
+                {
+                    var ownIds = await db.Students.AsNoTracking()
+                        .Where(s => s.SchoolId == current.SchoolId && s.UserId == current.UserId)
+                        .Select(s => s.Id)
+                        .ToListAsync();
+                    financeAllowedIds.UnionWith(ownIds);
+                }
+
+                allowedStudents = financeAllowedIds;
+            }
+            var allowedList = allowedStudents.ToList();
             var q = db.Invoices.AsNoTracking()
                 .Include(i => i.Lines)
-                .Where(i => i.SchoolId == current.SchoolId && allowedStudents.Contains(i.StudentId));
+                .Where(i => i.SchoolId == current.SchoolId && allowedList.Contains(i.StudentId));
             if (studentId is not null) q = q.Where(i => i.StudentId == studentId.Value);
             var list = await q.OrderByDescending(i => i.IssueDate).Take(200).ToListAsync();
             return Results.Ok(list.Select(i => new
@@ -158,6 +184,31 @@ public static class FeesAndFinanceEndpoints
                 i.IssueDate, i.DueDate, i.TotalAmount, i.ConcessionAmount, i.PaidAmount,
                 balanceAmount = i.BalanceAmount, i.Status, i.Lines
             }));
+        });
+
+        // Student-scoped payment receipts list (strictly requires finance authorization)
+        api.MapGet("/students/{studentId:guid}/receipts", async (Guid studentId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            await authz.EnsureCanAccessStudentAsync(studentId, requireFinance: true);
+            var receipts = await db.Receipts.AsNoTracking()
+                .Include(r => r.Payment)
+                .Where(r => r.SchoolId == current.SchoolId && r.Payment != null && r.Payment.StudentId == studentId)
+                .OrderByDescending(r => r.IssuedAtUtc)
+                .Take(100)
+                .Select(r => new
+                {
+                    id = r.Id,
+                    paymentId = r.PaymentId,
+                    receiptNumber = r.ReceiptNumber,
+                    amount = r.Payment!.Amount,
+                    method = r.Payment.Method.ToString(),
+                    externalReference = r.Payment.ExternalReference,
+                    issuedAtUtc = r.IssuedAtUtc,
+                    isVoided = r.IsVoided,
+                    printCount = r.PrintCount
+                })
+                .ToListAsync();
+            return Results.Ok(receipts);
         });
 
         // Idempotent invoice run + double-entry DR Receivables / CR Fee Income

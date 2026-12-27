@@ -122,11 +122,11 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
             var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../database/test_fixtures/synthetic_manipur_school.json"));
             await ReferenceDataSeeder.LoadSyntheticManipurFixtureAsync(db, schoolId, yearId, adminId, fixture);
-            sectionAId = (await db.Sections.FirstAsync(s => s.SchoolId == schoolId)).Id;
             subjectId = (await db.Subjects.FirstAsync(s => s.SchoolId == schoolId)).Id;
-            var students = await db.Students.Where(s => s.SchoolId == schoolId).Take(2).ToListAsync();
+            var students = await db.Students.Where(s => s.SchoolId == schoolId).OrderBy(s => s.AdmissionNumber).Take(2).ToListAsync();
             studentAId = students[0].Id;
             studentBId = students[1].Id;
+            sectionAId = (await db.Enrolments.FirstAsync(e => e.SchoolId == schoolId && e.StudentId == studentAId && e.IsActive)).SectionId;
         }
 
         // Update OpenAPI snapshot with P0 + P1 endpoints
@@ -355,5 +355,138 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(1, dash.GetProperty("assignedSectionsCount").GetInt32());
         Assert.True(dash.TryGetProperty("myTimetableSlotsCount", out _));
         Assert.True(dash.TryGetProperty("openAssignmentsCount", out _));
+
+        // 9. Parent/Guardian UAT checks: overview, student attendance & receipts, CanViewFinance fix, scoped LMS/timetable/notices + ack persistence
+        SetBearer(adminToken);
+
+        Guid enrolAId;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var enrA = await db.Enrolments.FirstAsync(e => e.SchoolId == schoolId && e.StudentId == studentAId && e.IsActive);
+            enrolAId = enrA.Id;
+
+            // Ensure studentB has an open invoice so guardian2's [] result proves CanViewFinance filtering
+            var enrB = await db.Enrolments.FirstOrDefaultAsync(e => e.SchoolId == schoolId && e.StudentId == studentBId && e.IsActive);
+            if (enrB is null)
+            {
+                enrB = new OmegaSchool.Domain.Students.Enrolment
+                {
+                    SchoolId = schoolId,
+                    AcademicYearId = yearId,
+                    GradeLevelId = gradeId,
+                    SectionId = extraSectionId,
+                    StudentId = studentBId,
+                    RollNumber = "99",
+                    IsActive = true,
+                    CreatedBy = adminId,
+                    UpdatedBy = adminId
+                };
+                db.Enrolments.Add(enrB);
+                await db.SaveChangesAsync();
+            }
+            db.Invoices.Add(new OmegaSchool.Domain.Fees.Invoice
+            {
+                SchoolId = schoolId,
+                AcademicYearId = yearId,
+                StudentId = studentBId,
+                EnrolmentId = enrB.Id,
+                InvoiceNumber = "INV-TEST-GUARD2",
+                BillingPeriod = "2026-04",
+                IssueDate = new DateOnly(2026, 4, 1),
+                DueDate = new DateOnly(2026, 4, 15),
+                TotalAmount = 1500m,
+                ConcessionAmount = 0m,
+                PaidAmount = 0m,
+                Status = OmegaSchool.Domain.Fees.InvoiceStatus.Issued,
+                CreatedBy = adminId,
+                UpdatedBy = adminId
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Attendance record for studentA in sectionA
+        (await _client.PostAsJsonAsync("/api/v1/attendance/batch", new
+        {
+            academicYearId = yearId,
+            sectionId = sectionAId,
+            sessionDate = "2026-04-12",
+            sessionSlot = "Morning",
+            items = new[] { new { enrolmentId = enrolAId, studentId = studentAId, status = 0 } }
+        })).EnsureSuccessStatusCode();
+
+        // Create Guardian 1 (linked to studentA, CanViewFinance = true)
+        var g1UserResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Guardian One (Demo)", email = "guardian1@p1.test", password = "Password123", roles = new[] { RoleNames.Guardian }
+        });
+        g1UserResp.EnsureSuccessStatusCode();
+        var g1UserId = (await g1UserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var g1Resp = await _client.PostAsJsonAsync("/api/v1/guardians", new { fullName = "Guardian One (Demo)", phone = "9800000001", userId = g1UserId });
+        g1Resp.EnsureSuccessStatusCode();
+        var g1Id = (await g1Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        (await _client.PostAsJsonAsync($"/api/v1/guardians/{g1Id}/links", new { studentId = studentAId, relationship = "Mother", isPrimary = true, canViewAcademic = true, canViewFinance = true })).EnsureSuccessStatusCode();
+
+        // Create Guardian 2 (linked to studentB, CanViewFinance = false)
+        var g2UserResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Guardian Two (Demo)", email = "guardian2@p1.test", password = "Password123", roles = new[] { RoleNames.Guardian }
+        });
+        g2UserResp.EnsureSuccessStatusCode();
+        var g2UserId = (await g2UserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var g2Resp = await _client.PostAsJsonAsync("/api/v1/guardians", new { fullName = "Guardian Two (Demo)", phone = "9800000002", userId = g2UserId });
+        g2Resp.EnsureSuccessStatusCode();
+        var g2Id = (await g2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        (await _client.PostAsJsonAsync($"/api/v1/guardians/{g2Id}/links", new { studentId = studentBId, relationship = "Father", isPrimary = true, canViewAcademic = true, canViewFinance = false })).EnsureSuccessStatusCode();
+
+        // Section-scoped notices, LMS assignment, and timetable slot in extraSectionId
+        var secANoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section A Meeting", body = "Only for A", priority = "High", targetType = "Section", targetValue = sectionAId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var extraNoticeId = (await (await _client.PostAsJsonAsync("/api/v1/notices", new { title = "Section Z Meeting", body = "Only for Z", priority = "Normal", targetType = "Section", targetValue = extraSectionId.ToString() })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var extraAssignId = (await (await _client.PostAsJsonAsync("/api/v1/lms/assignments", new { sectionId = extraSectionId, subjectId, title = "Other Class HW", description = "Hidden", dueDate = "2026-04-25", maxScore = 10m })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var extraSlotId = (await (await _client.PostAsJsonAsync("/api/v1/timetable/slots", new { academicYearId = yearId, sectionId = extraSectionId, subjectId, teacherUserId = Guid.NewGuid(), dayOfWeek = 3, periodNumber = 4, startTime = "11:00:00", endTime = "11:45:00", roomNumber = "R-999" })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // Log in as Guardian 1
+        var g1Login = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "guardian1@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        SetBearer(g1Login.GetProperty("accessToken").GetString()!);
+
+        var overview = await _client.GetFromJsonAsync<JsonElement>("/api/v1/parent/overview");
+        var children = overview.GetProperty("children");
+        Assert.Equal(1, children.GetArrayLength());
+        Assert.Equal(studentAId, children[0].GetProperty("studentId").GetGuid());
+        Assert.True(children[0].GetProperty("canViewFinance").GetBoolean());
+        Assert.True(children[0].GetProperty("attendanceTotal").GetInt32() >= 1);
+
+        var stuAAtt = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/attendance");
+        Assert.True(stuAAtt.GetProperty("records").GetArrayLength() >= 1);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentBId}/attendance")).StatusCode);
+
+        var stuARec = await _client.GetAsync($"/api/v1/students/{studentAId}/receipts");
+        stuARec.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentBId}/receipts")).StatusCode);
+
+        var g1Assigns = await _client.GetFromJsonAsync<JsonElement>("/api/v1/lms/assignments");
+        Assert.Contains(g1Assigns.EnumerateArray(), a => a.GetProperty("id").GetGuid() == assignId);
+        Assert.DoesNotContain(g1Assigns.EnumerateArray(), a => a.GetProperty("id").GetGuid() == extraAssignId);
+
+        var g1Slots = await _client.GetFromJsonAsync<JsonElement>("/api/v1/timetable/slots");
+        Assert.DoesNotContain(g1Slots.EnumerateArray(), s => s.GetProperty("id").GetGuid() == extraSlotId);
+
+        var g1NoticesBefore = await _client.GetFromJsonAsync<JsonElement>("/api/v1/notices");
+        var secANotice = g1NoticesBefore.EnumerateArray().FirstOrDefault(n => n.GetProperty("id").GetGuid() == secANoticeId);
+        Assert.Equal(JsonValueKind.Object, secANotice.ValueKind);
+        Assert.False(secANotice.GetProperty("isAcknowledgedByMe").GetBoolean());
+        Assert.DoesNotContain(g1NoticesBefore.EnumerateArray(), n => n.GetProperty("id").GetGuid() == extraNoticeId);
+
+        (await _client.PostAsJsonAsync($"/api/v1/notices/{secANoticeId}/acknowledge", new { })).EnsureSuccessStatusCode();
+        var g1NoticesAfter = await _client.GetFromJsonAsync<JsonElement>("/api/v1/notices");
+        Assert.True(g1NoticesAfter.EnumerateArray().First(n => n.GetProperty("id").GetGuid() == secANoticeId).GetProperty("isAcknowledgedByMe").GetBoolean());
+
+        // Log in as Guardian 2 (CanViewFinance = false)
+        var g2Login = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "guardian2@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+
+        var g2Invoices = await _client.GetFromJsonAsync<JsonElement>("/api/v1/fees/invoices");
+        Assert.Equal(0, g2Invoices.GetArrayLength());
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentBId}/receipts")).StatusCode);
     }
 }

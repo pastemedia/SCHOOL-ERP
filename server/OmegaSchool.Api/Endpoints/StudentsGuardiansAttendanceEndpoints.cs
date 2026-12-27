@@ -531,5 +531,221 @@ public static class StudentsGuardiansAttendanceEndpoints
                 .ToListAsync();
             return Results.Ok(new { sectionId, year, month, summary = records });
         });
+
+        // Student-scoped attendance history & summary (Guardian / Student / authorized Staff)
+        api.MapGet("/students/{studentId:guid}/attendance", async (
+            Guid studentId,
+            int? year,
+            int? month,
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            await authz.EnsureCanAccessStudentAsync(studentId, requireFinance: false);
+
+            var q = db.AttendanceRecords.AsNoTracking()
+                .Join(
+                    db.AttendanceSessions.AsNoTracking(),
+                    r => r.AttendanceSessionId,
+                    s => s.Id,
+                    (r, s) => new { r, s })
+                .Where(x => x.r.SchoolId == current.SchoolId && x.r.StudentId == studentId);
+
+            if (year is >= 2000 and <= 2100 && month is >= 1 and <= 12)
+            {
+                var start = new DateOnly(year.Value, month.Value, 1);
+                var end = start.AddMonths(1).AddDays(-1);
+                q = q.Where(x => x.s.SessionDate >= start && x.s.SessionDate <= end);
+            }
+
+            var raw = await q
+                .OrderByDescending(x => x.s.SessionDate)
+                .ThenByDescending(x => x.s.SessionSlot)
+                .Take(60)
+                .Select(x => new
+                {
+                    id = x.r.Id,
+                    sessionDate = x.s.SessionDate,
+                    sessionSlot = x.s.SessionSlot,
+                    statusEnum = x.r.Status,
+                    remarks = x.r.Remarks
+                })
+                .ToListAsync();
+
+            var present = raw.Count(x => x.statusEnum == AttendanceStatus.Present);
+            var absent = raw.Count(x => x.statusEnum == AttendanceStatus.Absent);
+            var late = raw.Count(x => x.statusEnum == AttendanceStatus.Late);
+            var excused = raw.Count(x => x.statusEnum == AttendanceStatus.Excused);
+            var total = raw.Count;
+            var pct = total == 0 ? 0m : decimal.Round((present + late) * 100m / total, 1, MidpointRounding.AwayFromZero);
+
+            return Results.Ok(new
+            {
+                studentId,
+                summary = new { total, present, absent, late, excused, attendancePercentage = pct },
+                records = raw.Select(x => new
+                {
+                    x.id,
+                    x.sessionDate,
+                    x.sessionSlot,
+                    status = x.statusEnum.ToString(),
+                    x.remarks
+                }).ToList()
+            });
+        });
+
+        // Unified Parent / Student Portal overview (strictly scoped to verified linked children)
+        api.MapGet("/parent/overview", async (
+            ICurrentUserContext current,
+            IResourceAuthorizationService authz,
+            OmegaSchoolDbContext db) =>
+        {
+            var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+            if (studentIds.Count == 0)
+            {
+                return Results.Ok(new { children = Array.Empty<object>() });
+            }
+
+            var students = await db.Students.AsNoTracking()
+                .Where(s => s.SchoolId == current.SchoolId && studentIds.Contains(s.Id))
+                .OrderBy(s => s.FullName)
+                .ToListAsync();
+
+            var enrolments = await db.Enrolments.AsNoTracking()
+                .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
+                .ToListAsync();
+            var sectionIds = enrolments.Select(e => e.SectionId).Distinct().ToList();
+            var gradeIds = enrolments.Select(e => e.GradeLevelId).Distinct().ToList();
+            var sections = await db.Sections.AsNoTracking()
+                .Where(s => sectionIds.Contains(s.Id))
+                .ToDictionaryAsync(s => s.Id);
+            var grades = await db.GradeLevels.AsNoTracking()
+                .Where(g => gradeIds.Contains(g.Id))
+                .ToDictionaryAsync(g => g.Id);
+
+            var attCounts = await db.AttendanceRecords.AsNoTracking()
+                .Where(r => r.SchoolId == current.SchoolId && studentIds.Contains(r.StudentId))
+                .GroupBy(r => r.StudentId)
+                .Select(g => new
+                {
+                    StudentId = g.Key,
+                    Total = g.Count(),
+                    PresentOrLate = g.Count(x => x.Status == AttendanceStatus.Present || x.Status == AttendanceStatus.Late)
+                })
+                .ToDictionaryAsync(x => x.StudentId);
+
+            var latestResults = await db.ResultRevisions.AsNoTracking()
+                .Where(r => r.SchoolId == current.SchoolId && r.IsCurrent && studentIds.Contains(r.StudentId))
+                .OrderByDescending(r => r.PublishedAtUtc)
+                .ToListAsync();
+            var latestResultByStudent = latestResults
+                .GroupBy(r => r.StudentId)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var loansRaw = await db.LibraryLoans.AsNoTracking()
+                .Where(l => l.SchoolId == current.SchoolId && l.ReturnedAtUtc == null && l.StudentId != null && studentIds.Contains(l.StudentId.Value))
+                .Join(
+                    db.LibraryCopies.AsNoTracking(),
+                    l => l.CopyId,
+                    c => c.Id,
+                    (l, c) => new { l, c })
+                .Join(
+                    db.LibraryTitles.AsNoTracking(),
+                    x => x.c.TitleId,
+                    t => t.Id,
+                    (x, t) => new { StudentId = x.l.StudentId!.Value, title = t.Title, dueDate = x.l.DueDate })
+                .ToListAsync();
+            var loansByStudent = loansRaw.GroupBy(x => x.StudentId).ToDictionary(g => g.Key, g => g.Select(x => new { x.title, x.dueDate }).ToList());
+
+            var transportRaw = await db.TransportAssignments.AsNoTracking()
+                .Where(ta => ta.SchoolId == current.SchoolId && ta.IsActive && studentIds.Contains(ta.StudentId))
+                .Join(
+                    db.TransportRoutes.AsNoTracking(),
+                    ta => ta.RouteId,
+                    r => r.Id,
+                    (ta, r) => new { ta, r })
+                .Join(
+                    db.TransportVehicles.AsNoTracking(),
+                    x => x.ta.VehicleId,
+                    v => v.Id,
+                    (x, v) => new { x.ta.StudentId, routeName = x.r.Name, vehicleRegistration = v.RegistrationNumber })
+                .ToListAsync();
+            var transportByStudent = transportRaw.GroupBy(x => x.StudentId).ToDictionary(g => g.Key, g => g.First());
+
+            var hostelRaw = await db.HostelAllocations.AsNoTracking()
+                .Where(ha => ha.SchoolId == current.SchoolId && ha.IsActive && studentIds.Contains(ha.StudentId))
+                .Join(
+                    db.HostelRooms.AsNoTracking(),
+                    ha => ha.RoomId,
+                    rm => rm.Id,
+                    (ha, rm) => new { ha, rm })
+                .Join(
+                    db.HostelBuildings.AsNoTracking(),
+                    x => x.rm.BuildingId,
+                    b => b.Id,
+                    (x, b) => new { x.ha.StudentId, buildingName = b.Name, roomNumber = x.rm.RoomNumber, bedNumber = x.ha.BedNumber })
+                .ToListAsync();
+            var hostelByStudent = hostelRaw.GroupBy(x => x.StudentId).ToDictionary(g => g.Key, g => g.First());
+
+            var children = new List<object>();
+            foreach (var st in students)
+            {
+                var enr = enrolments.FirstOrDefault(e => e.StudentId == st.Id);
+                var className = "-";
+                if (enr is not null)
+                {
+                    var gName = grades.TryGetValue(enr.GradeLevelId, out var gObj) ? gObj.Name : "";
+                    var sName = sections.TryGetValue(enr.SectionId, out var sObj) ? sObj.Name : "";
+                    className = string.Join(" - ", new[] { gName, sName }.Where(p => !string.IsNullOrWhiteSpace(p)));
+                    if (string.IsNullOrWhiteSpace(className)) className = "-";
+                }
+
+                attCounts.TryGetValue(st.Id, out var att);
+                var attTotal = att?.Total ?? 0;
+                var attPresent = att?.PresentOrLate ?? 0;
+                var attPct = attTotal == 0 ? 0m : decimal.Round(attPresent * 100m / attTotal, 1, MidpointRounding.AwayFromZero);
+
+                var canViewFinance = await authz.CanAccessStudentAsync(st.Id, requireFinance: true);
+                decimal? feeBalanceDue = null;
+                if (canViewFinance)
+                {
+                    feeBalanceDue = await db.Invoices.AsNoTracking()
+                        .Where(i => i.SchoolId == current.SchoolId
+                                    && i.StudentId == st.Id
+                                    && i.Status != OmegaSchool.Domain.Fees.InvoiceStatus.Paid
+                                    && i.Status != OmegaSchool.Domain.Fees.InvoiceStatus.Voided)
+                        .SumAsync(i => (decimal?)(i.TotalAmount - i.ConcessionAmount - i.PaidAmount)) ?? 0m;
+                }
+
+                latestResultByStudent.TryGetValue(st.Id, out var resRev);
+                loansByStudent.TryGetValue(st.Id, out var childLoans);
+                transportByStudent.TryGetValue(st.Id, out var childTransport);
+                hostelByStudent.TryGetValue(st.Id, out var childHostel);
+
+                children.Add(new
+                {
+                    studentId = st.Id,
+                    admissionNumber = st.AdmissionNumber,
+                    fullName = st.FullName,
+                    localScriptName = st.LocalScriptName,
+                    meiteiMayekName = st.MeiteiMayekName,
+                    className,
+                    sectionId = enr?.SectionId,
+                    attendancePercentage = attPct,
+                    attendancePresent = attPresent,
+                    attendanceTotal = attTotal,
+                    canViewFinance,
+                    feeBalanceDue,
+                    latestGrade = resRev?.Grade,
+                    latestPercentage = resRev?.Percentage,
+                    latestRevisionId = resRev?.Id,
+                    activeLibraryLoans = childLoans is null ? Array.Empty<object>() : childLoans.Cast<object>().ToArray(),
+                    transport = childTransport is null ? null : new { childTransport.routeName, childTransport.vehicleRegistration },
+                    hostel = childHostel is null ? null : new { childHostel.buildingName, childHostel.roomNumber, childHostel.bedNumber }
+                });
+            }
+
+            return Results.Ok(new { children });
+        });
     }
 }
