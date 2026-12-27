@@ -1,5 +1,7 @@
 library omega_api_client;
 
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 
@@ -28,6 +30,7 @@ class AuthTokens {
   final String refreshToken;
   final String? userId;
   final String? schoolId;
+  final String? academicYearId;
   final String? fullName;
   final List<String> roles;
 
@@ -36,6 +39,7 @@ class AuthTokens {
     required this.refreshToken,
     this.userId,
     this.schoolId,
+    this.academicYearId,
     this.fullName,
     this.roles = const [],
   });
@@ -43,8 +47,9 @@ class AuthTokens {
   factory AuthTokens.fromJson(Map<String, dynamic> json) => AuthTokens(
         accessToken: json['accessToken'] as String,
         refreshToken: json['refreshToken'] as String,
-        userId: json['userId']?.toString(),
+        userId: (json['userId'] ?? json['adminUserId'])?.toString(),
         schoolId: json['schoolId']?.toString(),
+        academicYearId: json['academicYearId']?.toString(),
         fullName: json['fullName']?.toString(),
         roles: (json['roles'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
       );
@@ -56,6 +61,8 @@ class StudentSummary {
   final String fullName;
   final String? localScriptName;
   final String? meiteiMayekName;
+  final String? rollNumber;
+  final String? emergencyPhone;
   final String status;
   final int rowVersion;
 
@@ -65,6 +72,8 @@ class StudentSummary {
     required this.fullName,
     this.localScriptName,
     this.meiteiMayekName,
+    this.rollNumber,
+    this.emergencyPhone,
     this.status = 'Active',
     this.rowVersion = 1,
   });
@@ -75,6 +84,8 @@ class StudentSummary {
         fullName: json['fullName']?.toString() ?? '',
         localScriptName: json['localScriptName']?.toString(),
         meiteiMayekName: json['meiteiMayekName']?.toString(),
+        rollNumber: json['rollNumber']?.toString(),
+        emergencyPhone: json['emergencyPhone']?.toString(),
         status: json['status']?.toString() ?? 'Active',
         rowVersion: (json['rowVersion'] as num?)?.toInt() ?? 1,
       );
@@ -82,6 +93,7 @@ class StudentSummary {
 
 class InvoiceSummary {
   final String id;
+  final String? studentId;
   final String invoiceNumber;
   final String billingPeriod;
   final num totalAmount;
@@ -92,6 +104,7 @@ class InvoiceSummary {
 
   const InvoiceSummary({
     required this.id,
+    this.studentId,
     required this.invoiceNumber,
     required this.billingPeriod,
     required this.totalAmount,
@@ -103,6 +116,7 @@ class InvoiceSummary {
 
   factory InvoiceSummary.fromJson(Map<String, dynamic> json) => InvoiceSummary(
         id: json['id'].toString(),
+        studentId: json['studentId']?.toString(),
         invoiceNumber: json['invoiceNumber']?.toString() ?? '',
         billingPeriod: json['billingPeriod']?.toString() ?? '',
         totalAmount: (json['totalAmount'] as num?) ?? 0,
@@ -137,6 +151,33 @@ class NoticeDto {
       );
 }
 
+class ReportJobDto {
+  final String id;
+  final String jobType;
+  final String status;
+  final String? resultFileName;
+  final String? resultContentType;
+  final String? errorMessage;
+
+  const ReportJobDto({
+    required this.id,
+    required this.jobType,
+    required this.status,
+    this.resultFileName,
+    this.resultContentType,
+    this.errorMessage,
+  });
+
+  factory ReportJobDto.fromJson(Map<String, dynamic> json) => ReportJobDto(
+        id: (json['id'] ?? json['jobId']).toString(),
+        jobType: json['jobType']?.toString() ?? 'ReportExport',
+        status: json['status']?.toString() ?? 'Queued',
+        resultFileName: json['resultFileName']?.toString(),
+        resultContentType: json['resultContentType']?.toString(),
+        errorMessage: json['errorMessage']?.toString(),
+      );
+}
+
 /// Typed HTTP client for Omega School ERP `/api/v1`.
 class OmegaApiClient {
   final Dio _dio;
@@ -154,7 +195,7 @@ class OmegaApiClient {
             Dio(BaseOptions(
               baseUrl: baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl,
               connectTimeout: const Duration(seconds: 10),
-              receiveTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(seconds: 25),
               headers: {'Accept': 'application/json'},
             )) {
     configurePinnedTlsAdapter(_dio, certPinSha256);
@@ -165,7 +206,8 @@ class OmegaApiClient {
         }
         if ((options.method == 'POST' || options.method == 'PUT') &&
             !options.headers.containsKey('Idempotency-Key') &&
-            !options.path.contains('/auth/')) {
+            !options.path.contains('/auth/') &&
+            !options.path.contains('/bootstrap')) {
           options.headers['Idempotency-Key'] = _uuid.v4();
         }
         handler.next(options);
@@ -196,6 +238,9 @@ class OmegaApiClient {
     _refreshToken = refreshToken;
   }
 
+  String? get accessToken => _accessToken;
+  String? get refreshToken => _refreshToken;
+
   OmegaApiException _mapError(DioException e) {
     final status = e.response?.statusCode ?? 0;
     final data = e.response?.data;
@@ -214,45 +259,71 @@ class OmegaApiClient {
     );
   }
 
-  Future<Map<String, dynamic>> getHealthReady() async {
+  Future<T> _guard<T>(Future<T> Function() fn) async {
     try {
-      final res = await _dio.get<Map<String, dynamic>>('/api/v1/health/ready');
-      return res.data ?? {};
+      return await fn();
     } on DioException catch (e) {
       throw _mapError(e);
     }
   }
 
-  Future<AuthTokens> login(String userNameOrEmail, String password, {String? totpCode, String? deviceId}) async {
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '/api/v1/auth/login',
-        data: {
+  // ---- Health / Bootstrap / Auth ----
+  Future<Map<String, dynamic>> getHealthReady() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/health/ready');
+        return res.data ?? {};
+      });
+
+  Future<AuthTokens> bootstrapSchool({
+    required String bootstrapToken,
+    required String schoolName,
+    required String board,
+    required String city,
+    required String state,
+    required String academicYearCode,
+    required String academicYearStart,
+    required String academicYearEnd,
+    required String defaultLanguage,
+    required String adminFullName,
+    required String adminEmail,
+    required String adminPassword,
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/bootstrap', data: {
+          'bootstrapToken': bootstrapToken,
+          'schoolName': schoolName,
+          'board': board,
+          'city': city,
+          'state': state,
+          'academicYearCode': academicYearCode,
+          'academicYearStart': academicYearStart,
+          'academicYearEnd': academicYearEnd,
+          'defaultLanguage': defaultLanguage,
+          'adminFullName': adminFullName,
+          'adminEmail': adminEmail,
+          'adminPassword': adminPassword,
+        });
+        final tokens = AuthTokens.fromJson(res.data!);
+        setTokens(tokens.accessToken, tokens.refreshToken);
+        return tokens;
+      });
+
+  Future<AuthTokens> login(String userNameOrEmail, String password, {String? totpCode, String? deviceId}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/auth/login', data: {
           'userNameOrEmail': userNameOrEmail,
           'password': password,
           if (totpCode != null && totpCode.isNotEmpty) 'totpCode': totpCode,
           if (deviceId != null && deviceId.isNotEmpty) 'deviceId': deviceId,
-        },
-      );
-      final tokens = AuthTokens.fromJson(res.data!);
-      setTokens(tokens.accessToken, tokens.refreshToken);
-      return tokens;
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+        });
+        final tokens = AuthTokens.fromJson(res.data!);
+        setTokens(tokens.accessToken, tokens.refreshToken);
+        return tokens;
+      });
 
-  Future<AuthTokens> refreshSession(String refreshToken) async {
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '/api/v1/auth/refresh',
-        data: {'refreshToken': refreshToken},
-      );
-      return AuthTokens.fromJson(res.data!);
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  Future<AuthTokens> refreshSession(String refreshToken) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/auth/refresh', data: {'refreshToken': refreshToken});
+        return AuthTokens.fromJson(res.data!);
+      });
 
   Future<void> logout() async {
     if (_refreshToken == null) return;
@@ -263,110 +334,429 @@ class OmegaApiClient {
     }
   }
 
-  Future<Map<String, dynamic>> getMe() async {
-    try {
-      final res = await _dio.get<Map<String, dynamic>>('/api/v1/me');
-      return res.data ?? {};
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  Future<Map<String, dynamic>> getMe() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/me');
+        return res.data ?? {};
+      });
+
+  // ---- Pairing ----
+  Future<Map<String, dynamic>> createPairingToken({String? endpoint, String? suggestedLabel, int validMinutes = 10}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/pairing/tokens', data: {
+          if (endpoint != null && endpoint.isNotEmpty) 'endpoint': endpoint,
+          if (suggestedLabel != null && suggestedLabel.isNotEmpty) 'suggestedLabel': suggestedLabel,
+          'validMinutes': validMinutes,
+        });
+        return res.data ?? {};
+      });
 
   Future<Map<String, dynamic>> redeemPairingToken({
     required String token,
     required String deviceName,
     required String platform,
     String appVersion = '1.0.0',
-  }) async {
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '/api/v1/pairing/redeem',
-        data: {
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/pairing/redeem', data: {
           'token': token,
           'deviceName': deviceName,
           'platform': platform,
           'appVersion': appVersion,
-        },
-      );
-      return res.data ?? {};
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+        });
+        return res.data ?? {};
+      });
 
-  Future<List<StudentSummary>> getStudents({String? search, int pageSize = 50}) async {
-    try {
-      final res = await _dio.get<Map<String, dynamic>>(
-        '/api/v1/students',
-        queryParameters: {
+  Future<List<Map<String, dynamic>>> getPairedDevices() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/pairing/devices');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<void> revokePairedDevice(String id) => _guard(() async {
+        await _dio.post('/api/v1/pairing/devices/$id/revoke');
+      });
+
+  // ---- School Config (SCH) ----
+  Future<Map<String, dynamic>> getSchool() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/school');
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> updateSchool(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.put<Map<String, dynamic>>('/api/v1/school', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getAcademicYears() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/academic-years');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createAcademicYear(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/academic-years', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> archiveAcademicYear(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/academic-years/$id/archive');
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getGradeLevels() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/grade-levels');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createGradeLevel({required String code, required String name, required int sortOrder}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/grade-levels', data: {
+          'code': code,
+          'name': name,
+          'sortOrder': sortOrder,
+        });
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getSections({String? academicYearId}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/sections', queryParameters: {
+          if (academicYearId != null) 'academicYearId': academicYearId,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createSection(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/sections', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getSubjects() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/subjects');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createSubject({required String code, required String name, bool isOptional = false}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/subjects', data: {
+          'code': code,
+          'name': name,
+          'isOptional': isOptional,
+        });
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getUsers() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/users');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createUser({
+    required String fullName,
+    required String email,
+    required String password,
+    required List<String> roles,
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/users', data: {
+          'fullName': fullName,
+          'email': email,
+          'password': password,
+          'roles': roles,
+        });
+        return res.data ?? {};
+      });
+
+  // ---- Admissions (ADM) ----
+  Future<List<Map<String, dynamic>>> getApplications() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/admissions/applications');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createApplication(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/admissions/applications', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> approveApplication(String id, {String? targetSectionId, String? notes}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/admissions/$id/approve', data: {
+          if (targetSectionId != null) 'targetSectionId': targetSectionId,
+          if (notes != null) 'notes': notes,
+        });
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> previewCsvImport(String csvBody) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/admissions/import/preview',
+          data: csvBody,
+          options: Options(contentType: 'text/csv'),
+        );
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> commitCsvImport(String batchId) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/admissions/import/$batchId/commit');
+        return res.data ?? {};
+      });
+
+  // ---- Students & Guardians (STU / GUA) ----
+  Future<List<StudentSummary>> getStudents({String? search, String? sectionId, int pageSize = 50}) =>
+      _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/students', queryParameters: {
           if (search != null && search.isNotEmpty) 'search': search,
+          if (sectionId != null && sectionId.isNotEmpty) 'sectionId': sectionId,
           'pageSize': pageSize,
-        },
-      );
-      final items = res.data?['items'] as List<dynamic>? ?? [];
-      return items.map((e) => StudentSummary.fromJson(e as Map<String, dynamic>)).toList();
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+        });
+        final items = res.data?['items'] as List<dynamic>? ?? [];
+        return items.map((e) => StudentSummary.fromJson(e as Map<String, dynamic>)).toList();
+      });
 
-  Future<List<InvoiceSummary>> getInvoices({String? studentId}) async {
-    try {
-      final res = await _dio.get<List<dynamic>>(
-        '/api/v1/fees/invoices',
-        queryParameters: {if (studentId != null) 'studentId': studentId},
-      );
-      return (res.data ?? []).map((e) => InvoiceSummary.fromJson(e as Map<String, dynamic>)).toList();
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  Future<Map<String, dynamic>> getStudentDetail(String id) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/students/$id');
+        return res.data ?? {};
+      });
 
-  Future<Map<String, dynamic>> getTrialBalance() async {
-    try {
-      final res = await _dio.get<Map<String, dynamic>>('/api/v1/finance/trial-balance');
-      return res.data ?? {};
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  Future<Map<String, dynamic>> createStudent(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/students', data: body);
+        return res.data ?? {};
+      });
 
-  Future<List<NoticeDto>> getNotices() async {
-    try {
-      final res = await _dio.get<List<dynamic>>('/api/v1/notices');
-      return (res.data ?? []).map((e) => NoticeDto.fromJson(e as Map<String, dynamic>)).toList();
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  Future<Map<String, dynamic>> transferEnrolment(String enrolmentId, Map<String, dynamic> body) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/enrolments/$enrolmentId/transfer', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> withdrawStudent(String studentId, {required String withdrawalDate, required String reason}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/students/$studentId/withdraw', data: {
+          'withdrawalDate': withdrawalDate,
+          'reason': reason,
+        });
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> createGuardian(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/guardians', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> linkGuardian(String guardianId, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/guardians/$guardianId/links', data: body);
+        return res.data ?? {};
+      });
+
+  // ---- Attendance (ATT) ----
+  Future<Map<String, dynamic>> getSectionAttendance(String sectionId, {String? date, String sessionSlot = 'Morning'}) =>
+      _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/sections/$sectionId/attendance', queryParameters: {
+          if (date != null) 'date': date,
+          'sessionSlot': sessionSlot,
+        });
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> saveAttendanceBatch(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/attendance/batch', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> getAttendanceMonthlySummary({required String sectionId, required int year, required int month}) =>
+      _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/attendance/monthly-summary', queryParameters: {
+          'sectionId': sectionId,
+          'year': year,
+          'month': month,
+        });
+        return res.data ?? {};
+      });
+
+  // ---- Fees & Finance (FEE / ACC) ----
+  Future<List<Map<String, dynamic>>> getFeeHeads() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/heads');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createFeeHead({required String code, required String name}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/heads', data: {'code': code, 'name': name});
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getFeePlans() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/plans');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createFeePlan(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/plans', data: body);
+        return res.data ?? {};
+      });
+
+  Future<List<InvoiceSummary>> getInvoices({String? studentId}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/invoices', queryParameters: {
+          if (studentId != null) 'studentId': studentId,
+        });
+        return (res.data ?? []).map((e) => InvoiceSummary.fromJson(e as Map<String, dynamic>)).toList();
+      });
+
+  Future<Map<String, dynamic>> runInvoiceBatch(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/fees/invoice-runs', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> recordPayment(Map<String, dynamic> body, {String? idempotencyKey}) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/payments',
+          data: body,
+          options: idempotencyKey == null ? null : Options(headers: {'Idempotency-Key': idempotencyKey}),
+        );
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> reversePayment(String paymentId, String reason) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/payments/$paymentId/reverse', data: {'reason': reason});
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> openCashSession(num openingCash) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/finance/cash-sessions/open', data: {'openingCash': openingCash});
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> closeCashSession(String id, num countedCash, {String? notes}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/finance/cash-sessions/$id/close', data: {
+          'countedCash': countedCash,
+          if (notes != null) 'notes': notes,
+        });
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> getTrialBalance() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/finance/trial-balance');
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getLedger({String? accountId}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/finance/ledger', queryParameters: {
+          if (accountId != null) 'accountId': accountId,
+        });
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  // ---- Exams (EXM) ----
+  Future<List<Map<String, dynamic>>> getGradingSchemes() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/exams/grading-schemes');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getExams() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/exams');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> createExam(Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/exams', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> saveMarks(String examId, Map<String, dynamic> body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/exams/$examId/marks', data: body);
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> publishResults(String examId, {String? correctionReason}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/results/$examId/publish', data: {
+          if (correctionReason != null && correctionReason.isNotEmpty) 'correctionReason': correctionReason,
+        });
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getStudentResults(String studentId) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/students/$studentId/results');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  // ---- Docs & Binary PDFs (DOC) ----
+  Future<List<Map<String, dynamic>>> getTemplates() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/templates');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Uint8List> _downloadBytes(String path) => _guard(() async {
+        final res = await _dio.get<List<int>>(path, options: Options(responseType: ResponseType.bytes));
+        return Uint8List.fromList(res.data ?? []);
+      });
+
+  Future<Uint8List> downloadReceiptPdf(String receiptId) => _downloadBytes('/api/v1/receipts/$receiptId/pdf');
+  Future<Uint8List> downloadReportCardPdf(String revisionId) => _downloadBytes('/api/v1/results/$revisionId/report-card/pdf');
+  Future<Uint8List> downloadIdCardPdf(String studentId) => _downloadBytes('/api/v1/students/$studentId/id-card/pdf');
+
+  // ---- Notices & Reports (MSG / RPT) ----
+  Future<List<NoticeDto>> getNotices() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/notices');
+        return (res.data ?? []).map((e) => NoticeDto.fromJson(e as Map<String, dynamic>)).toList();
+      });
+
+  Future<Map<String, dynamic>> createNotice({
+    required String title,
+    required String body,
+    String priority = 'Normal',
+    String targetType = 'School',
+    String? targetValue,
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/notices', data: {
+          'title': title,
+          'body': body,
+          'priority': priority,
+          'targetType': targetType,
+          if (targetValue != null) 'targetValue': targetValue,
+        });
+        return res.data ?? {};
+      });
+
+  Future<void> acknowledgeNotice(String id) => _guard(() async {
+        await _dio.post('/api/v1/notices/$id/acknowledge');
+      });
+
+  Future<ReportJobDto> queueReportJob({required String reportType, String format = 'csv'}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/reports/jobs', data: {
+          'reportType': reportType,
+          'format': format,
+        });
+        return ReportJobDto.fromJson(res.data ?? {});
+      });
+
+  Future<ReportJobDto> getJobStatus(String jobId) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/jobs/$jobId');
+        return ReportJobDto.fromJson(res.data ?? {});
+      });
+
+  Future<Uint8List> downloadJobResult(String jobId) => _downloadBytes('/api/v1/jobs/$jobId/download');
+
+  // ---- Sync ----
+  Future<Map<String, dynamic>> getSyncBaseline() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/sync/baseline');
+        return res.data ?? {};
+      });
 
   Future<Map<String, dynamic>> syncCommands({
     required String deviceId,
     required List<Map<String, dynamic>> commands,
-  }) async {
-    try {
-      final res = await _dio.post<Map<String, dynamic>>(
-        '/api/v1/sync/commands',
-        data: {'deviceId': deviceId, 'commands': commands},
-      );
-      return res.data ?? {};
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+  }) =>
+      _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/sync/commands', data: {
+          'deviceId': deviceId,
+          'commands': commands,
+        });
+        return res.data ?? {};
+      });
 
-  Future<Map<String, dynamic>> syncChanges({required int cursor, String? scopeHash}) async {
-    try {
-      final res = await _dio.get<Map<String, dynamic>>(
-        '/api/v1/sync/changes',
-        queryParameters: {
+  Future<Map<String, dynamic>> syncChanges({required int cursor, String? scopeHash}) => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/sync/changes', queryParameters: {
           'cursor': cursor,
           if (scopeHash != null) 'scopeHash': scopeHash,
-        },
-      );
-      return res.data ?? {};
-    } on DioException catch (e) {
-      throw _mapError(e);
-    }
-  }
+        });
+        return res.data ?? {};
+      });
 }
