@@ -706,6 +706,19 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  Future<List<Map<String, dynamic>>> getRefunds() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/fees/refunds');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<void> requestRefund(Map<String, dynamic> data) => _guard(() async {
+        await _dio.post('/api/v1/fees/refunds', data: data);
+      });
+
+  Future<void> confirmRefund(String id, String reference) => _guard(() async {
+        await _dio.post('/api/v1/fees/refunds/$id/approve', data: {'reason': reference});
+      });
+
   Future<Map<String, dynamic>> reversePayment(String paymentId, String reason) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/payments/$paymentId/reverse', data: {'reason': reason});
         return res.data ?? {};

@@ -41,6 +41,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         _factory = new WebApplicationFactory<ApiAssemblyMarker>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.ConfigureServices(services => services.AddHttpClient<OmegaSchool.Api.Endpoints.RazorpayOrders>()
+                .ConfigurePrimaryHttpMessageHandler(() => new ProviderFixture()));
             builder.UseSetting("ConnectionStrings:Default", _pg.GetConnectionString());
             builder.UseSetting("Omega:DataDir", _dataDir);
             builder.UseSetting("Omega:BootstrapToken", BootstrapToken);
@@ -828,8 +830,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, order1Resp.StatusCode);
         var order1Json = await order1Resp.Content.ReadFromJsonAsync<JsonElement>();
         var order1ProviderId = order1Json.GetProperty("providerOrderId").GetString()!;
-        Assert.StartsWith("upi://pay?pa=omega.school%40okaxis", order1Json.GetProperty("upiIntentUri").GetString()!);
-        Assert.StartsWith("data:image/png;base64,", order1Json.GetProperty("qrCodeDataUri").GetString()!);
+        Assert.Equal("order_testverified", order1ProviderId);
+        Assert.Equal(JsonValueKind.Null, order1Json.GetProperty("upiIntentUri").ValueKind);
 
         // Signed webhook payload
         var webhookPayload = JsonSerializer.Serialize(new
@@ -843,7 +845,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
                     {
                         id = "pay_rzp_m12_001",
                         order_id = order1ProviderId,
-                        amount = 150000L
+                        currency = "INR", amount = 150000L
                     }
                 }
             }
@@ -881,9 +883,26 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var replayJson = await (await anonClient.SendAsync(replayWhReq)).Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("already_reconciled", replayJson.GetProperty("status").GetString());
 
+        var refundResponse = await _client.PostAsJsonAsync("/api/v1/fees/refunds", new {
+            paymentId = goodWhJson.GetProperty("paymentId").GetGuid(), amount = 1500m, reason = "Course cancelled" });
+        refundResponse.EnsureSuccessStatusCode();
+        var refundId = (await refundResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var postRefund = $"/api/v1/fees/refunds/{refundId}/approve";
+        var confirmation = new { reason = "Test provider confirmation rfnd_001" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
+        (await _client.PostAsJsonAsync(postRefund, confirmation)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        SetBearer(adminToken);
+
         // Manual UTR reconciliation on order 2
+        (await _client.PutAsJsonAsync("/api/v1/fees/gateway-config", new
+        {
+            provider = "UpiIntent", upiVpa = "omega.school@okaxis", isEnabled = true, isLiveMode = false
+        })).EnsureSuccessStatusCode();
         var order2Resp = await _client.PostAsJsonAsync("/api/v1/fees/online-orders", new { studentId = studentAId, invoiceId = inv2Id, provider = "UpiIntent" });
         Assert.Equal(HttpStatusCode.Created, order2Resp.StatusCode);
+        Assert.Contains("data:image/png;base64,", await order2Resp.Content.ReadAsStringAsync());
         var order2Id = (await order2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var recResp = await _client.PostAsJsonAsync($"/api/v1/fees/online-orders/{order2Id}/reconcile", new { externalReference = "UTR-M12-778899" });
         recResp.EnsureSuccessStatusCode();
@@ -1028,6 +1047,22 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         (await _client.PostAsync($"/api/v1/office/students/{studentAId}/graduate", null)).EnsureSuccessStatusCode();
         var alumni = await _client.GetFromJsonAsync<JsonElement>("/api/v1/office/alumni");
         Assert.Contains(alumni.EnumerateArray(), a => a.GetProperty("id").GetGuid() == studentAId);
+    }
+
+    private sealed class ProviderFixture : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("https://api.razorpay.com/v1/orders", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("Basic", request.Headers.Authorization!.Scheme);
+            var data = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+            Assert.Equal(150000, data.GetProperty("amount").GetInt64());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { id = "order_testverified", status = "created", amount = 150000,
+                    currency = "INR", receipt = data.GetProperty("receipt").GetString() })
+            };
+        }
     }
 }
 

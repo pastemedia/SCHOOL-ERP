@@ -88,7 +88,8 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
       ],
       if (tabs.contains(2)) ...[
         load('items', client.getInventoryItems, (v) => _items = v),
-        load('requests', client.getPurchaseRequests, (v) => _purchases = v),
+        load('requests', client.getPurchaseRequests, (v) => _purchases = [for (final item in v) {...item,
+          'status': const {0:'Pending',1:'Approved',2:'Rejected',3:'Received'}[item['status']] ?? item['status']}]),
       ],
       if (tabs.contains(3)) ...[
         load('buildings', client.getHostelBuildings, (v) => _buildings = v),

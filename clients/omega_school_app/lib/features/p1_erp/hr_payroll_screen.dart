@@ -343,7 +343,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                           TextButton.icon(onPressed:_component,icon:const Icon(Icons.add),label:const Text('Add component')),
                       ]),
                       ..._runs.map((r) {
-                      final status = r['status']?.toString() ?? 'Draft';
+                      final status = const {0:'Draft',1:'Posted',2:'Reversed'}[r['status']] ?? r['status']?.toString() ?? 'Unknown';
                       final isPosted = status == 'Posted';
                       return Card(
                         child: Padding(

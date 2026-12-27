@@ -102,6 +102,31 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       session.hasAnyRole(['Guardian', 'Student']) &&
       !session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant', 'Cashier', 'Auditor']);
 
+  List<RecordMap> _refunds = [];
+
+  Future<void> _refund(RecordMap order, {bool confirm = false}) async {
+    var reason = '';
+    final ok = await editWorkflow(context, confirm ? 'Confirm full refund' : 'Request full refund', Icons.undo, [
+      Text("${order['orderNumber']} • ₹${order['amount']} • ${order['providerPaymentId']}"),
+      if (confirm) Text("Request reason: ${order['reason']}"),
+      Text(confirm ? 'Verify the provider has returned the money. Posting voids the receipt and reopens the invoice. No funds are sent.' :
+          'An independent reviewer must verify the external refund before posting.'),
+      requiredValue(confirm ? 'Provider refund reference' : 'Reason', (v) => reason = v),
+    ], action: confirm ? 'Post refund' : 'Request');
+    if (!ok || !mounted) return;
+    final client = ref.read(appSessionProvider.notifier).client!;
+    try {
+      if (confirm) {
+        await client.confirmRefund(order['id'], reason);
+      } else {
+        await client.requestRefund({'paymentId':order['paymentId'],'amount':order['amount'],'reason':reason});
+      }
+      if (mounted) await _loadAll();
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Refund failed: $e');
+    }
+  }
+
   Future<void> _requestConcession() async {
     final student = _students.where((s) => s.id == _selectedStudentId).firstOrNull;
     if (student == null) return;
@@ -181,6 +206,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final plans = await client.getFeePlans();
       final years = await client.getAcademicYears();
       final concessions = await client.getConcessions();
+      final refunds = await client.getRefunds();
       final cashSessions = await client.getCashSessions();
       final periods = await client.getFiscalPeriods();
       List<Map<String, dynamic>> orders = [];
@@ -211,6 +237,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _feeHeads = heads;
         _feePlans = plans;
         _academicYears = years;
+        _refunds = refunds;
         _concessions = concessions;
         _cashSessions = cashSessions;
         _fiscalPeriods = periods;
@@ -817,6 +844,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final merchantCtrl = TextEditingController();
     final vpaCtrl = TextEditingController(text: 'school@upi');
     final payeeCtrl = TextEditingController();
+    final apiKeyCtrl = TextEditingController();
     final secretCtrl = TextEditingController();
     bool enabled = true;
 
@@ -840,13 +868,15 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   onChanged: (v) => setModal(() => provider = v ?? 'Razorpay'),
                 ),
                 const SizedBox(height: 8),
-                TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Merchant / Key ID (optional)')),
+                TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Razorpay test key ID')),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
                 const SizedBox(height: 8),
-                TextField(textInputAction: TextInputAction.next,
+                if (provider == 'Razorpay') TextField(controller:apiKeyCtrl, obscureText:true,
+                  decoration:const InputDecoration(labelText:'Test API secret')),
+                if (provider == 'Razorpay') TextField(textInputAction: TextInputAction.next,
                   controller: secretCtrl,
                   obscureText: true,
                   decoration: const InputDecoration(labelText: 'Webhook Secret (encrypted at rest)'),
@@ -871,6 +901,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final merchant = merchantCtrl.text.trim();
     final vpa = vpaCtrl.text.trim();
     final payee = payeeCtrl.text.trim();
+    final apiSecret = apiKeyCtrl.text.trim();
+    apiKeyCtrl.dispose();
     final secret = secretCtrl.text.trim();
     merchantCtrl.dispose();
     vpaCtrl.dispose();
@@ -887,7 +919,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         if (merchant.isNotEmpty) 'merchantId': merchant,
         if (vpa.isNotEmpty) 'upiVpa': vpa,
         if (payee.isNotEmpty) 'payeeName': payee,
-        if (secret.isNotEmpty) 'webhookSecret': secret,
+        if (provider == 'Razorpay' && apiSecret.isNotEmpty) 'apiSecret': apiSecret,
+        if (provider == 'Razorpay' && secret.isNotEmpty) 'webhookSecret': secret,
         'isEnabled': enabled,
         'isLiveMode': false,
       });
@@ -898,7 +931,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
-  Future<void> _createOnlineOrderDialog({String? studentId, InvoiceSummary? invoice}) async {
+  Future<void> _createOnlineOrderDialog({String? studentId, InvoiceSummary? invoice, String provider = 'UpiIntent'}) async {
     final targetStudent = studentId ?? _selectedStudentId;
     final targetInv = invoice ?? _invoices.where((i) => i.id == _selectedInvoiceId).firstOrNull;
     if (targetStudent == null || targetInv == null) {
@@ -917,7 +950,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       final order = await ref.read(appSessionProvider.notifier).client!.createOnlinePaymentOrder({
         'studentId': targetStudent,
         'invoiceId': targetInv.id,
-        'provider': 'Razorpay',
+        'provider': provider,
         'amount': targetInv.balanceAmount,
       });
       await _loadAll();
@@ -936,7 +969,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                 Text('Invoice: ${order['invoiceNumber'] ?? targetInv.invoiceNumber} • ${formatInr((order['amount'] as num?) ?? targetInv.balanceAmount)}',
                     style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
-                if (qrDataUri != null && qrDataUri.contains(','))
+                if (provider == 'Razorpay')
+                  SelectableText("Test order • ${order['providerOrderId']}\nAwaiting a signed capture from Razorpay.")
+                else if (qrDataUri != null && qrDataUri.contains(','))
                   Image.memory(
                     base64Decode(qrDataUri.split(',').last),
                     width: 180,
@@ -1325,11 +1360,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                         icon: const Icon(Icons.qr_code_2, size: 16),
                                         label: const Text('Generate UPI QR Order'),
                                       ),
+                                      if (_isLive) OutlinedButton.icon(
+                                        onPressed:() => _createOnlineOrderDialog(provider:'Razorpay'),
+                                        icon:const Icon(Icons.science_outlined),label:const Text('Razorpay test order')),
                                     ],
                                   ),
                                 ],
                               ),
                             ),
+                            for (final r in _refunds.where((r) => r['status'] == 0 || r['status'] == 'Pending'))
+                              ModuleRecord(title:Text("Refund request • ${r['orderNumber']} • ₹${r['amount']}"),
+                                subtitle:Text(r['reason'].toString()),
+                                trailing:session.hasAnyRole(['Principal','SchoolAdmin','Accountant']) && session.userId != r['requestedByUserId']
+                                  ? TextButton(onPressed:() => _refund(r,confirm:true),child:const Text('Review')) : null),
                             if (_onlineOrders.isEmpty)
                               const Padding(
                                 padding: EdgeInsets.all(14),
@@ -1345,9 +1388,12 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                       color: isCaptured ? OmegaTheme.secondaryTeal : OmegaTheme.primaryNavy),
                                   title: Text('${o['orderNumber']} • ${formatInr((o['amount'] as num?) ?? 0)}'),
                                   subtitle: Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
-                                  trailing: isCaptured
-                                      ? const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Reconciled')
-                                      : OutlinedButton(
+                                  trailing: o['status'] == 'Refunded' ? const Text('Refunded') : isCaptured
+                                      ? _isLive && session.hasAnyRole(['SchoolAdmin','Principal','Accountant','Cashier']) &&
+                                          !_refunds.any((r) => r['paymentId'] == o['paymentId'])
+                                        ? TextButton(onPressed:() => _refund(o),child:const Text('Request refund'))
+                                        : const Text('Reconciled')
+                                      : o['provider'] == 'Razorpay' ? null : OutlinedButton(
                                           onPressed: () => _reconcileOrderDialog(o),
                                           child: const Text('Reconcile UTR'),
                                         ),
@@ -1444,11 +1490,16 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                   dense: true,
                                   title: Text('${c['reason']}'),
                                   subtitle: Text('Status: ${c['status']}'),
-                                  trailing: c['status'] == 0 || c['status'] == 'Pending'
+                                  trailing: (c['status'] == 0 || c['status'] == 'Pending') &&
+                                      session.hasAnyRole(['SchoolAdmin','Principal','Accountant']) && session.userId != c['requestedByUserId']
                                       ? OutlinedButton(
                                           onPressed: () async {
-                                            await ref.read(appSessionProvider.notifier).client!.approveConcession(c['id'].toString());
-                                            await _loadAll();
+                                            try {
+                                              await ref.read(appSessionProvider.notifier).client!.approveConcession(c['id'].toString());
+                                              if (mounted) await _loadAll();
+                                            } catch (e) {
+                                              if (mounted) setState(() => _statusMsg = 'Approval failed: $e');
+                                            }
                                           },
                                           child: const Text('Approve'),
                                         )
