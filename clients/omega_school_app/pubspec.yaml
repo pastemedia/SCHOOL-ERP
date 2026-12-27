@@ -1,7 +1,7 @@
 name: omega_school_app
 description: Cross-platform adaptive client for Omega School ERP (Windows, Android, iOS, Web)
 publish_to: none
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -22,6 +22,7 @@ dependencies:
   omega_api_client:
     path: ../../packages/generated_dart_client
   file_picker: ^10.3.10
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_test:

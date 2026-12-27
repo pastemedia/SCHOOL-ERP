@@ -2156,6 +2156,29 @@
         }
       }
     },
+    "/api/v1/students/{studentId}/transcript": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "studentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/students/{studentId}/results": {
       "get": {
         "tags": [
@@ -3877,6 +3900,39 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NewCourse"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/lms/courses/{id}/scorm": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostedImport"
               }
             }
           },
@@ -6221,6 +6277,21 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "HostedImport": {
+        "required": [
+          "manifest",
+          "folder"
+        ],
+        "type": "object",
+        "properties": {
+          "manifest": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
           }
         }
       },

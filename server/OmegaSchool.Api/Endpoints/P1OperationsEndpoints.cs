@@ -467,9 +467,17 @@ public static class P1OperationsEndpoints
             authz.EnsureCanApproveFinance();
             await using var tx = await db.Database.BeginTransactionAsync();
 
-            var run = await db.PayrollRuns.FirstOrDefaultAsync(r => r.Id == id && r.SchoolId == current.SchoolId)
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
+            var run = await db.PayrollRuns.Include(r => r.Payslips).FirstOrDefaultAsync(r => r.Id == id && r.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("PayrollRun", id);
             if (run.Status != PayrollRunStatus.Draft) throw DomainException.Conflict($"Payroll run is already {run.Status}.");
+
+            if (run.Payslips.Count == 0 || run.Payslips.Any(p => p.SchoolId != current.SchoolId ||
+                    p.NetPay != Payslip.ComputeNet(p.BasicPay, p.TotalAllowances, p.TotalDeductions)) ||
+                run.TotalNet != run.Payslips.Sum(p => p.NetPay) ||
+                run.TotalDeductions != run.Payslips.Sum(p => p.TotalDeductions) ||
+                run.TotalGross != run.Payslips.Sum(p => p.BasicPay + p.TotalAllowances))
+                throw DomainException.Conflict("Payslips do not reconcile. Review payroll before posting.");
 
             var today = DateOnly.FromDateTime(DateTime.UtcNow);
             var period = await db.FiscalPeriods.Where(p => p.SchoolId == current.SchoolId && p.StartDate <= today && p.EndDate >= today).FirstOrDefaultAsync()

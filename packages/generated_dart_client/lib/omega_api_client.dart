@@ -797,6 +797,11 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  Future<List<Map<String, dynamic>>> transcript(String studentId) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/students/$studentId/transcript');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
   Future<List<Map<String, dynamic>>> getStudentResults(String studentId) => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/students/$studentId/results');
         return (res.data ?? []).cast<Map<String, dynamic>>();
@@ -1084,6 +1089,7 @@ class OmegaApiClient {
       });
 
   Future<Map<String, dynamic>> createCourse(Map<String, dynamic> body) => _saveCourse('courses', body);
+  Future<Map<String, dynamic>> importScorm(String id, Map<String, dynamic> body) => _saveCourse('courses/$id/scorm', body);
   Future<Map<String, dynamic>> addLesson(String id, Map<String, dynamic> body) => _saveCourse('courses/$id/lessons', body);
   Future<Map<String, dynamic>> publishCourse(String id) => _saveCourse('courses/$id/publish');
   Future<Map<String, dynamic>> completeLesson(String id, String studentId) => _saveCourse('lessons/$id/complete/$studentId');

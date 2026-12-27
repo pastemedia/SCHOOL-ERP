@@ -95,6 +95,36 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
   }
 
+  Future<void> _chooseSchool() async {
+    final session=ref.read(appSessionProvider.notifier);
+    final schools=await session.pairedSchools();
+    if(!mounted)return;
+    final endpoint=await showDialog<String>(context:context,builder:(ctx)=>SimpleDialog(
+      title:const Text('Paired schools'),
+      children:[
+        if(schools.isEmpty) const Padding(padding:EdgeInsets.all(20),child:Text('Pair a school using its QR details, then remember this server.')),
+        for(final school in schools) ListTile(title:Text(school),
+          onTap:()=>Navigator.pop(ctx,school),
+          trailing:IconButton(tooltip:'Forget pairing',icon:const Icon(Icons.link_off),onPressed:()async{
+            await session.forgetSchool(school);
+            if(ctx.mounted) Navigator.pop(ctx);
+          })),
+        if(ref.read(appSessionProvider).isPaired)
+          SimpleDialogOption(onPressed:()async{
+            await session.rememberPairing();
+            if(ctx.mounted)Navigator.pop(ctx,ref.read(appSessionProvider).serverEndpoint);
+          },child:const Text('Remember this server on this device')),
+      ]));
+    if(endpoint==null || !mounted)return;
+    await session.selectSchool(endpoint);
+    if(!mounted)return;
+    _endpointCtrl.text=endpoint;
+    _passCtrl.clear();
+    _emailCtrl.clear();
+    _totpCtrl.clear();
+    setState(()=>_statusMessage=null);
+  }
+
   Future<void> _loginLive() async {
     final ep = _endpointCtrl.text.trim();
     final email = _emailCtrl.text.trim();
@@ -301,6 +331,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
                                 children: [
+                                  Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+                                    onPressed:_busy?null:_chooseSchool,icon:const Icon(Icons.domain_outlined),label:const Text('Paired schools'))),
                                   TextField(
                                     controller: _endpointCtrl,
                                     textInputAction: TextInputAction.next,

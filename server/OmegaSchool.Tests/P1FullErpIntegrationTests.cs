@@ -683,6 +683,16 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal("%PDF-"u8.ToArray(), g1QpPdf[..5]);
 
         SetBearer(adminToken);
+        var draft = await _client.PostAsJsonAsync("/api/v1/lms/courses", new { sectionId = sectionAId, subjectId, title = "Hosted course" });
+        draft.EnsureSuccessStatusCode();
+        var draftId = (await draft.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var importUrl = $"/api/v1/lms/courses/{draftId}/scorm";
+        var package = new {
+            manifest = "<manifest><organizations><organization><item identifierref='a'><title>Unit 1</title></item></organization></organizations><resources><resource identifier='a' href='start.html'/></resources></manifest>",
+            folder = "https://example.org/course/"
+        };
+        (await _client.PostAsJsonAsync(importUrl, package)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(importUrl, package)).StatusCode);
         var courseResponse = await _client.PostAsJsonAsync("/api/v1/lms/courses", new { sectionId = sectionAId, subjectId, title = "Foundations" });
         courseResponse.EnsureSuccessStatusCode();
         var courseId = (await courseResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -783,6 +793,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Contains(book.EnumerateArray(), r => r.GetProperty("feedback").GetString() == "Excellent work");
         SetBearer(g2Login.GetProperty("accessToken").GetString()!);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(bookUrl)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/students/{studentAId}/transcript")).StatusCode);
 
         SetBearer(g1Tok);
         using (var homework = new MultipartFormDataContent())
@@ -1029,6 +1040,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
 
         // 11e. CBSE 8-Point & NEP-2020 Holistic Progress Card PDF generation
         var studentAResults = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/results");
+        var transcript = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/students/{studentAId}/transcript");
+        Assert.Equal(studentAResults.GetArrayLength(), transcript.GetArrayLength());
         if (studentAResults.GetArrayLength() > 0)
         {
             var revId = studentAResults[0].GetProperty("id").GetGuid();

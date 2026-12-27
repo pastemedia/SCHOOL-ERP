@@ -245,6 +245,12 @@ void main() {
     expect(find.text('Sign In'), findsWidgets);
     expect(find.text('Pair QR'), findsOneWidget);
     expect(find.text('Bootstrap'), findsOneWidget);
+    await tester.tap(find.text("Paired schools"));
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Pair a school using"),findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.textContaining("Pair a school using"),findsNothing);
 
     for (final locale in AppLocalizations.supportedLocales) {
       container.read(appSessionProvider.notifier).setLocale(locale);

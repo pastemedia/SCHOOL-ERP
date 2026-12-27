@@ -1,3 +1,5 @@
+import 'package:url_launcher/url_launcher.dart';
+import 'transcript.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/files/file_saver.dart';
 import 'dart:convert';
@@ -727,6 +729,29 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
           recordChoice('Subject',_subjects,(r)=>r['name'].toString(),(v)=>data['subjectId']=v),
         ]);
         send = () => api.createCourse(data);
+      case 'Import SCORM':
+        try {
+          final file = (await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['xml'],withData:true))?.files.single;
+          if(file==null || !mounted)return;
+          if(file.size>524288 || file.bytes==null)throw const FormatException();
+          data['manifest']=utf8.decode(file.bytes!);
+        } catch(_) {
+          if(mounted)setState(()=>_statusMsg='Select a UTF-8 imsmanifest.xml file up to 512 KB.');
+          return;
+        }
+        fields.add(const Text('Host the unpacked course on a trusted HTTPS site. Import its default lesson order and links. Learners record completion manually.'));
+        fields.add(requiredValue('Hosted folder URL ending in /',(v)=>data['folder']=v));
+        send=()=>api.importScorm(id,data);
+      case 'Schedule live class':
+        planned=TextEditingController(text:DateTime.now().toIso8601String().substring(0,10));
+        data.addAll({'competency':'Live class','requiresPrevious':false});
+        fields.addAll([
+          requiredValue('Class title',(v)=>data['title']=v),
+          ModuleDateField(controller:planned,label:'Class date'),
+          requiredValue('Start time, time zone and instructions',(v)=>data['content']=v),
+          requiredValue('HTTPS meeting link',(v)=>data['resourceUrl']=v),
+        ]);
+        send=()=>api.addLesson(id,data);
       case 'Add lesson':
         planned = TextEditingController(text:DateTime.now().toIso8601String().substring(0,10));
         data['requiresPrevious'] = true;
@@ -794,6 +819,15 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         children:[
           SelectableText(l['content']?.toString()??''),
           if((l['resourceUrl']??'').toString().isNotEmpty)
+            FilledButton.tonalIcon(icon:const Icon(Icons.open_in_new), label:Text(l['competency']=='Live class'?'Join live class':'Open resource'),
+              onPressed:()async{
+                try {
+                  final link=Uri.parse(l['resourceUrl']);
+                  if(link.scheme=='https' && link.host.isNotEmpty && link.userInfo.isEmpty && await launchUrl(link,mode:LaunchMode.externalApplication))return;
+                } catch(_) {}
+                if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not open link. Copy it to your browser.')));
+              }),
+          if((l['resourceUrl']??'').toString().isNotEmpty)
             OutlinedButton.icon(onPressed:()async{
               await Clipboard.setData(ClipboardData(text:l['resourceUrl'].toString()));
               if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Resource link copied')));
@@ -802,6 +836,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
             FilledButton(onPressed:()=>_courseAction('Mark complete',l),child:const Text('Mark complete')),
         ]),
       if(author) Wrap(spacing:8,children:[
+        if(lessons.isEmpty && course['published']!=true)
+          OutlinedButton(onPressed:()=>_courseAction('Import SCORM',course),child:const Text('Import SCORM')),
+        OutlinedButton(onPressed:()=>_courseAction('Schedule live class',course),child:const Text('Schedule live class')),
         OutlinedButton(onPressed:()=>_courseAction('Add lesson',course),child:const Text('Add lesson')),
         if(course['published']!=true && lessons.isNotEmpty)
           FilledButton(onPressed:()=>_courseAction('Publish course',course),child:const Text('Publish course')),
@@ -950,7 +987,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                           }).toList(),
                   ),
                   _courseList(canCreate),
-                  if (_isLive) _Gradebook(client:ref.read(appSessionProvider.notifier).client!,subjects:_subjects,
+                  if (_isLive) _Gradebook(canExport:session.hasAnyRole(['SchoolAdmin','Principal','Guardian','Student','Auditor']),client:ref.read(appSessionProvider.notifier).client!,subjects:_subjects,
                     family:isParentOrStudent ? _linkedStudents : null)
                   else const Center(child:Text('Connect to a school to review grades.')),
                 ],
@@ -963,7 +1000,8 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   }
 }
 class _Gradebook extends StatefulWidget {
-  const _Gradebook({
+  final bool canExport;
+  const _Gradebook({required this.canExport,
     required this.client,
     required this.subjects,
     required this.family,
@@ -1038,6 +1076,7 @@ class _GradebookState extends State<_Gradebook> {
             ),
           ),
         if (selected != null) ...[
+          if(widget.canExport) OutlinedButton.icon(onPressed:()=>showTranscript(context,widget.client,selected!),icon:const Icon(Icons.school_outlined),label:const Text('Academic transcript')),
           ListTile(
             title: Text(selected!.fullName),
             subtitle: Text(selected!.admissionNumber),

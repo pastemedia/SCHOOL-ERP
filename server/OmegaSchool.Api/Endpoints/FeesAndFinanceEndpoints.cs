@@ -37,6 +37,7 @@ public static class FeesAndFinanceEndpoints
     public static void MapFeesAndFinanceEndpoints(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1").RequireAuthorization();
+        var live = !app.Environment.IsEnvironment("Testing") && app.Configuration.GetValue<bool>("Omega:LivePayments");
         var sandbox = app.Environment.IsEnvironment("Testing") || app.Configuration.GetValue<bool>("Omega:PaymentSandbox");
 
         // Fee heads & plans
@@ -1186,6 +1187,9 @@ public static class FeesAndFinanceEndpoints
             if (provider is not ("Razorpay" or "UpiIntent"))
                 throw DomainException.Validation("Supported providers are 'Razorpay' and 'UpiIntent'.");
 
+            if (provider == "Razorpay" && req.IsEnabled && req.IsLiveMode &&
+                (!live || sandbox || req.MerchantId?.StartsWith("rzp_live_", StringComparison.Ordinal) != true))
+                throw DomainException.Validation("Live payments require an isolated live server and a live key.");
             var cfg = await db.PaymentGatewayConfigs
                 .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider);
             if (cfg is null)
@@ -1200,6 +1204,13 @@ public static class FeesAndFinanceEndpoints
                 db.PaymentGatewayConfigs.Add(cfg);
             }
 
+            if (provider == "Razorpay" && cfg.IsLiveMode != req.IsLiveMode)
+            {
+                if (await db.OnlinePaymentOrders.AnyAsync(o => o.SchoolId == current.SchoolId && o.Provider == "Razorpay"))
+                    throw DomainException.Conflict("Do not mix sandbox and live payment history.");
+                cfg.EncryptedApiSecret = null;
+                cfg.EncryptedWebhookSecret = null;
+            }
             cfg.MerchantId = string.IsNullOrWhiteSpace(req.MerchantId) ? null : req.MerchantId.Trim();
             cfg.UpiVpa = string.IsNullOrWhiteSpace(req.UpiVpa) ? null : req.UpiVpa.Trim();
             cfg.PayeeName = string.IsNullOrWhiteSpace(req.PayeeName) ? null : req.PayeeName.Trim();
@@ -1276,7 +1287,7 @@ public static class FeesAndFinanceEndpoints
                 .FirstOrDefaultAsync(c => c.SchoolId == current.SchoolId && c.Provider == provider && c.IsEnabled);
 
             if (cfg is null) throw DomainException.Validation("Enable this payment provider first.");
-            if (provider == "Razorpay" && !sandbox) throw DomainException.Validation("Test orders require an isolated school with Omega:PaymentSandbox enabled.");
+            if (provider == "Razorpay" && (live == sandbox || cfg.IsLiveMode != live)) throw DomainException.Validation("Enable exactly one matching payment mode on the school server.");
             var upiVpa = provider == "UpiIntent" ? cfg.UpiVpa : null;
             if (provider == "UpiIntent" && string.IsNullOrWhiteSpace(upiVpa))
                 throw DomainException.Validation("Configure the school UPI address first.");
@@ -1320,6 +1331,7 @@ public static class FeesAndFinanceEndpoints
                 order.Id,
                 order.OrderNumber,
                 order.ProviderOrderId,
+                cfg.IsLiveMode,
                 order.Provider,
                 order.StudentId,
                 order.InvoiceId,
@@ -1492,7 +1504,7 @@ public static class FeesAndFinanceEndpoints
 
                 var cfg = await db.PaymentGatewayConfigs.AsNoTracking()
                     .FirstOrDefaultAsync(c => c.SchoolId == order.SchoolId && c.Provider == "Razorpay" && c.IsEnabled);
-                if (!sandbox || cfg is null || cfg.IsLiveMode || string.IsNullOrEmpty(cfg.EncryptedWebhookSecret))
+                if (live == sandbox || cfg is null || cfg.IsLiveMode != live || string.IsNullOrEmpty(cfg.EncryptedWebhookSecret))
                 {
                     return Results.Unauthorized();
                 }

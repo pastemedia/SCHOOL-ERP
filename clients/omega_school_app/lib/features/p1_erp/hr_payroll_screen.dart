@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -256,6 +257,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
   @override
   Widget build(BuildContext context) {
     final isDemo = ref.watch(appSessionProvider).isDemoMode;
+    final session = ref.watch(appSessionProvider);
+    final canPost = !session.roles.contains('Auditor') && session.hasAnyRole(['SchoolAdmin','Principal','Accountant']);
     return ModuleTabs(
       length: 2,
       child: Padding(
@@ -271,7 +274,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                 ModuleHeading('Staff HR & Double-Entry Payroll', icon: Icons.account_balance_wallet_outlined, color: const Color(0xFFAF451C)),
                 StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: isDemo ? 'Payroll Demo' : 'GL Linked'),
                 if (ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin','Principal'])) OutlinedButton.icon(onPressed: _addEmployeeDialog, icon: const Icon(Icons.person_add, size: 16), label: const Text('Add Employee')),
-                FilledButton.icon(onPressed: _createPayrollRunDialog, icon: const Icon(Icons.playlist_add, size: 16), label: const Text('New Payroll Run')),
+                if(canPost) FilledButton.icon(onPressed: _createPayrollRunDialog, icon: const Icon(Icons.playlist_add, size: 16), label: const Text('New Payroll Run')),
               ],
             ),
             const SizedBox(height: 10),
@@ -370,17 +373,37 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                                   Text('Net: ${formatInr((r['totalNet'] as num?) ?? 0)}', style: const TextStyle(fontWeight: FontWeight.w700)),
                                 ],
                               ),
+                              if ((r['payslips'] as List? ?? []).isNotEmpty)
+                                ExpansionTile(title:const Text('Review employee deductions'),
+                                  children:[for(final slip in r['payslips']) ListTile(
+                                    title:Text("${slip['employeeNameSnapshot']} • Net ${formatInr(slip['netPay'])}"),
+                                    subtitle:Text([
+                                      "Basic ${formatInr(slip['basicPay'])} • Deductions ${formatInr(slip['totalDeductions'])}",
+                                      for(final item in jsonDecode(slip['breakdownJson']??'[]'))
+                                        "${item['type']} • ${item['name']}  ${item['amount']}",
+                                    ].join('\n')),
+                                  )]),
                               const SizedBox(height: 10),
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 6,
                                 children: [
-                                  if (!isPosted)
+                                  if (canPost && status=='Draft')
                                     FilledButton.icon(
                                       onPressed: () async {
                                         if (_isLive) {
-                                          await ref.read(appSessionProvider.notifier).client!.postPayrollRun(r['id'].toString());
-                                          await _load();
+                                          if(!await editWorkflow(context,'Post payroll',Icons.publish,[
+                                            Text("Confirm payroll for ${r['payPeriodCode']} after checking statutory deductions and net pay."),
+                                          ],action:'Post to ledger') || !mounted) { return; }
+                                          try {
+                                            await ref.read(appSessionProvider.notifier).client!.postPayrollRun(r['id'].toString());
+                                            if(!mounted)return;
+                                            await _load();
+                                          } catch(e){
+                                            if(mounted)setState(()=>_statusMsg='Posting failed: $e');
+                                            return;
+                                          }
+                                          if(!mounted)return;
                                         }
                                         setState(() => _statusMsg = 'Posted ${r['runNumber']} to GL (DR 5000 / CR 2200 + 2210).');
                                       },
@@ -392,7 +415,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                                     icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
                                     label: const Text('Download Payslip PDF'),
                                   ),
-                                  if (isPosted)
+                                  if (canPost && isPosted)
                                     TextButton.icon(
                                       onPressed: () => _reverseRun(r['id'].toString(), r['runNumber'].toString()),
                                       icon: const Icon(Icons.undo, size: 16, color: OmegaTheme.dangerRed),

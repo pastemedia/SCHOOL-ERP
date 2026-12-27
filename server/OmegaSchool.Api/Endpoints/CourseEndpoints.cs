@@ -11,6 +11,8 @@ public sealed record NewCourse(Guid SectionId, Guid SubjectId, string Title);
 public sealed record NewLesson(string Title, string Content, string Competency, string? ResourceUrl,
     DateOnly? PlannedDate, bool RequiresPrevious = true);
 
+public sealed record HostedImport(string Manifest, string Folder);
+
 public static class CourseEndpoints
 {
     public static void MapCourses(this WebApplication app)
@@ -98,6 +100,26 @@ public static class CourseEndpoints
             db.Courses.Add(course);
             await db.SaveChangesAsync();
             return Results.Created($"/api/v1/lms/courses/{course.Id}", course);
+        });
+
+        api.MapPost("/courses/{id:guid}/scorm", async (Guid id, HostedImport request, ICurrentUserContext user,
+            IResourceAuthorizationService auth, OmegaSchoolDbContext db) =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
+            var course = await Editable(id, user, auth, db);
+            if (course.Published || await db.Lessons.AnyAsync(l => l.CourseId == id))
+                throw DomainException.Conflict("Import into an empty draft course.");
+            var lessons = Application.HostedScorm.Read(request.Manifest, request.Folder);
+            var position = 0;
+            foreach (var (title, url) in lessons)
+                db.Lessons.Add(new Lesson { SchoolId = user.SchoolId, CourseId = id, Position = ++position,
+                    Title = title, Content = "Open the hosted activity and return here to record completion.",
+                    Competency = "SCORM activity", ResourceUrl = url, RequiresPrevious = false,
+                    CreatedBy = user.UserId, UpdatedBy = user.UserId });
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return Results.Ok(new { imported = position });
         });
 
         api.MapPost("/courses/{id:guid}/lessons", async (Guid id, NewLesson req, ICurrentUserContext user,

@@ -316,6 +316,20 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.Ok(new { examId, publishedRevisionIds = published });
         });
 
+        api.MapGet("/students/{studentId:guid}/transcript", async (Guid studentId, ICurrentUserContext current,
+            IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Guardian, RoleNames.Student, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            await authz.EnsureCanAccessStudentAsync(studentId);
+            return Results.Ok(await (from r in db.ResultRevisions.AsNoTracking()
+                join e in db.Exams on r.ExamId equals e.Id
+                where r.SchoolId == current.SchoolId && e.SchoolId == current.SchoolId && r.StudentId == studentId && r.IsCurrent
+                orderby e.StartDate descending, e.Name
+                select new { e.Name, e.StartDate, r.RevisionNumber, r.TotalObtained, r.TotalMaxMarks, r.Percentage,
+                    r.Grade, r.Passed, r.SnapshotJson, r.PublishedAtUtc }).ToListAsync());
+        });
+
         api.MapGet("/students/{studentId:guid}/results", async (Guid studentId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             await authz.EnsureCanAccessStudentAsync(studentId, requireFinance: false);

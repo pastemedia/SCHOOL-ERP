@@ -843,6 +843,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _configureGatewayDialog() async {
     String provider = 'Razorpay';
+    bool livePayments = false;
     final merchantCtrl = TextEditingController();
     final vpaCtrl = TextEditingController(text: 'school@upi');
     final payeeCtrl = TextEditingController();
@@ -870,14 +871,17 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   onChanged: (v) => setModal(() => provider = v ?? 'Razorpay'),
                 ),
                 const SizedBox(height: 8),
-                TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: const InputDecoration(labelText: 'Razorpay test key ID')),
+                if(provider=='Razorpay') ...[
+                  SwitchListTile(title:const Text('Live payments'),subtitle:const Text('Requires a dedicated live server. Never mix test and real payments.'), value:livePayments,onChanged:(v)=>setModal(()=>livePayments=v)),
+                  TextField(textInputAction: TextInputAction.next, controller: merchantCtrl, decoration: InputDecoration(labelText: livePayments?'Razorpay live key ID':'Razorpay test key ID')),
+                ],
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: vpaCtrl, decoration: const InputDecoration(labelText: 'School UPI VPA (e.g. school@okaxis)')),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: payeeCtrl, decoration: const InputDecoration(labelText: 'Payee Display Name')),
                 const SizedBox(height: 8),
                 if (provider == 'Razorpay') TextField(controller:apiKeyCtrl, obscureText:true,
-                  decoration:const InputDecoration(labelText:'Test API secret')),
+                  decoration:const InputDecoration(labelText:'API secret')),
                 if (provider == 'Razorpay') TextField(textInputAction: TextInputAction.next,
                   controller: secretCtrl,
                   obscureText: true,
@@ -924,7 +928,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         if (provider == 'Razorpay' && apiSecret.isNotEmpty) 'apiSecret': apiSecret,
         if (provider == 'Razorpay' && secret.isNotEmpty) 'webhookSecret': secret,
         'isEnabled': enabled,
-        'isLiveMode': false,
+        'isLiveMode': provider=='Razorpay' && livePayments,
       });
       await _loadAll();
       if (mounted) setState(() => _statusMsg = 'Saved $provider gateway configuration (secrets encrypted).');
@@ -972,7 +976,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                     style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 10),
                 if (provider == 'Razorpay')
-                  SelectableText("Test order • ${order['providerOrderId']}\nAwaiting a signed capture from Razorpay.")
+                  SelectableText("${order['isLiveMode']==true?'Live':'Test'} order • ${order['providerOrderId']}\nAwaiting a signed capture from Razorpay.")
                 else if (qrDataUri != null && qrDataUri.contains(','))
                   Image.memory(
                     base64Decode(qrDataUri.split(',').last),
@@ -1364,7 +1368,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                       ),
                                       if (_isLive) OutlinedButton.icon(
                                         onPressed:() => _createOnlineOrderDialog(provider:'Razorpay'),
-                                        icon:const Icon(Icons.science_outlined),label:const Text('Razorpay test order')),
+                                        icon:const Icon(Icons.science_outlined),label:const Text('Razorpay order')),
                                     ],
                                   ),
                                 ],

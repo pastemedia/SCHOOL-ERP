@@ -11,9 +11,9 @@ public sealed class RazorpayOrders(HttpClient client, ISecretProtector protector
 {
     public async Task<string> CreateAsync(PaymentGatewayConfig config, decimal amount, string number, CancellationToken ct)
     {
-        if (config.IsLiveMode || config.MerchantId?.StartsWith("rzp_test_", StringComparison.Ordinal) != true ||
+        if (config.MerchantId?.StartsWith(config.IsLiveMode ? "rzp_live_" : "rzp_test_", StringComparison.Ordinal) != true ||
             string.IsNullOrWhiteSpace(config.EncryptedApiSecret) || string.IsNullOrWhiteSpace(config.EncryptedWebhookSecret))
-            throw DomainException.Validation("Configure a Razorpay test key, API secret and webhook secret.");
+            throw DomainException.Validation("Configure a matching Razorpay key, API secret and webhook secret.");
         var credentials = $"{config.MerchantId}:{protector.Unprotect(config.EncryptedApiSecret)}";
         using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.razorpay.com/v1/orders");
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(credentials)));

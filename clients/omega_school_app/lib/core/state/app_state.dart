@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
@@ -137,6 +138,44 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     );
   }
 
+  static const _profilesKey = 'paired_servers_v1';
+
+  Future<Map<String, dynamic>> _profiles() async {
+    final saved = await vault.read(_profilesKey);
+    return saved == null ? {} : jsonDecode(saved) as Map<String, dynamic>;
+  }
+
+  Future<List<String>> pairedSchools() async => (await _profiles()).keys.toList()..sort();
+
+  Future<void> rememberPairing() async {
+    if (state.isAuthenticated || !state.isPaired || state.certPinSha256.isEmpty ||
+        state.deviceId.isEmpty || !state.serverEndpoint.startsWith('https://')) {
+      throw StateError('Pair this school first.');
+    }
+    final profiles = await _profiles();
+    profiles[state.serverEndpoint] = {'pin':state.certPinSha256,'device':state.deviceId};
+    await vault.write(_profilesKey, jsonEncode(profiles));
+  }
+
+  Future<void> selectSchool(String endpoint) async {
+    final saved = (await _profiles())[endpoint];
+    if (state.isAuthenticated || saved == null) throw StateError('Sign out and pair the school first.');
+    pairServer(endpoint:endpoint, certPinSha256:saved['pin'], deviceId:saved['device']);
+  }
+
+  Future<void> forgetSchool(String endpoint) async {
+    if (state.isAuthenticated) throw StateError('Sign out first.');
+    final profiles = (await _profiles())..remove(endpoint);
+    await vault.write(_profilesKey, jsonEncode(profiles));
+    if (state.serverEndpoint == endpoint) {
+      client = null;
+      state = AppSessionState(locale:state.locale);
+      for(final key in ['server_endpoint','cert_pin','device_id']) {
+        await vault.delete(key);
+      }
+    }
+  }
+
   void pairServer({required String endpoint, required String certPinSha256, required String deviceId}) {
     client = _buildClient(endpoint, certPinSha256);
     state = state.copyWith(
@@ -189,6 +228,10 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     required String password,
     String? totpCode,
   }) async {
+    if (state.isPaired && state.serverEndpoint != endpoint) {
+      throw StateError('Select or pair the matching school before signing in.');
+    }
+    if (!state.isPaired && (await pairedSchools()).contains(endpoint)) await selectSchool(endpoint);
     final c = _buildClient(endpoint, state.certPinSha256);
     final tokens = await c.login(
       email.trim(),
@@ -196,12 +239,13 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       totpCode: totpCode?.trim(),
       deviceId: state.deviceId.isNotEmpty ? state.deviceId : null,
     );
+    final me = await c.getMe();
     client = c;
+    await vault.write('cert_pin', state.certPinSha256);
+    await vault.write('device_id', state.deviceId);
     await vault.write('server_endpoint', endpoint);
     await vault.write('access_token', tokens.accessToken);
     await vault.write('refresh_token', tokens.refreshToken);
-
-    final me = await c.getMe();
     await cache.openFor(me['schoolId']?.toString() ?? tokens.schoolId ?? '', me['userId']?.toString() ?? tokens.userId ?? '');
     final roles = (me['roles'] as List<dynamic>? ?? tokens.roles).map((e) => e.toString()).toList();
     state = state.copyWith(
@@ -353,7 +397,9 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     } catch (_) {}
     client = null;
     await cache.clearAllAndPersist();
+    final schools = await vault.read(_profilesKey);
     await vault.clearAll();
+    if (schools != null) await vault.write(_profilesKey, schools);
     state = AppSessionState(locale: state.locale);
   }
 }
