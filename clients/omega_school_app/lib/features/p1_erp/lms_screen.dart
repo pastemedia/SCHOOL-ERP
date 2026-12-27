@@ -16,13 +16,16 @@ import '../../core/state/app_state.dart';
 import 'quiz_editor.dart';
 
 class LmsScreen extends ConsumerStatefulWidget {
-  const LmsScreen({super.key});
+  final PlatformFile? boardPdf;
+  final String? boardTitle;
+  const LmsScreen({super.key,this.boardPdf,this.boardTitle});
 
   @override
   ConsumerState<LmsScreen> createState() => _LmsScreenState();
 }
 
 class _LmsScreenState extends ConsumerState<LmsScreen> {
+  bool _boardOpened=false;
   List<Map<String, dynamic>> _assignments = [
     {'id': 'lm-1', 'title': 'Algebra Homework 1', 'dueDate': '2026-04-20', 'maxScore': 20, 'description': 'Solve Ex. 3.1'},
     {'id': 'lm-2', 'title': 'Meitei Mayek Reading Exercise', 'dueDate': '2026-04-22', 'maxScore': 25, 'description': 'Read page 12 aloud'},
@@ -89,6 +92,11 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         _subjects = subjects;
         _linkedStudents = students;
       });
+      if(mounted && widget.boardPdf!=null && !_boardOpened){
+        _boardOpened=true;
+        await _createAssignmentDialog(fromBoard:true);
+        if(!mounted)return;
+      }
       await _loadCourses();
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
@@ -118,9 +126,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     }
   }
 
-  Future<void> _createAssignmentDialog() async {
-    PlatformFile? pdf;
-    final titleCtrl = TextEditingController();
+  Future<void> _createAssignmentDialog({bool fromBoard=false}) async {
+    PlatformFile? pdf=fromBoard?widget.boardPdf:null;
+    final titleCtrl = TextEditingController(text:fromBoard?widget.boardTitle:null);
     final descCtrl = TextEditingController();
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
     final maxCtrl = TextEditingController(text: '25');
@@ -820,7 +828,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
         children:[
           if(author && l['locked']!=true && ref.read(appSessionProvider).hasAnyRole(['Teacher','Principal','SchoolAdmin']))
             OutlinedButton.icon(icon:const Icon(Icons.co_present_outlined),label:const Text('Present on smartboard'),
-              onPressed:()=>openBoard(context,client:_isLive ? ref.read(appSessionProvider.notifier).client : null,title:l['title'].toString(),lesson:l['content']?.toString()??'')),
+              onPressed:()=>openBoard(context,scope:_isLive?'board.${ref.read(appSessionProvider).schoolId}.${ref.read(appSessionProvider).userId}':'',client:_isLive ? ref.read(appSessionProvider.notifier).client : null,title:l['title'].toString(),lesson:l['content']?.toString()??'')),
           SelectableText(l['content']?.toString()??''),
           if((l['resourceUrl']??'').toString().isNotEmpty)
             FilledButton.tonalIcon(icon:const Icon(Icons.open_in_new), label:Text(l['competency']=='Live class'?'Join live class':'Open resource'),
@@ -907,6 +915,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 ModuleHeading('Homework, Assessments & Quizzes', icon: Icons.menu_book_outlined, color: const Color(0xFF315FB1)),
+                if (_isLive && (canCreate || session.hasAnyRole(['Student']))) OutlinedButton.icon(onPressed:()=>showClassPolls(context,ref.read(appSessionProvider.notifier).client!,instructor:canCreate),icon:const Icon(Icons.poll),label:const Text('Live classroom')),
                 if (canCreate)
                   Wrap(
                     spacing: 8,

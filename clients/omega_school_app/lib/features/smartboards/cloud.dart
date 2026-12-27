@@ -34,8 +34,9 @@ Future<bool> _confirm(BuildContext context, String question) =>
 class _Library extends StatefulWidget {
   final OmegaApiClient api;
   final bool manager;
-  final String endpoint;
-  const _Library(this.api, this.manager, this.endpoint, {super.key});
+  final String endpoint, scope;
+  const _Library(this.api, this.manager, this.endpoint,
+      {super.key, required this.scope});
   @override
   State<_Library> createState() => _LibraryState();
 }
@@ -48,6 +49,22 @@ class _LibraryState extends State<_Library> {
         data = load();
       });
   bool working = false;
+  String search = '';
+  late final Timer poll;
+  @override
+  void initState() {
+    super.initState();
+    poll = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!working && ModalRoute.of(context)?.isCurrent == true) refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    poll.cancel();
+    super.dispose();
+  }
+
   Future<void> run(Future<void> Function() action) async {
     if (working) return;
     setState(() => working = true);
@@ -67,7 +84,10 @@ class _LibraryState extends State<_Library> {
   }
 
   Future<void> register() async {
-    String room = '', asset = '';
+    String room = '', asset = '', model = '', notes = '';
+    String? section;
+    final sections = await widget.api.getSections();
+    if (!mounted) return;
     final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(
@@ -85,7 +105,30 @@ class _LibraryState extends State<_Library> {
                           maxLength: 80,
                           decoration: const InputDecoration(
                               labelText: 'Asset tag or serial number'),
-                          onChanged: (v) => update(() => asset = v.trim()))
+                          onChanged: (v) => update(() => asset = v.trim())),
+                      DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                              labelText: 'Teacher access'),
+                          hint: const Text('Managers only'),
+                          items: [
+                            for (final x in sections)
+                              DropdownMenuItem(
+                                  value: x['id'] as String,
+                                  child: Text(
+                                      "${x['name']} · ${x['id'].toString().substring(0, 6)}"))
+                          ],
+                          onChanged: (v) => section = v),
+                      TextField(
+                          maxLength: 100,
+                          decoration: const InputDecoration(
+                              labelText: 'Manufacturer and model'),
+                          onChanged: (v) => model = v.trim()),
+                      TextField(
+                          maxLength: 500,
+                          decoration: const InputDecoration(
+                              labelText: 'Warranty and service notes'),
+                          onChanged: (v) => notes = v.trim())
                     ])),
                     actions: [
                       TextButton(
@@ -98,8 +141,18 @@ class _LibraryState extends State<_Library> {
                           child: const Text('Register'))
                     ])));
     if (ok != true || !mounted) return;
-    final result = await widget.api.boardRequest('displays',
-        method: 'PATCH', body: {'room': room, 'asset': asset});
+    final result =
+        await widget.api.boardRequest('displays', method: 'PATCH', body: {
+      'room': room,
+      'asset': asset,
+      'sectionId': section,
+      'model': model,
+      'serviceNotes': notes
+    });
+    await pair(room, result);
+  }
+
+  Future<void> pair(String room, _Json result) async {
     if (!mounted) return;
     final url = Uri.parse(widget.endpoint)
         .resolve('/board')
@@ -111,8 +164,12 @@ class _LibraryState extends State<_Library> {
                 title: Text('Pair $room'),
                 content: SingleChildScrollView(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  QrImageView(
+                      data: url, size: 200, backgroundColor: Colors.white),
                   const Text(
-                      'Open this private link in the display browser. Anyone with it can watch this display. Store it securely now. Revoke the display if the link is lost.'),
+                      'Expires after 8 hours. Renew to invalidate the old link.'),
+                  const Text(
+                      'Open this private link in the display browser. Anyone with it can watch this display. Keep it private.'),
                   const SizedBox(height: 12),
                   SelectableText(url)
                 ])),
@@ -134,21 +191,71 @@ class _LibraryState extends State<_Library> {
           title: Text(x['title']),
           subtitle: Text(
               "Revision ${x['revision']} · ${x['updated'].toString().split('T').first}"),
-          onTap: () => run(() async {
-                final saved = await widget.api.boardRequest("files/${x['id']}");
-                if (mounted) {
-                  await openBoard(context,
-                      client: widget.api, title: saved['title'], saved: saved);
-                }
-              }),
-          trailing: IconButton(
-              tooltip: 'Delete saved board',
-              icon: const Icon(Icons.delete_outline),
-              onPressed: () => run(() async {
-                    if (await _confirm(
-                        context, "Permanently delete ${x['title']}?")) {
+          onTap: x['archived'] == true
+              ? null
+              : () => run(() async {
+                    final saved =
+                        await widget.api.boardRequest("files/${x['id']}");
+                    if (mounted) {
+                      await openBoard(context,
+                          scope: widget.scope,
+                          client: widget.api,
+                          title: saved['title'],
+                          saved: saved);
+                    }
+                  }),
+          trailing: PopupMenuButton<String>(
+              tooltip: 'Board options',
+              itemBuilder: (_) => [
+                    PopupMenuItem(
+                        value: 'archive',
+                        child: Text(x['archived'] == true
+                            ? 'Restore'
+                            : 'Move to recycle bin')),
+                    const PopupMenuItem(
+                        value: 'history', child: Text('Version history')),
+                    if (x['archived'] == true)
+                      const PopupMenuItem(
+                          value: 'delete', child: Text('Delete permanently'))
+                  ],
+              onSelected: (action) => run(() async {
+                    final path = "files/${x['id']}";
+                    if (action == 'history') {
+                      final items = await widget.api.boardList('$path/history');
+                      if (!mounted) return;
+                      final version = await showDialog<int>(
+                          context: context,
+                          builder: (ctx) => SimpleDialog(
+                                  title: const Text('Open an earlier copy'),
+                                  children: [
+                                    if (items.isEmpty)
+                                      const ListTile(
+                                          title: Text('No earlier versions')),
+                                    for (final item in items)
+                                      ListTile(
+                                          title: Text(
+                                              "${item['title']} · v${item['revision']}"),
+                                          subtitle: Text(item['updated']),
+                                          onTap: () => Navigator.pop(
+                                              ctx, item['revision']))
+                                  ]));
+                      if (version == null || !mounted) return;
+                      final saved = await widget.api
+                          .boardRequest('$path/history/$version');
+                      if (mounted) {
+                        await openBoard(context,
+                            scope: widget.scope,
+                            client: widget.api,
+                            title: saved['title'],
+                            saved: saved);
+                      }
+                    } else if (action == 'archive') {
                       await widget.api.boardRequest(
-                          "files/${x['id']}/${x['revision']}",
+                          "$path/${x['revision']}/archive",
+                          method: 'PATCH');
+                    } else if (await _confirm(context,
+                        'Delete this board and all versions permanently?')) {
+                      await widget.api.boardRequest("$path/${x['revision']}",
                           method: 'DELETE');
                     }
                   }))));
@@ -158,6 +265,11 @@ class _LibraryState extends State<_Library> {
           title: Text("${x['room']} · ${x['asset']}"),
           subtitle: Text([
             x['online'] ? 'Online' : 'Offline',
+            if ((x['model'] ?? '') != '') x['model'],
+            if ((x['serviceNotes'] ?? '') != '') x['serviceNotes'],
+            if (x['expires'] == null ||
+                DateTime.parse(x['expires']).isBefore(DateTime.now()))
+              'Pairing expired',
             if (x['maintenance'])
               'Maintenance'
             else if (x['blanked'])
@@ -170,6 +282,8 @@ class _LibraryState extends State<_Library> {
               : PopupMenuButton<String>(
                   tooltip: 'Manage display',
                   itemBuilder: (_) => [
+                        const PopupMenuItem(
+                            value: 'renew', child: Text('Renew pairing QR')),
                         if (!x['maintenance'] && !x['blanked'])
                           const PopupMenuItem(
                               value: 'blank', child: Text('Blank screen')),
@@ -189,9 +303,12 @@ class _LibraryState extends State<_Library> {
                                 "Remove ${x['asset']} and invalidate its link?")) {
                           return;
                         }
-                        await widget.api.boardRequest(
+                        final result = await widget.api.boardRequest(
                             "displays/${x['id']}/$cmd",
                             method: 'PATCH');
+                        if (cmd == 'renew' && mounted) {
+                          await pair(x['room'], result);
+                        }
                       }))));
   @override
   Widget build(BuildContext context) =>
@@ -221,7 +338,28 @@ class _LibraryState extends State<_Library> {
                     if (files.isEmpty)
                       const Text(
                           'Choose Save board in the editor to reopen drawings on another device.'),
-                    ...files.map(file),
+                    if (files.isNotEmpty)
+                      TextField(
+                          decoration: const InputDecoration(
+                              labelText: 'Find a board',
+                              prefixIcon: Icon(Icons.search)),
+                          onChanged: (v) =>
+                              setState(() => search = v.toLowerCase())),
+                    ...files
+                        .where((x) =>
+                            x['archived'] != true &&
+                            x['title']
+                                .toString()
+                                .toLowerCase()
+                                .contains(search))
+                        .map(file),
+                    if (files.any((x) => x['archived'] == true))
+                      ExpansionTile(
+                          title: const Text('Recycle bin'),
+                          children: files
+                              .where((x) => x['archived'] == true)
+                              .map(file)
+                              .toList()),
                     const SizedBox(height: 20),
                     Wrap(
                         alignment: WrapAlignment.spaceBetween,
@@ -260,12 +398,31 @@ Map<String, dynamic> decodeBoardFile(List<int> bytes) {
       pages.length > 100) {
     throw const FormatException();
   }
+  final pictures = drawing['images'] as List?;
+  if (pictures != null &&
+      (pictures.length != pages.length ||
+          pictures.whereType<String>().length > 4 ||
+          pictures.fold<int>(0, (n, e) => n + ((e as String?)?.length ?? 0)) >
+              3000000 ||
+          pictures.any((e) =>
+              e != null &&
+              (e.length > 1500000 || !e.startsWith('iVBORw0KGgo'))))) {
+    throw const FormatException();
+  }
   int total = 0;
   for (final page in pages) {
     if (page is! List || page.length > 5000) throw const FormatException();
     for (final line in page) {
       final points = line['points'] as List;
       final color = line['color'] as int;
+      final width = line['width'] ?? 6;
+      if (width is! num ||
+          !width.isFinite ||
+          width < 1 ||
+          width > 90 ||
+          (line['text'] != null && (line['text'] as String).length > 300)) {
+        throw const FormatException();
+      }
       total += points.length;
       if (total > 300000 ||
           points.isEmpty ||

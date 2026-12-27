@@ -1,0 +1,109 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using OmegaSchool.Application.Common;
+using OmegaSchool.Domain.Common;
+using OmegaSchool.Domain.Identity;
+using OmegaSchool.Domain.Students;
+using OmegaSchool.Infrastructure.Persistence;
+
+namespace OmegaSchool.Api.Endpoints;
+
+public record ClassQuestion(Guid SectionId, string Question, string[] Choices, int? Answer);
+public record ClassResponse(Guid PollId, int? Vote, bool? Raised);
+internal sealed record Poll(Guid Owner, ClassQuestion Question)
+{
+    public Guid Id { get; } = Guid.NewGuid();
+    public Dictionary<Guid,int> Votes { get; } = [];
+    public Dictionary<Guid,string> Hands { get; } = [];
+}
+
+internal static class ClassPolls
+{
+    internal static void MapClassPolls(this WebApplication app)
+    {
+        // One short-lived activity per section. Polls never modify the grade book.
+        var rooms = new MemoryCache(new MemoryCacheOptions { SizeLimit = 1000 });
+        app.Lifetime.ApplicationStopped.Register(rooms.Dispose);
+        var gate = new object();
+        var api = app.MapGroup("/api/v1/smartboards/polls").RequireAuthorization();
+        api.MapPost("/start", async (ClassQuestion q, ICurrentUserContext user, IResourceAuthorizationService auth) =>
+        {
+            if (!Instructor(user) || !(await auth.GetAssignedSectionIdsAsync()).Contains(q.SectionId))
+                throw DomainException.Forbidden();
+            if (string.IsNullOrWhiteSpace(q.Question) || q.Question.Length > 300 || q.Choices is not { Length: >= 2 and <= 6 } ||
+                q.Choices.Any(x => string.IsNullOrWhiteSpace(x) || x.Length > 100) ||
+                q.Answer < 0 || q.Answer >= q.Choices.Length) return Results.BadRequest();
+            lock (gate)
+            {
+                var key = (user.SchoolId, q.SectionId);
+                if (rooms.TryGetValue(key, out _)) return Results.Conflict();
+                var poll = new Poll(user.UserId, q);
+                rooms.Set(key, poll, new MemoryCacheEntryOptions().SetSize(1).SetAbsoluteExpiration(TimeSpan.FromMinutes(60)));
+                return rooms.TryGetValue(key, out _) ? Results.Ok(new { poll.Id }) : Results.StatusCode(503);
+            }
+        });
+        api.MapGet("/active", async (ICurrentUserContext user, OmegaSchoolDbContext db, IResourceAuthorizationService auth) =>
+        {
+            var staff = Instructor(user);
+            if (!staff && !user.IsInRole(RoleNames.Student)) throw DomainException.Forbidden();
+            var sections = staff ? (await auth.GetAssignedSectionIdsAsync()).ToArray() :
+                await Membership(db, user).Select(x => x.SectionId).Distinct().ToArrayAsync();
+            var results = new List<object>();
+            lock (gate)
+            {
+                foreach (var id in sections)
+                {
+                    var p = rooms.Get<Poll>((user.SchoolId, id));
+                    if (p == null || staff && p.Owner != user.UserId) continue;
+                    var q = p.Question;
+                    var voted = p.Votes.TryGetValue(user.UserId, out var vote);
+                    results.Add(new { p.Id, q.SectionId, q.Question, q.Choices, voted, raised = p.Hands.ContainsKey(user.UserId),
+                        correct = voted && q.Answer != null ? vote == q.Answer : (bool?)null,
+                        hands = staff ? p.Hands.Values.ToArray() : null,
+                        counts = staff ? q.Choices.Select((_,i) => p.Votes.Values.Count(v => v == i)).ToArray() : null });
+                }
+            }
+            return Results.Ok(results);
+        });
+        api.MapPatch("/{section:guid}", async (Guid section, ClassResponse response, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        {
+            if (!user.IsInRole(RoleNames.Student) || Instructor(user)) throw DomainException.Forbidden();
+            var name = await Membership(db, user).Where(x => x.SectionId == section).Select(x => x.Name).FirstOrDefaultAsync();
+            if (name == null) throw DomainException.Forbidden();
+            lock (gate)
+            {
+                var p = rooms.Get<Poll>((user.SchoolId, section));
+                if (p == null || p.Id != response.PollId) return Results.NotFound();
+                if (response.Vote is int vote)
+                {
+                    if (vote < 0 || vote >= p.Question.Choices.Length) return Results.BadRequest();
+                    if (!p.Votes.TryAdd(user.UserId, vote)) return Results.Conflict();
+                }
+                if (response.Raised == true) p.Hands[user.UserId] = name;
+                if (response.Raised == false) p.Hands.Remove(user.UserId);
+                return Results.Ok(new { accepted = true });
+            }
+        });
+        api.MapDelete("/{section:guid}/{id:guid}", async (Guid section, Guid id, ICurrentUserContext user, IResourceAuthorizationService auth) =>
+        {
+            if (!Instructor(user) || !(await auth.GetAssignedSectionIdsAsync()).Contains(section)) throw DomainException.Forbidden();
+            lock (gate)
+            {
+                var key = (user.SchoolId,section);
+                var poll = rooms.Get<Poll>(key);
+                if (poll?.Id != id || poll.Owner != user.UserId) return Results.NotFound();
+                rooms.Remove(key);
+                return Results.Ok(new { closed = true });
+            }
+        });
+    }
+
+    private static bool Instructor(ICurrentUserContext user) =>
+        user.IsInAnyRole(RoleNames.Teacher, RoleNames.Principal, RoleNames.SchoolAdmin) && !user.IsInRole(RoleNames.Auditor);
+    private sealed class Member { public Guid SectionId { get; init; } public required string Name { get; init; } }
+    private static IQueryable<Member> Membership(OmegaSchoolDbContext db, ICurrentUserContext user) =>
+        from e in db.Enrolments join s in db.Students on e.StudentId equals s.Id
+        where s.SchoolId == user.SchoolId && e.SchoolId == user.SchoolId && e.IsActive &&
+            s.Status == StudentStatus.Active && s.UserId == user.UserId
+        select new Member { SectionId = e.SectionId, Name = s.FullName };
+}

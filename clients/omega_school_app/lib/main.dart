@@ -210,7 +210,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/office' => const OfficeScreen(),
       '/campus' => const CampusOpsScreen(initialTabIndex: 0),
       '/campus-transport' => const CampusOpsScreen(initialTabIndex: 1),
-      '/smartboards' => Smartboards(client: session.isDemoMode ? null : ref.read(appSessionProvider.notifier).client, endpoint: session.serverEndpoint, manager: session.hasAnyRole(['SchoolAdmin','Principal'])),
+      '/smartboards' => Smartboards(scope:session.isDemoMode?'':'board.${session.schoolId}.${session.userId}',client: session.isDemoMode ? null : ref.read(appSessionProvider.notifier).client, endpoint: session.serverEndpoint, manager: session.hasAnyRole(['SchoolAdmin','Principal'])),
       '/lms' => const LmsScreen(),
       '/documents' => const DocumentsScreen(),
       '/notices' => const NoticesScreen(),

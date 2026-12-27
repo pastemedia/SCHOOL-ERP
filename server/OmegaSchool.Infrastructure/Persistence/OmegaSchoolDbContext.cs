@@ -175,6 +175,11 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     protected override void OnModelCreating(ModelBuilder b)
     {
         base.OnModelCreating(b);
+        b.Entity<BoardRevision>(e => {
+            e.ToTable("board_revisions", "lms");
+            e.HasKey(x => new { x.FileId, x.Revision });
+            e.HasOne<BoardFile>().WithMany().HasForeignKey(x => x.FileId);
+        });
         b.Entity<BoardFile>(e => {
             e.ToTable("board_files", "lms");
             e.HasIndex(x => new { x.SchoolId, x.OwnerId, x.Updated });

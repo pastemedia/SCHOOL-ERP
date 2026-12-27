@@ -4093,7 +4093,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndintAndDateTimeOffset"
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndintAndDateTimeOffsetAndboolean"
                   }
                 }
               }
@@ -4156,6 +4156,105 @@
         }
       }
     },
+    "/api/v1/smartboards/files/{id}/history": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AnonymousTypeOfstringAndintAndDateTimeOffset"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/files/{id}/history/{revision}": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/files/{id}/{revision}/archive": {
+      "patch": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/smartboards/files/{id}/{revision}": {
       "delete": {
         "tags": [
@@ -4202,7 +4301,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndstringAndbooleanAndbooleanAndbooleanAndboolean"
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndbooleanAndboolean"
                   }
                 }
               }
@@ -4288,6 +4387,105 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/polls/start": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassQuestion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/polls/active": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/polls/{section}": {
+      "patch": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "section",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassResponse"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/polls/{section}/{id}": {
+      "delete": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "section",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -4670,12 +4868,13 @@
   },
   "components": {
     "schemas": {
-      "AnonymousTypeOfGuidAndstringAndintAndDateTimeOffset": {
+      "AnonymousTypeOfGuidAndstringAndintAndDateTimeOffsetAndboolean": {
         "required": [
           "id",
           "title",
           "revision",
-          "updated"
+          "updated",
+          "archived"
         ],
         "type": "object",
         "properties": {
@@ -4700,14 +4899,21 @@
           "updated": {
             "type": "string",
             "format": "date-time"
+          },
+          "archived": {
+            "type": "boolean"
           }
         }
       },
-      "AnonymousTypeOfGuidAndstringAndstringAndbooleanAndbooleanAndbooleanAndboolean": {
+      "AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndbooleanAndboolean": {
         "required": [
           "id",
           "room",
           "asset",
+          "model",
+          "sectionId",
+          "expires",
+          "serviceNotes",
           "blanked",
           "maintenance",
           "online",
@@ -4731,6 +4937,32 @@
               "string"
             ]
           },
+          "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "sectionId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "expires": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "serviceNotes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "blanked": {
             "type": "boolean"
           },
@@ -4742,6 +4974,34 @@
           },
           "presenting": {
             "type": "boolean"
+          }
+        }
+      },
+      "AnonymousTypeOfstringAndintAndDateTimeOffset": {
+        "required": [
+          "title",
+          "revision",
+          "updated"
+        ],
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "revision": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "updated": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -4980,6 +5240,15 @@
                 "$ref": "#/components/schemas/InkLine"
               }
             }
+          },
+          "images": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -5123,6 +5392,68 @@
           "heartbeat": {
             "type": "boolean",
             "default": false
+          }
+        }
+      },
+      "ClassQuestion": {
+        "required": [
+          "sectionId",
+          "question",
+          "choices",
+          "answer"
+        ],
+        "type": "object",
+        "properties": {
+          "sectionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "question": {
+            "type": "string"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "answer": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          }
+        }
+      },
+      "ClassResponse": {
+        "required": [
+          "pollId",
+          "vote",
+          "raised"
+        ],
+        "type": "object",
+        "properties": {
+          "pollId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "vote": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "raised": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       },
@@ -6733,6 +7064,21 @@
               ],
               "format": "double"
             }
+          },
+          "width": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "number",
+              "string"
+            ],
+            "format": "double",
+            "default": 6
+          },
+          "text": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
@@ -7224,6 +7570,25 @@
           },
           "asset": {
             "type": "string"
+          },
+          "sectionId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "model": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "serviceNotes": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

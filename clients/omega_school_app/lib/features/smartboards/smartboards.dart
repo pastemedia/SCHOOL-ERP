@@ -1,3 +1,12 @@
+import '../attendance/attendance_screen.dart';
+import '../p1_erp/lms_screen.dart';
+import 'dart:math' as math;
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:math_expressions/math_expressions.dart'
+    show RealEvaluator, GrammarParser, ContextModel, Number;
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import '../../core/storage/secure_vault.dart';
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
 import 'dart:async';
@@ -10,18 +19,105 @@ import 'package:flutter/services.dart';
 import '../../core/files/file_saver.dart';
 
 part 'cloud.dart';
+part "polls.dart";
 
 class Smartboards extends StatefulWidget {
   final OmegaApiClient? client;
-  final String endpoint;
+  final String endpoint, scope;
   final bool manager;
   const Smartboards(
-      {super.key, this.client, this.endpoint = '', this.manager = false});
+      {super.key,
+      this.client,
+      this.endpoint = '',
+      this.scope = '',
+      this.manager = false});
   @override
   State<Smartboards> createState() => _HomeState();
 }
 
 class _HomeState extends State<Smartboards> {
+  Future<void> schedule() async {
+    final api = client!;
+    try {
+      final result = await Future.wait([
+        api.getTimetableSlots(teacherUserId: widget.scope.split('.').last),
+        api.getCourses(),
+        api.getSections()
+      ]);
+      if (!mounted) return;
+      final today = DateTime.now();
+      final day = today.toIso8601String().split('T').first;
+      final now = today.toIso8601String().substring(11, 16);
+      final rows = <Widget>[];
+      for (final slot
+          in result[0].where((s) => s['dayOfWeek'] == today.weekday)) {
+        final matching = result[1].where((c) =>
+            c['sectionId'] == slot['sectionId'] &&
+            c['subjectId'] == slot['subjectId']);
+        final section =
+            result[2].where((s) => s['id'] == slot['sectionId']).firstOrNull;
+        if (section == null) continue;
+        final start = slot['startTime'].toString().substring(0, 5),
+            end = slot['endTime'].toString().substring(0, 5);
+        rows.add(ListTile(
+            leading: Icon(start.compareTo(now) <= 0 && end.compareTo(now) > 0
+                ? Icons.play_circle
+                : Icons.schedule),
+            title: Text("$start – $end · ${section['name']}"),
+            subtitle:
+                Text("Period ${slot['periodNumber']} · ${slot['roomNumber']}"),
+            trailing: IconButton(
+                tooltip: 'Take attendance',
+                icon: const Icon(Icons.fact_check_outlined),
+                onPressed: () =>
+                    Navigator.pop(context, {'section': slot['sectionId']}))));
+        for (final course in matching) {
+          for (final l in course['lessons']) {
+            if (l['locked'] == true ||
+                l['plannedDate'] != null && l['plannedDate'] != day) {
+              continue;
+            }
+            rows.add(ListTile(
+                leading: const Icon(Icons.menu_book),
+                title: Text(l['title']),
+                subtitle: Text(course['title']),
+                onTap: () => Navigator.pop(context, {'lesson': l})));
+          }
+        }
+      }
+      final choice = await showDialog<Map>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+              title: const Text('My timetable today'),
+              children: rows.isEmpty
+                  ? [const ListTile(title: Text('No scheduled periods today'))]
+                  : rows));
+      if (!mounted || choice == null) return;
+      if (choice['section'] != null) {
+        await Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Attendance')),
+                    body:
+                        AttendanceScreen(initialSection: choice['section']))));
+      } else {
+        final l = choice['lesson'];
+        await openBoard(context,
+            scope: widget.scope,
+            client: api,
+            title: l['title'],
+            lesson: l['content'] ?? '');
+        library.currentState?.refresh();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(_failure(e))));
+      }
+    }
+  }
+
   Future<void> importFile() async {
     try {
       final file = (await FilePicker.platform
@@ -43,7 +139,8 @@ class _HomeState extends State<Smartboards> {
       }
       final doc = decodeBoardFile(bytes);
       if (!mounted) return;
-      await openBoard(context, client: client, title: doc['title'], saved: doc);
+      await openBoard(context,
+          scope: widget.scope, client: client, title: doc['title'], saved: doc);
       library.currentState?.refresh();
     } catch (_) {
       if (mounted) {
@@ -70,9 +167,9 @@ class _HomeState extends State<Smartboards> {
                 child: Card(
                     clipBehavior: Clip.antiAlias,
                     child: InkWell(
-                        onTap: () =>
-                            openBoard(context, grid: grid, client: client)
-                                .then((_) => library.currentState?.refresh()),
+                        onTap: () => openBoard(context,
+                                scope: widget.scope, grid: grid, client: client)
+                            .then((_) => library.currentState?.refresh()),
                         child: Column(children: [
                           Container(
                               height: 120,
@@ -99,36 +196,148 @@ class _HomeState extends State<Smartboards> {
                 icon: const Icon(Icons.folder_open),
                 label: const Text('Open from device or cloud drive'))),
         const SizedBox(height: 16),
+        if (client != null && widget.scope.isNotEmpty)
+          Wrap(spacing: 10, children: [
+            OutlinedButton.icon(
+                onPressed: schedule,
+                icon: const Icon(Icons.schedule),
+                label: const Text('My timetable today')),
+            OutlinedButton.icon(
+                onPressed: () =>
+                    showClassPolls(context, client!, instructor: true),
+                icon: const Icon(Icons.poll),
+                label: const Text('Live classroom'))
+          ]),
         const Text('Teaching from a course?',
             style: TextStyle(fontWeight: FontWeight.bold)),
         const Text(
             'Open a lesson in Homework and choose Present on smartboard.'),
         const SizedBox(height: 16),
         if (client != null)
-          _Library(client!, widget.manager, widget.endpoint, key: library)
+          _Library(client!, widget.manager, widget.endpoint,
+              scope: widget.scope, key: library)
         else
           const Text(
               'Local session · Export each drawing as a PNG before closing. Sign in to the school server to save or cast.')
       ]);
 }
 
+Future<ui.Image> _readImage(Uint8List bytes, {bool importing = false}) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  try {
+    final desc = await ui.ImageDescriptor.encoded(buffer);
+    try {
+      final longest = math.max(desc.width, desc.height);
+      if (desc.width * desc.height > 24000000 ||
+          (!importing && longest > 1280)) {
+        throw const FormatException();
+      }
+      final scale = math.min(1.0, 1152 / longest);
+      final codec = await desc.instantiateCodec(
+          targetWidth: math.max(1, (desc.width * scale).round()),
+          targetHeight: math.max(1, (desc.height * scale).round()));
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      desc.dispose();
+    }
+  } finally {
+    buffer.dispose();
+  }
+}
+
 Future<void> openBoard(BuildContext context,
-    {OmegaApiClient? client,
+    {String scope = '',
+    OmegaApiClient? client,
     Map<String, dynamic>? saved,
     bool grid = false,
     String title = 'Smartboard',
-    String lesson = ''}) {
-  return Navigator.of(context).push(MaterialPageRoute<void>(
+    String lesson = ''}) async {
+  if (scope.isNotEmpty) {
+    try {
+      final vault = SecureVault();
+      final raw = await vault.readPersistent(scope);
+      if (!context.mounted) return;
+      if (raw != null && raw.isNotEmpty) {
+        final restore = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('Recover interrupted board?'),
+                    content: const Text(
+                        'Reopen the last device draft as a separate copy, or discard it and continue.'),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: const Text('Discard draft')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: const Text('Recover'))
+                    ]));
+        if (!context.mounted || restore == null) return;
+        if (restore) {
+          saved = decodeBoardFile(utf8.encode(raw));
+          title = saved['title'];
+          lesson = '';
+        } else {
+          await vault.writePersistent(scope, '');
+        }
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Cannot access the device draft. Recovery disabled.')));
+      }
+      scope = '';
+    }
+  }
+  if (!context.mounted) return;
+  final pictures = <ui.Image?>[];
+  try {
+    final images = saved?['drawing']['images'] as List?;
+    if (images != null) {
+      if (images.length != saved!['drawing']['pages'].length ||
+          images.whereType<String>().length > 4) {
+        throw const FormatException();
+      }
+      for (final encoded in images) {
+        pictures.add(
+            encoded == null ? null : await _readImage(base64Decode(encoded)));
+      }
+      saved = {...saved, 'decoded': pictures};
+    }
+  } catch (_) {
+    for (final image in pictures) {
+      image?.dispose();
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'Board contains an unreadable image. Original kept unchanged.')));
+    }
+    return;
+  }
+  if (!context.mounted) {
+    for (final image in pictures) {
+      image?.dispose();
+    }
+    return;
+  }
+  await Navigator.of(context).push(MaterialPageRoute<void>(
       fullscreenDialog: true,
-      builder: (_) => _Board(grid, title, lesson, client, saved)));
+      builder: (_) => _Board(grid, title, lesson, client, saved, scope)));
 }
 
 class _Board extends StatefulWidget {
   final bool grid;
-  final String title, lesson;
+  final String title, lesson, scope;
   final OmegaApiClient? client;
   final _Json? saved;
-  const _Board(this.grid, this.title, this.lesson, this.client, this.saved);
+  const _Board(
+      this.grid, this.title, this.lesson, this.client, this.saved, this.scope);
   @override
   State<_Board> createState() => _BoardState();
 }
@@ -136,15 +345,24 @@ class _Board extends StatefulWidget {
 class _Stroke {
   final Color color;
   final double width;
+  final String? text;
   final Path path;
   final Offset start;
   late final List<double> points = [start.dx, start.dy];
   bool moved = false;
-  _Stroke(this.color, this.width, this.start)
+  _Stroke(this.color, this.width, this.start, [this.text])
       : path = Path()..moveTo(start.dx, start.dy);
 }
 
 class _Sheet extends ChangeNotifier {
+  ui.Image? background;
+  String? encoded;
+  @override
+  void dispose() {
+    background?.dispose();
+    super.dispose();
+  }
+
   final strokes = <_Stroke?>[], redo = <_Stroke?>[];
   void add(_Stroke? stroke) {
     redo.clear();
@@ -178,7 +396,13 @@ class _Ink extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     canvas.drawColor(Colors.white, BlendMode.srcOver);
-    if (grid) {
+    if (sheet.background != null) {
+      paintImage(
+          canvas: canvas,
+          rect: rect,
+          image: sheet.background!,
+          fit: BoxFit.contain);
+    } else if (grid) {
       final line = Paint()
         ..color = const Color(0xffc2d9e9)
         ..strokeWidth = 1.5;
@@ -201,7 +425,15 @@ class _Ink extends CustomPainter {
         ..strokeJoin = StrokeJoin.round
         ..strokeWidth = s.width;
       if (s.color == Colors.transparent) paint.blendMode = BlendMode.clear;
-      if (s.moved) {
+      if (s.text != null) {
+        final painter = TextPainter(
+            text: TextSpan(
+                text: s.text, style: TextStyle(color: s.color, fontSize: 36)),
+            textDirection: TextDirection.ltr)
+          ..layout();
+        painter.paint(canvas, s.start);
+        painter.dispose();
+      } else if (s.moved) {
         canvas.drawPath(s.path, paint..style = PaintingStyle.stroke);
       } else {
         canvas.drawCircle(s.start, s.width / 2, paint);
@@ -211,7 +443,18 @@ class _Ink extends CustomPainter {
   }
 }
 
-class _BoardState extends State<_Board> {
+class _BoardState extends State<_Board> with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed && !closing) {
+      if (clean != changes) unawaited(persist(false));
+      if (displayId != null) {
+        unawaited(stopCast());
+        setState(() {});
+      }
+    }
+  }
+
   static const colors = {
     'Ink': Color(0xff162c47),
     'Blue': Color(0xff185aca),
@@ -246,19 +489,31 @@ class _BoardState extends State<_Board> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final saved = widget.saved;
     if (saved != null) {
+      if (saved['id'] == null) clean = -1;
       final drawing = saved['drawing'];
       grid = drawing['grid'];
       pages.removeLast().dispose();
       for (final page in drawing['pages']) {
         final s = _Sheet();
+        if (drawing['images'] != null) {
+          s.background = saved['decoded'][pages.length];
+          s.encoded = drawing['images'][pages.length];
+        }
         for (final line in page) {
           final points = line['points'] as List;
           Offset point(int i) =>
               Offset(points[i].toDouble(), points[i + 1].toDouble());
           final color = Color(line['color']);
-          s.add(_Stroke(color, color == Colors.transparent ? 42 : 6, point(0)));
+          s.add(_Stroke(
+              color,
+              color == Colors.transparent
+                  ? 42
+                  : (line['width'] as num?)?.toDouble() ?? 6,
+              point(0),
+              line['text']));
           for (int i = 2; i < points.length; i += 2) {
             s.extend(point(i));
           }
@@ -271,6 +526,9 @@ class _BoardState extends State<_Board> {
   _Json snapshot(bool cast) => {
         'portrait': paper.height > paper.width,
         'grid': grid,
+        'images': [
+          for (final p in cast ? [sheet] : pages) p.encoded
+        ],
         'pages': [
           for (final p in cast ? [sheet] : pages)
             [
@@ -278,6 +536,8 @@ class _BoardState extends State<_Board> {
                   in p.strokes.skip(p.strokes.lastIndexOf(null) + 1))
                 {
                   'color': stroke!.color.toARGB32(),
+                  'width': stroke.width,
+                  if (stroke.text != null) 'text': stroke.text,
                   'points': List<double>.of(stroke.points)
                 }
             ]
@@ -287,7 +547,10 @@ class _BoardState extends State<_Board> {
     if (mounted) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text(text)));
+        ..showSnackBar(SnackBar(
+            behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(12, 0, 12, 56),
+            content: Text(text, maxLines: 3, overflow: TextOverflow.ellipsis)));
     }
   }
 
@@ -314,6 +577,477 @@ class _BoardState extends State<_Board> {
     }
   }
 
+  final vault = SecureVault();
+  Future<void> writes = Future.value();
+  Timer? draftTimer;
+  int clean = 0;
+  int remaining = 0;
+  bool capacityWarned = false;
+  bool capacity(int reserve) {
+    int count = 0;
+    for (final page in pages) {
+      final start = page.strokes.lastIndexOf(null) + 1;
+      final lines = page.strokes.length - start;
+      if (page == sheet && lines >= 5000) {
+        message('Page full. Add a new page.');
+        return false;
+      }
+      for (final stroke in page.strokes.skip(start)) {
+        count += stroke!.points.length ~/ 2;
+      }
+    }
+    remaining = 150000 - count;
+    if (remaining < reserve) {
+      message('Board full. Save this board and start another.');
+      return false;
+    }
+    if (remaining < 15000 && !capacityWarned) {
+      capacityWarned = true;
+      message('Less than 10% drawing space remains. Save soon.');
+    }
+    return true;
+  }
+
+  void selectPage(int position) {
+    if (busy || pointer != null) return;
+    setState(() {
+      index = position;
+      sent = -1;
+    });
+  }
+
+  Future<void> graph() async {
+    String value = 'sin(x)';
+    final formula = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Plot y = f(x)'),
+                content: TextFormField(
+                    initialValue: value,
+                    maxLength: 80,
+                    decoration: const InputDecoration(
+                        helperText: 'Radians · 40 pixels per unit'),
+                    onChanged: (v) => value = v),
+                actions: [
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, value),
+                      child: const Text('Plot'))
+                ]));
+    if (formula == null || !mounted || !capacity(800)) return;
+    try {
+      final expression = GrammarParser().parse(formula);
+      final values = ContextModel();
+      final evaluator = RealEvaluator(values);
+      final origin = Offset(paper.width / 2, paper.height / 2);
+      final curve = <List<Offset>>[];
+      var current = <Offset>[];
+      for (double x = 0; x < paper.width; x += 2) {
+        values.bindVariableName('x', Number((x - origin.dx) / 40));
+        final y = origin.dy - 40 * evaluator.evaluate(expression);
+        if (!y.isFinite || y < 0 || y > paper.height) {
+          if (current.length > 1) curve.add(current);
+          current = [];
+        } else {
+          current.add(Offset(x, y));
+        }
+      }
+      if (current.length > 1) curve.add(current);
+      if (curve.isEmpty || curve.length > 100 || pages.length >= 100) {
+        message('Check the graph range or available pages.');
+        return;
+      }
+      final page = _Sheet();
+      void add(List<Offset> points, Color color) {
+        page.add(_Stroke(color, 4, points.first));
+        for (final p in points.skip(1)) {
+          page.extend(p);
+        }
+      }
+
+      add([Offset(0, origin.dy), Offset(paper.width, origin.dy)],
+          colors.values.first);
+      add([Offset(origin.dx, 0), Offset(origin.dx, paper.height)],
+          colors.values.first);
+      for (final line in curve) {
+        add(line, colors['Blue']!);
+      }
+      page.add(_Stroke(
+          colors.values.first, 6, const Offset(12, 12), 'y = $formula'));
+      change(() {
+        pages.add(page);
+        index = pages.length - 1;
+      });
+    } catch (_) {
+      message('Check the expression. Try sin(x) or x^2.');
+    }
+  }
+
+  bool warned = false;
+  void dirty() {
+    changes++;
+    if (widget.scope.isEmpty || draftTimer?.isActive == true) return;
+    draftTimer = Timer(const Duration(seconds: 2), () => persist(false));
+  }
+
+  Future<void> persist(bool clear) {
+    if (widget.scope.isEmpty) return Future.value();
+    draftTimer?.cancel();
+    final key = widget.scope;
+    final value = clear
+        ? ''
+        : jsonEncode({
+            'format': 'omega-board-1',
+            'title': title.isEmpty
+                ? 'Smartboard'
+                : title.substring(0, title.length.clamp(0, 120)),
+            'drawing': snapshot(false)
+          });
+    return writes = writes.then((_) async {
+      try {
+        await vault.writePersistent(key, value);
+      } catch (_) {
+        if (!warned) {
+          warned = true;
+          message(
+              'Device recovery unavailable. Save on the school server or export a file.');
+        }
+      }
+    });
+  }
+
+  String mode = 'Pen';
+  double thickness = 6;
+  String? label;
+  bool pan = false, focus = false;
+  int failures = 0;
+  final transform = TransformationController();
+  void extend(Offset end) {
+    final s = sheet.strokes.last!;
+    final a = s.start;
+    if (s.text != null) return;
+    if (mode == 'Pen' || mode == 'Highlighter' || pen == Colors.transparent) {
+      final p = s.points;
+      if ((Offset(p[p.length - 2], p.last) - end).distance >= 1.5) {
+        sheet.extend(end);
+      }
+      return;
+    }
+    s.path.reset();
+    s.path.moveTo(a.dx, a.dy);
+    s.points.removeRange(2, s.points.length);
+    if (mode == 'Rectangle') {
+      for (final p in [Offset(end.dx, a.dy), end, Offset(a.dx, end.dy), a]) {
+        sheet.extend(p);
+      }
+    } else if (mode == 'Circle') {
+      for (int i = 1; i <= 64; i++) {
+        final angle = i * math.pi / 32;
+        sheet.extend(a +
+            Offset((end.dx - a.dx) * (1 - math.cos(angle)) / 2,
+                (end.dy - a.dy) * math.sin(angle) / 2));
+      }
+    } else {
+      sheet.extend(end);
+      if (mode == 'Arrow') {
+        final angle = (end - a).direction;
+        for (final offset in [-0.5, 0.5]) {
+          sheet.extend(end - Offset.fromDirection(angle + offset, 28));
+          sheet.extend(end);
+        }
+      }
+    }
+  }
+
+  Future<void> photo() async {
+    if (busy || pointer != null) return;
+    if (pages.length >= 100 ||
+        pages.where((p) => p.background != null).length >= 4) {
+      message('Up to four image pages per board.');
+      return;
+    }
+    setState(() => busy = true);
+    ui.Image? pending;
+    try {
+      final choice = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: ['png', 'jpg', 'jpeg'],
+          withData: true);
+      if (choice == null || !mounted) return;
+      final bytes = choice.files.single.bytes;
+      if (bytes == null || bytes.length > 12000000) {
+        throw const FormatException();
+      }
+      final image = await _readImage(bytes, importing: true);
+      pending = image;
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      final encoded = base64Encode(png!.buffer.asUint8List());
+      if (encoded.length > 1500000 ||
+          pages.fold<int>(0, (n, p) => n + (p.encoded?.length ?? 0)) +
+                  encoded.length >
+              3000000) {
+        message(
+            'Image too large. Try a smaller worksheet or start a new board.');
+        return;
+      }
+      if (!mounted) return;
+      final page = _Sheet()
+        ..background = image
+        ..encoded = encoded;
+      pending = null;
+      dirty();
+      setState(() {
+        pages.add(page);
+        index = pages.length - 1;
+      });
+    } catch (_) {
+      message('Choose a PNG or JPEG up to 12 MB and 24 megapixels.');
+    } finally {
+      pending?.dispose();
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> pdfExport({bool homework = false}) async {
+    if (busy || pointer != null) return;
+    setState(() => busy = true);
+    try {
+      final doc = pw.Document();
+      for (final page in pages) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder)..clipRect(Offset.zero & paper);
+        _Ink(page, grid).paint(canvas, paper);
+        final picture = recorder.endRecording();
+        final image =
+            await picture.toImage(paper.width.toInt(), paper.height.toInt());
+        picture.dispose();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        image.dispose();
+        final bitmap = pw.MemoryImage(bytes!.buffer.asUint8List());
+        doc.addPage(pw.Page(
+            pageFormat: PdfPageFormat(paper.width, paper.height),
+            build: (_) => pw.Image(bitmap)));
+      }
+      if (homework) {
+        final data = await doc.save();
+        if (!mounted) return;
+        if (data.length > 10 * 1024 * 1024) {
+          message('The homework PDF exceeds 10 MB. Export fewer pages.');
+          return;
+        }
+        if (displayId != null) await stopCast();
+        if (!mounted) return;
+        await Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+                builder: (_) => Scaffold(
+                    appBar: AppBar(title: const Text('Prepare homework')),
+                    body: LmsScreen(
+                        boardPdf: PlatformFile(
+                            name: 'Classroom.pdf',
+                            size: data.length,
+                            bytes: data),
+                        boardTitle: title))));
+        return;
+      }
+      message(await saveExportBytes(
+          fileName: 'Classroom-${DateTime.now().millisecondsSinceEpoch}.pdf',
+          bytes: await doc.save()));
+    } catch (_) {
+      message('PDF export failed. Save your editable board.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> options() async {
+    if (pointer != null || busy) return;
+    final choice = await showModalBottomSheet<String>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (ctx) => SafeArea(
+            child: FractionallySizedBox(
+                heightFactor: .75,
+                child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    children: [
+                      const Text('Drawing tools',
+                          style: TextStyle(
+                              fontSize: 20, fontWeight: FontWeight.bold)),
+                      Wrap(spacing: 8, children: [
+                        for (final name in [
+                          'Pen',
+                          'Highlighter',
+                          'Line',
+                          'Arrow',
+                          'Rectangle',
+                          'Circle',
+                          'Text',
+                          'Calculator'
+                        ])
+                          ActionChip(
+                              label: Text(name),
+                              onPressed: () => Navigator.pop(ctx, name))
+                      ]),
+                      StatefulBuilder(
+                          builder: (ctx, update) => Slider(
+                              label: '${thickness.round()} px',
+                              min: 2,
+                              max: 36,
+                              divisions: 17,
+                              value: thickness,
+                              onChanged: (v) => update(() => thickness = v))),
+                      for (final item in {
+                        if (widget.client != null) 'Live classroom': Icons.poll,
+                        if (widget.client != null)
+                          'Prepare homework': Icons.assignment,
+                        'Annotate image': Icons.add_photo_alternate_outlined,
+                        'All pages': Icons.grid_view,
+                        'Plot function': Icons.show_chart,
+                        if (index > 0) 'Move page earlier': Icons.arrow_back,
+                        if (index < pages.length - 1)
+                          'Move page later': Icons.arrow_forward,
+                        'Export all pages to PDF': Icons.picture_as_pdf,
+                        'Countdown': Icons.timer,
+                        'Zoom and pan': Icons.zoom_in,
+                        'Reset zoom': Icons.zoom_out_map,
+                        'Focus mode': Icons.fullscreen,
+                        'Custom colour': Icons.palette
+                      }.entries)
+                        ListTile(
+                            leading: Icon(item.value),
+                            title: Text(item.key),
+                            onTap: () => Navigator.pop(ctx, item.key))
+                    ]))));
+    if (choice == null || !mounted) return;
+    if (choice == 'Prepare homework') return pdfExport(homework: true);
+    if (choice == 'Export all pages to PDF') return pdfExport();
+    if (choice == 'Live classroom') {
+      return showClassPolls(context, widget.client!, instructor: true);
+    }
+    if (choice == 'Annotate image') return photo();
+    if (choice == 'Plot function') return graph();
+    if (choice.startsWith('Move page')) {
+      change(() {
+        final page = pages.removeAt(index);
+        index += choice.endsWith('earlier') ? -1 : 1;
+        pages.insert(index, page);
+      });
+      return;
+    }
+    if (choice == 'All pages') {
+      final selected = await showDialog<int>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+              title: const Text('Jump to page'),
+              content: SizedBox(
+                  width: 540,
+                  height: 400,
+                  child: GridView.builder(
+                      itemCount: pages.length,
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                              maxCrossAxisExtent: 170),
+                      itemBuilder: (_, i) => InkWell(
+                          onTap: () => Navigator.pop(ctx, i),
+                          child: Card(
+                              child: Column(children: [
+                            Expanded(
+                                child: FittedBox(
+                                    child: CustomPaint(
+                                        size: paper,
+                                        painter: _Ink(pages[i], grid)))),
+                            Text('Page ${i + 1}')
+                          ])))))));
+      if (selected != null && mounted) selectPage(selected);
+      return;
+    }
+    if (choice == 'Zoom and pan') {
+      setState(() => pan = !pan);
+      return;
+    }
+    if (choice == 'Reset zoom') {
+      transform.value = Matrix4.identity();
+      setState(() => pan = false);
+      return;
+    }
+    if (choice == 'Focus mode') {
+      setState(() => focus = !focus);
+      return;
+    }
+    if (['Text', 'Calculator', 'Countdown', 'Custom colour'].contains(choice)) {
+      String input = '';
+      final value = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+                  title: Text(choice),
+                  content: TextField(
+                      autofocus: true,
+                      maxLength: 150,
+                      decoration: InputDecoration(
+                          hintText: switch (choice) {
+                        'Calculator' => 'sqrt(81) + 2^3',
+                        'Countdown' => 'Minutes (1–120)',
+                        'Custom colour' => '#164568',
+                        _ => 'Tap the canvas to place this text'
+                      }),
+                      onChanged: (v) => input = v.trim(),
+                      onSubmitted: (v) => Navigator.pop(ctx, v.trim())),
+                  actions: [
+                    FilledButton(
+                        onPressed: () => Navigator.pop(ctx, input),
+                        child: const Text('Apply'))
+                  ]));
+      if (value == null || value.isEmpty || !mounted) return;
+      if (choice == 'Countdown') {
+        final n = int.tryParse(value);
+        if (n == null || n < 1 || n > 120) {
+          message('Enter 1–120 minutes.');
+          return;
+        }
+        countdown?.cancel();
+        deadline = DateTime.now().add(Duration(minutes: n));
+        countdown = Timer.periodic(const Duration(seconds: 1), (t) {
+          if (DateTime.now().isAfter(deadline!)) {
+            t.cancel();
+            deadline = null;
+            message('Time is up');
+          }
+          setState(() {});
+        });
+        setState(() {});
+        return;
+      }
+      if (choice == 'Custom colour') {
+        if (!RegExp(r'^#?[a-fA-F0-9]{6}$').hasMatch(value)) {
+          message('Enter six hexadecimal digits.');
+          return;
+        }
+        setState(() => pen = Color(
+            0xff000000 | int.parse(value.replaceAll('#', ''), radix: 16)));
+        return;
+      }
+      try {
+        label = choice == 'Text'
+            ? value
+            : '$value = ${RealEvaluator().evaluate(GrammarParser().parse(value))}';
+      } catch (_) {
+        message('Check the expression and try again.');
+        return;
+      }
+      message('Tap to place $label');
+    } else {
+      label = null;
+    }
+    setState(() {
+      mode = choice;
+      pan = false;
+      if (pen == Colors.transparent) pen = colors.values.first;
+    });
+  }
+
+  Timer? countdown;
+  DateTime? deadline;
   Future<void> storeBoard() async {
     if (busy || pointer != null || closing) return;
     setState(() => busy = true);
@@ -364,6 +1098,8 @@ class _BoardState extends State<_Board> {
       title = name;
       fileId = id;
       revision = res['revision'];
+      clean = changes;
+      await persist(true);
       message('Saved $title · Revision $revision');
     } catch (e) {
       message(e is OmegaApiException && e.statusCode == 409
@@ -409,11 +1145,20 @@ class _BoardState extends State<_Board> {
               'session': key,
               if (heartbeat) 'heartbeat': true else 'drawing': snapshot(true)
             });
+        failures = 0;
         if (mounted && displayId == id && blanked != res['blanked']) {
           setState(() => blanked = res['blanked']);
         }
       } catch (e) {
         if (mounted && displayId == id) {
+          if ((e is! OmegaApiException ||
+                  e.statusCode == 0 ||
+                  e.statusCode >= 500) &&
+              ++failures <= 4) {
+            sent = -1;
+            if (failures == 1) message('Connection lost. Retrying cast…');
+            return;
+          }
           timer?.cancel();
           setState(() => displayId = null);
           message('Cast stopped. ${_failure(e)}');
@@ -469,7 +1214,7 @@ class _BoardState extends State<_Board> {
       session = const Uuid().v4();
       sent = -1;
       timer = Timer.periodic(
-          const Duration(milliseconds: 650), (_) => updateFrame());
+          const Duration(milliseconds: 400), (_) => updateFrame());
       await updateFrame();
     } catch (e) {
       message(_failure(e));
@@ -480,6 +1225,10 @@ class _BoardState extends State<_Board> {
 
   @override
   void dispose() {
+    draftTimer?.cancel();
+    countdown?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    transform.dispose();
     unawaited(stopCast());
     for (final page in pages) {
       page.dispose();
@@ -489,14 +1238,14 @@ class _BoardState extends State<_Board> {
 
   void change(VoidCallback action) {
     if (pointer == null && !busy && !closing) {
-      changes++;
+      dirty();
       setState(action);
     }
   }
 
   Future<void> close() async {
     if (busy || closing || pointer != null) return;
-    if (pages.any((p) => p.strokes.isNotEmpty || p.redo.isNotEmpty)) {
+    if (clean != changes) {
       final leave = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -514,6 +1263,9 @@ class _BoardState extends State<_Board> {
       if (leave != true || !mounted) return;
     }
     closing = true;
+    ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    await persist(true);
+    if (!mounted) return;
     Navigator.pop(context);
   }
 
@@ -568,17 +1320,36 @@ class _BoardState extends State<_Board> {
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (e) {
                         if (pointer != null || busy || closing) return;
-                        changes++;
+                        if (!capacity(66)) return;
+                        remaining--;
+                        dirty();
                         pointer = e.pointer;
                         setState(() => sheet.add(_Stroke(
-                            pen,
-                            pen == Colors.transparent ? 42 : 6,
-                            e.localPosition)));
+                            mode == 'Highlighter' && pen != Colors.transparent
+                                ? pen.withAlpha(85)
+                                : pen,
+                            pen == Colors.transparent
+                                ? 42
+                                : mode == 'Highlighter'
+                                    ? 32
+                                    : thickness,
+                            e.localPosition,
+                            label)));
+                        if (label != null) {
+                          label = null;
+                          mode = 'Pen';
+                        }
                       },
                       onPointerMove: (e) {
                         if (pointer == e.pointer) {
-                          changes++;
-                          sheet.extend(e.localPosition);
+                          if (remaining <= 0) {
+                            pointer = null;
+                            message('Drawing limit reached. Save your work.');
+                            return;
+                          }
+                          remaining--;
+                          dirty();
+                          extend(e.localPosition);
                         }
                       },
                       onPointerCancel: (e) {
@@ -621,11 +1392,19 @@ class _BoardState extends State<_Board> {
                 child: Scaffold(
                     appBar: AppBar(
                         leading: tool('Close board', Icons.close, close),
-                        title: Text(title, overflow: TextOverflow.ellipsis),
+                        title: Text(
+                            deadline != null
+                                ? '⏱ ${deadline!.difference(DateTime.now()).inSeconds}s'
+                                : pan
+                                    ? 'Pan · tap hand to draw'
+                                    : mode == 'Pen'
+                                        ? title
+                                        : mode,
+                            overflow: TextOverflow.ellipsis),
                         actions: [
                           if (widget.lesson.isNotEmpty)
                             tool('Lesson text', Icons.menu_book,
-                                () => change(() => reading = !reading),
+                                () => setState(() => reading = !reading),
                                 selected: reading),
                           if (widget.client != null) ...[
                             tool('Save board', Icons.cloud_upload_outlined,
@@ -649,51 +1428,75 @@ class _BoardState extends State<_Board> {
                         ]),
                     body: SafeArea(
                         child: Column(children: [
-                      Wrap(alignment: WrapAlignment.center, children: [
-                        for (final c in colors.entries)
+                      if (!focus)
+                        Wrap(alignment: WrapAlignment.center, children: [
+                          tool('Teaching tools', Icons.construction, options),
+                          for (final c in colors.entries)
+                            tool(
+                                c.key,
+                                pen == c.value
+                                    ? Icons.check_circle
+                                    : Icons.circle,
+                                () => setState(() => pen = c.value),
+                                color: c.value,
+                                selected: pen == c.value),
                           tool(
-                              c.key,
-                              pen == c.value
-                                  ? Icons.check_circle
-                                  : Icons.circle,
-                              () => change(() => pen = c.value),
-                              color: c.value,
-                              selected: pen == c.value),
-                        tool('Eraser', Icons.auto_fix_normal,
-                            () => change(() => pen = Colors.transparent),
-                            selected: pen == Colors.transparent),
-                        tool(
-                            'Undo',
-                            Icons.undo,
-                            sheet.strokes.isEmpty
-                                ? null
-                                : () => change(() => sheet.transfer(true))),
-                        tool(
-                            'Redo',
-                            Icons.redo,
-                            sheet.redo.isEmpty
-                                ? null
-                                : () => change(() => sheet.transfer(false))),
-                        tool('Grid', Icons.grid_4x4,
-                            () => change(() => grid = !grid),
-                            selected: grid),
-                        tool(
-                            'Clear page',
-                            Icons.delete_outline,
-                            sheet.strokes.isEmpty || sheet.strokes.last == null
-                                ? null
-                                : () => change(() => sheet.add(null)))
-                      ]),
+                              'Eraser',
+                              Icons.auto_fix_normal,
+                              () => setState(() {
+                                    pen = Colors.transparent;
+                                    mode = 'Pen';
+                                    label = null;
+                                  }),
+                              selected: pen == Colors.transparent),
+                          tool(
+                              'Undo',
+                              Icons.undo,
+                              sheet.strokes.isEmpty
+                                  ? null
+                                  : () => change(() => sheet.transfer(true))),
+                          tool(
+                              'Redo',
+                              Icons.redo,
+                              sheet.redo.isEmpty
+                                  ? null
+                                  : () => change(() => sheet.transfer(false))),
+                          tool('Grid', Icons.grid_4x4,
+                              () => change(() => grid = !grid),
+                              selected: grid),
+                          tool(
+                              'Clear page',
+                              Icons.delete_outline,
+                              sheet.strokes.isEmpty ||
+                                      sheet.strokes.last == null
+                                  ? null
+                                  : () => change(() => sheet.add(null)))
+                        ]),
                       Expanded(
                           child: Flex(
                               direction: wide ? Axis.horizontal : Axis.vertical,
                               children: [
                             if (reading) Expanded(child: notes),
-                            Expanded(flex: 2, child: drawing())
+                            Expanded(
+                                flex: 2,
+                                child: InteractiveViewer(
+                                    transformationController: transform,
+                                    minScale: 1,
+                                    maxScale: 6,
+                                    panEnabled: pan,
+                                    scaleEnabled: pan,
+                                    child: IgnorePointer(
+                                        ignoring: pan, child: drawing())))
                           ])),
                       Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
+                            if (pan)
+                              tool('Draw', Icons.pan_tool,
+                                  () => setState(() => pan = false))
+                            else if (focus)
+                              tool('Show tools', Icons.fullscreen_exit,
+                                  () => setState(() => focus = false)),
                             tool('Save editable file to device or cloud drive',
                                 Icons.drive_folder_upload_outlined, exportFile),
                             tool(
@@ -701,14 +1504,14 @@ class _BoardState extends State<_Board> {
                                 Icons.chevron_left,
                                 index == 0
                                     ? null
-                                    : () => change(() => index--)),
+                                    : () => selectPage(index - 1)),
                             Text('${index + 1} / ${pages.length}'),
                             tool(
                                 'Next page',
                                 Icons.chevron_right,
                                 index == pages.length - 1
                                     ? null
-                                    : () => change(() => index++)),
+                                    : () => selectPage(index + 1)),
                             tool(
                                 'New page',
                                 Icons.note_add_outlined,

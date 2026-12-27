@@ -57,7 +57,7 @@ flowchart TB
 | `Inventory` | Item catalogue, immutable non-negative stock ledger, segregated purchase request approvals |
 | `Hostel` | Buildings/rooms/bed-capacity allocations and vacate history |
 | `LMS` | Assignments, submissions, score-validated grading |
-| [Smartboards](docs/operations/SMARTBOARDS.md) | Editable private boards, connected cloud drives, browser casting, classroom display registration and controls |
+| [Smartboards](docs/operations/SMARTBOARDS.md) | Recoverable private boards, version history, teaching tools, live polls, homework PDFs and section-scoped QR casting |
 | `Events` | School calendar events and holiday CSV import |
 
 ## Security, Testing & Operations

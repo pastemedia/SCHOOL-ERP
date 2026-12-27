@@ -25,7 +25,8 @@ class _RosterEntry {
 }
 
 class AttendanceScreen extends ConsumerStatefulWidget {
-  const AttendanceScreen({super.key});
+  final String? initialSection;
+  const AttendanceScreen({super.key,this.initialSection});
 
   @override
   ConsumerState<AttendanceScreen> createState() => _AttendanceScreenState();
@@ -139,7 +140,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       if (!mounted) return;
       setState(() {
         _sections = sections;
-        _selectedSectionId = sections.isNotEmpty ? sections.first['id'].toString() : null;
+        _selectedSectionId = sections.any((s)=>s['id']==widget.initialSection) ? widget.initialSection : sections.isNotEmpty ? sections.first['id'].toString() : null;
       });
       if (_selectedSectionId != null) {
         await _loadRoster();

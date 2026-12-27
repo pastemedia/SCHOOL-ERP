@@ -3477,6 +3477,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("Archived")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid>("OwnerId")
                         .HasColumnType("uuid");
 
@@ -3505,6 +3508,30 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.ToTable("board_files", "lms");
                 });
 
+            modelBuilder.Entity("OmegaSchool.Domain.Lms.BoardRevision", b =>
+                {
+                    b.Property<Guid>("FileId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Revision")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Pages")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("Updated")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("FileId", "Revision");
+
+                    b.ToTable("board_revisions", "lms");
+                });
+
             modelBuilder.Entity("OmegaSchool.Domain.Lms.ClassroomDisplay", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3518,8 +3545,15 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.Property<bool>("Blanked")
                         .HasColumnType("boolean");
 
+                    b.Property<DateTimeOffset?>("Expires")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<bool>("Maintenance")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<string>("Room")
                         .IsRequired()
@@ -3527,6 +3561,13 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
 
                     b.Property<Guid>("SchoolId")
                         .HasColumnType("uuid");
+
+                    b.Property<Guid?>("SectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServiceNotes")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<string>("TokenHash")
                         .IsRequired()
@@ -6352,6 +6393,15 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.HasOne("OmegaSchool.Domain.Library.LibraryTitle", null)
                         .WithMany("Copies")
                         .HasForeignKey("LibraryTitleId");
+                });
+
+            modelBuilder.Entity("OmegaSchool.Domain.Lms.BoardRevision", b =>
+                {
+                    b.HasOne("OmegaSchool.Domain.Lms.BoardFile", null)
+                        .WithMany()
+                        .HasForeignKey("FileId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("OmegaSchool.Domain.Lms.Lesson", b =>

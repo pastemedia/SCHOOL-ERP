@@ -134,6 +134,7 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         const string root = "/api/v1/smartboards";
         var file = $"{root}/files/{Guid.NewGuid()}";
         var drawing = new { portrait = false, grid = true,
+            images = new[] { "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=" },
             pages = new[] { new[] { new { color = 4278190080u, points = new[] { 1, 2, 3, 4 } } } } };
         var save = new { revision = 0, title = "Geometry", drawing };
         (await _client.PutAsJsonAsync(file, save)).EnsureSuccessStatusCode();
@@ -156,11 +157,13 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(root + "/displays", display)).StatusCode);
         var cast = $"{root}/cast/{id}";
         var session = Guid.NewGuid();
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
+        SetBearer(admin);
         (await _client.PatchAsJsonAsync(cast, new { session, drawing })).EnsureSuccessStatusCode();
+        Assert.Contains("iVBORw0KGgo", await receiver.GetStringAsync("/board/frame"));
         Assert.Contains("4278190080", await receiver.GetStringAsync("/board/frame"));
         (await _client.PatchAsJsonAsync(cast, new { session, heartbeat = true })).EnsureSuccessStatusCode();
-        SetBearer(admin);
-        Assert.Equal(HttpStatusCode.Conflict, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PatchAsJsonAsync(cast, new { session = Guid.NewGuid(), drawing })).StatusCode);
         async Task Command(string cmd) =>
             (await _client.PatchAsJsonAsync($"{root}/displays/{id}/{cmd}", new { })).EnsureSuccessStatusCode();
         await Command("blank");
@@ -169,9 +172,22 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Contains("live", await receiver.GetStringAsync("/board/frame"));
         await Command("maintenance");
         Assert.Equal(HttpStatusCode.NotFound, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
+        var renew = await _client.PatchAsJsonAsync($"{root}/displays/{id}/renew", new { });
+        renew.EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await receiver.GetAsync("/board/frame")).StatusCode);
+        receiver.DefaultRequestHeaders.Remove("X-Board-Key");
+        receiver.DefaultRequestHeaders.Add("X-Board-Key", (await renew.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString());
+        await Command("resume");
+        Assert.Contains("ready", await receiver.GetStringAsync("/board/frame"));
         await Command("revoke");
         Assert.Equal(HttpStatusCode.Unauthorized, (await receiver.GetAsync("/board/frame")).StatusCode);
-        (await _client.DeleteAsync(file + "/1")).EnsureSuccessStatusCode();
+        (await _client.PutAsJsonAsync(file, new { revision = 1, title = "Updated", drawing })).EnsureSuccessStatusCode();
+        Assert.Contains("Geometry", await _client.GetStringAsync(file + "/history/1"));
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.DeleteAsync(file + "/2")).StatusCode);
+        (await _client.PatchAsJsonAsync(file + "/2/archive", new { })).EnsureSuccessStatusCode();
+        (await _client.PatchAsJsonAsync(file + "/3/archive", new { })).EnsureSuccessStatusCode();
+        (await _client.PatchAsJsonAsync(file + "/4/archive", new { })).EnsureSuccessStatusCode();
+        (await _client.DeleteAsync(file + "/5")).EnsureSuccessStatusCode();
     }
 
     private void SetBearer(string token) =>
@@ -371,6 +387,7 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var auditorToken = await CreateUserAndLoginAsync("External Auditor", "auditor@kvps.test", "Password123", [RoleNames.Auditor]);
         var teacherToken = await CreateUserAndLoginAsync("Teacher Unassigned", "teacher@kvps.test", "Password123", [RoleNames.Teacher]);
 
+        var participant = await CreateUserAndLoginAsync("Participant", "poll@kvps.test", "Password123", [RoleNames.Student]);
         Guid guardianUserId;
         Guid sectionId;
         Guid enrolmentAId;
@@ -378,6 +395,8 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         {
             var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
             guardianUserId = (await db.Users.FirstAsync(u => u.Email == "guardianA@kvps.test")).Id;
+            (await db.Students.SingleAsync(x => x.Id == studentAId)).UserId =
+                (await db.Users.SingleAsync(x => x.Email == "poll@kvps.test")).Id;
             var linkA = await db.StudentGuardians.Include(l => l.Guardian).FirstAsync(l => l.StudentId == studentAId);
             linkA.Guardian!.UserId = guardianUserId;
             var enrolA = await db.Enrolments.FirstAsync(e => e.StudentId == studentAId);
@@ -385,6 +404,25 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             enrolmentAId = enrolA.Id;
             await db.SaveChangesAsync();
         }
+
+        const string polls = "/api/v1/smartboards/polls";
+        var question = new { sectionId, question = "Five plus five?", choices = new[] { "10", "20" }, answer = 0 };
+        SetBearer(teacherToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(polls + "/start", question)).StatusCode);
+        SetBearer(adminToken);
+        var start = await _client.PostAsJsonAsync(polls + "/start", question);
+        start.EnsureSuccessStatusCode();
+        var pollId = (await start.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        SetBearer(participant);
+        var result = await _client.GetStringAsync(polls + "/active");
+        Assert.Contains("Five plus five?", result);
+        Assert.DoesNotContain("answer", result);
+        var pollResponse = new { pollId, vote = 0, raised = true };
+        (await _client.PatchAsJsonAsync($"{polls}/{sectionId}", pollResponse)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PatchAsJsonAsync($"{polls}/{sectionId}", pollResponse)).StatusCode);
+        Assert.Contains("\"correct\":true", await _client.GetStringAsync(polls + "/active"));
+        SetBearer(adminToken);
+        (await _client.DeleteAsync($"{polls}/{sectionId}/{pollId}")).EnsureSuccessStatusCode();
 
         // Guardian A can access Student A, NOT Student B
         SetBearer(guardianToken);

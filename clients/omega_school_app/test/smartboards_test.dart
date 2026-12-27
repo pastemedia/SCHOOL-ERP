@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:convert';
 import 'package:omega_api_client/omega_api_client.dart';
 import 'package:flutter/material.dart';
@@ -6,6 +7,94 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:omega_school_app/features/smartboards/smartboards.dart';
 
 void main() {
+  testWidgets('Interrupted lessons recover only for their signed-in account',
+      (t) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    Future<void> launch(String scope) async {
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+      await t.pumpWidget(
+          MaterialApp(home: Scaffold(body: Smartboards(scope: scope))));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Blank board'));
+      await t.pumpAndSettle();
+    }
+
+    await launch('board.school.teacher');
+    await t.drag(find.byKey(const ValueKey('drawing')), const Offset(40, 40));
+    await t.pump(const Duration(seconds: 3));
+    await t.pumpAndSettle();
+    await launch('board.school.other');
+    expect(find.text('Recover'), findsNothing);
+    await launch('board.school.teacher');
+    await t.tap(find.text('Recover'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close board'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Discard pages'));
+    await t.pumpAndSettle();
+    await launch('board.school.teacher');
+    expect(find.text('Recover'), findsNothing);
+  });
+  testWidgets('Shape, text and function plots survive editable save',
+      (t) async {
+    t.view.physicalSize = const Size(1280, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final api = _Api();
+    await t.pumpWidget(
+        MaterialApp(home: Scaffold(body: Smartboards(client: api))));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Graph paper'));
+    await t.pumpAndSettle();
+    Future<void> choose(String label) async {
+      await t.tap(find.byTooltip('Teaching tools'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text(label));
+      await t.pumpAndSettle();
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+
+    await choose('Rectangle');
+    final canvas = find.byKey(const ValueKey('drawing'));
+    await t.drag(canvas, const Offset(65, 40));
+    await t.pumpAndSettle();
+    await choose('Text');
+    await t.enterText(find.byType(TextField), 'Quadrilateral');
+    await t.tap(find.text('Apply'));
+    await t.pumpAndSettle();
+    await t.tap(canvas);
+    await t.pumpAndSettle();
+    await choose('Plot function');
+    await t.tap(find.text('Plot'));
+    await t.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    await t.tap(find.byTooltip('Save board'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    final pages = api.file!['drawing']['pages'];
+    expect(pages[0][0]['points'].length, 10);
+    expect(pages[0][1]['text'], 'Quadrilateral');
+    expect(pages[1].last['text'], 'y = sin(x)');
+    await t.tap(find.byTooltip('Close board'));
+    await t.pumpAndSettle();
+    final entry = find.widgetWithText(ListTile, 'Smartboard');
+    await t.ensureVisible(entry);
+    await t.pumpAndSettle();
+    await t.tap(entry);
+    await t.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+    await t.tap(find.byTooltip('Next page'));
+    await t.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    await t.tap(find.byTooltip('Save board'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Save'));
+    await t.pumpAndSettle();
+    expect(api.file!['drawing']['pages'], pages);
+  });
   test('Drive files open as copies and reject malformed coordinates', () {
     final points = [10, 20];
     final doc = {
@@ -53,7 +142,7 @@ void main() {
     await t.pumpAndSettle();
     expect(api.file!['drawing']['pages'].length, 2);
     await tool('Close board');
-    await t.tap(find.text('Discard pages'));
+    expect(find.text('Discard pages'), findsNothing);
     await t.pumpAndSettle();
     expect(api.file!['title'], 'Shapes');
     await t.drag(find.byType(ListView), const Offset(0, -480));

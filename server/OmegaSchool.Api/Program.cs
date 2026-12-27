@@ -194,6 +194,7 @@ app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
 app.MapCourses();
 app.MapSmartboards();
+app.MapClassPolls();
 app.MapOffice();
 app.MapIntegrations();
 

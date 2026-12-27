@@ -116,6 +116,7 @@ ScreenGuide guideForRoute(String route) {
         summary: 'Teach on a connected screen using a pen, touch or mouse.',
         steps: [
           'Open a blank board or choose Present on smartboard inside a course lesson.',
+          'Teaching tools include image annotation, PDF homework, page previews, plots and live questions.',
           'Use Ctrl+Z to undo, Ctrl+Y to redo and Ctrl+S to export the current page.',
           'Save all pages with Ctrl+Shift+S on the school server or use the folder icon for an editable cloud drive file. Cast sends only the current drawing.',
         ],
@@ -196,7 +197,7 @@ List<String> keywordsForRoute(String route) {
     '/hr-payroll' => ['staff', 'employee', 'salary', 'payroll', 'payslip', 'leave', 'hr'],
     '/staff-self-service' => ['my leave', 'my payslip', 'salary slip', 'teacher portal'],
     '/campus' || '/campus-transport' => ['library', 'book', 'loan', 'bus', 'van', 'route', 'vehicle', 'inventory', 'stock', 'hostel', 'room', 'bed'],
-    '/smartboards' => ['whiteboard', 'draw', 'present', 'classroom'],
+    '/smartboards' => ['whiteboard', 'draw', 'present', 'classroom', 'polls', 'graph', 'cast'],
     '/lms' => ['homework', 'assignment', 'quiz', 'assessment', 'mcq', 'test', 'submission'],
     '/documents' => ['template', 'html', 'print', 'pdf', 'receipt format'],
     '/notices' => ['notice', 'announcement', 'circular', 'message', 'acknowledge'],

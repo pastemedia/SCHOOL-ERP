@@ -11,17 +11,29 @@ using OmegaSchool.Infrastructure.Persistence;
 
 namespace OmegaSchool.Api.Endpoints;
 
-public record InkLine(uint Color, double[] Points);
-public record BoardPages(bool Portrait, bool Grid, InkLine[][] Pages)
+public record InkLine(uint Color, double[] Points, double Width = 6, string? Text = null);
+public record BoardPages(bool Portrait, bool Grid, InkLine[][] Pages, string?[]? Images = null)
 {
     public bool Valid() => Pages is { Length: > 0 and <= 100 } &&
+        (Images == null || (Images.Length == Pages.Length && Images.Count(x => x != null) <= 4 &&
+          Images.Sum(x => x?.Length ?? 0) <= 3000000 && Images.All(IsPageImage))) &&
         Pages.All(page => page is { Length: <= 5000 } && page.All(line =>
-        line?.Points is { Length: >= 2 } p && p.Length % 2 == 0 &&
+        line is { Width: >= 1 and <= 90 } && (line.Text?.Length ?? 0) <= 300 && line.Points is { Length: >= 2 } p && p.Length % 2 == 0 &&
         p.All(v => double.IsFinite(v) && Math.Abs(v) <= 10000))) &&
         Pages.Sum(page => page.Sum(line => line.Points.Length)) <= 300000;
+    private static bool IsPageImage(string? value)
+    {
+        if (value == null) return true;
+        if (value.Length > 1500000 || !value.StartsWith("iVBORw0KGgo", StringComparison.Ordinal)) return false;
+        var buffer = new byte[value.Length];
+        if (!Convert.TryFromBase64String(value, buffer, out var length) || length < 32) return false;
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(16,4));
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(buffer.AsSpan(20,4));
+        return width is > 0 and <= 1280 && height is > 0 and <= 1280;
+    }
 }
 public record BoardSave(string Title, int Revision, BoardPages Drawing);
-public record RegisterDisplay(string Room, string Asset);
+public record RegisterDisplay(string Room, string Asset, Guid? SectionId = null, string? Model = null, string? ServiceNotes = null);
 public record CastUpdate(Guid Session, BoardPages? Drawing, bool Heartbeat = false);
 public record CastFrame(Guid Owner, Guid Session, Guid Stamp, BoardPages Drawing);
 
@@ -48,7 +60,7 @@ public static class SmartboardEndpoints
         {
             Check(user);
             return await db.Set<BoardFile>().Where(x => x.SchoolId == user.SchoolId && x.OwnerId == user.UserId)
-                .OrderByDescending(x => x.Updated).Select(x => new { x.Id, x.Title, x.Revision, x.Updated }).ToListAsync();
+                .OrderByDescending(x => x.Updated).Select(x => new { x.Id, x.Title, x.Revision, x.Updated, x.Archived }).ToListAsync();
         });
         api.MapGet("/files/{id:guid}", async (Guid id, ICurrentUserContext user, OmegaSchoolDbContext db) =>
         {
@@ -71,6 +83,12 @@ public static class SmartboardEndpoints
                 file = new BoardFile { Id = id, SchoolId = user.SchoolId, OwnerId = user.UserId };
                 db.Add(file);
             }
+            else
+            {
+                if (file.Archived) return Results.Conflict();
+                db.Add(new BoardRevision { FileId = id, Revision = file.Revision, Updated = file.Updated,
+                    Title = file.Title, Pages = file.Pages });
+            }
             file.Title = input.Title.Trim();
             file.Revision++;
             file.Updated = DateTimeOffset.UtcNow;
@@ -79,20 +97,49 @@ public static class SmartboardEndpoints
             catch (DbUpdateException ex) when (Conflict(ex)) { return Results.Conflict(); }
             return Results.Ok(new { file.Id, file.Revision });
         });
+        api.MapGet("/files/{id:guid}/history", async (Guid id, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        {
+            Check(user);
+            var files = db.Set<BoardFile>().Where(x => x.Id == id && x.SchoolId == user.SchoolId && x.OwnerId == user.UserId);
+            return await db.Set<BoardRevision>().Where(x => files.Any(f => f.Id == x.FileId))
+                .OrderByDescending(x => x.Revision).Select(x => new { x.Title, x.Revision, x.Updated }).ToListAsync();
+        });
+        api.MapGet("/files/{id:guid}/history/{revision:int}", async (Guid id, int revision, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        {
+            Check(user);
+            var item = await db.Set<BoardRevision>().SingleOrDefaultAsync(x => x.FileId == id && x.Revision == revision &&
+                db.Set<BoardFile>().Any(f => f.Id == x.FileId && f.SchoolId == user.SchoolId && f.OwnerId == user.UserId));
+            return item == null ? Results.NotFound() : Results.Ok(new { item.Title, drawing = JsonSerializer.Deserialize<BoardPages>(item.Pages, Web) });
+        });
+        api.MapPatch("/files/{id:guid}/{revision:int}/archive", async (Guid id, int revision, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        {
+            Check(user);
+            var changed = await db.Set<BoardFile>().Where(x => x.Id == id && x.SchoolId == user.SchoolId &&
+                x.OwnerId == user.UserId && x.Revision == revision).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Archived, x => !x.Archived).SetProperty(x => x.Revision, x => x.Revision + 1));
+            return changed == 1 ? Results.Ok(new { done = true }) : Results.Conflict();
+        });
         api.MapDelete("/files/{id:guid}/{revision:int}", async (Guid id, int revision, ICurrentUserContext user, OmegaSchoolDbContext db) =>
         {
             Check(user);
             var count = await db.Set<BoardFile>().Where(x => x.Id == id && x.SchoolId == user.SchoolId &&
-                x.OwnerId == user.UserId && x.Revision == revision).ExecuteDeleteAsync();
+                x.OwnerId == user.UserId && x.Archived && x.Revision == revision).ExecuteDeleteAsync();
             return count == 1 ? Results.Ok(new { deleted = true }) : Results.Conflict();
         });
 
-        api.MapGet("/displays", async (ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        api.MapGet("/displays", async (IResourceAuthorizationService auth, ICurrentUserContext user, OmegaSchoolDbContext db) =>
         {
             Check(user);
-            var displays = await db.Set<ClassroomDisplay>().AsNoTracking().Where(d => d.SchoolId == user.SchoolId)
+            var query = db.Set<ClassroomDisplay>().AsNoTracking().Where(d => d.SchoolId == user.SchoolId);
+            if (!Manager(user))
+            {
+                var ids = (await auth.GetAssignedSectionIdsAsync()).ToArray();
+                query = query.Where(d => d.SectionId != null && ids.Contains(d.SectionId.Value) && d.Expires > DateTimeOffset.UtcNow);
+            }
+            var admin = Manager(user);
+            var displays = await query
                 .OrderBy(d => d.Room).ToListAsync();
-            return displays.Select(d => new { d.Id, d.Room, d.Asset, d.Blanked, d.Maintenance,
+            return displays.Select(d => new { d.Id, d.Room, d.Asset, d.Model, d.SectionId, d.Expires, serviceNotes = admin ? d.ServiceNotes : null, d.Blanked, d.Maintenance,
                 online = live.TryGetValue(d.Id, out _), presenting = live.TryGetValue(d.Version, out _) });
         });
         api.MapPatch("/displays", async (RegisterDisplay input, ICurrentUserContext user, OmegaSchoolDbContext db, HttpResponse response) =>
@@ -100,23 +147,35 @@ public static class SmartboardEndpoints
             Check(user, true);
             if (string.IsNullOrWhiteSpace(input.Room) || string.IsNullOrWhiteSpace(input.Asset) ||
                 input.Room.Length > 80 || input.Asset.Length > 80) return Results.BadRequest();
+            if ((input.Model?.Length ?? 0) > 100 || (input.ServiceNotes?.Length ?? 0) > 500 ||
+                input.SectionId != null && !await db.Sections.AnyAsync(x => x.SchoolId == user.SchoolId && x.Id == input.SectionId))
+                return Results.BadRequest();
             var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             var display = new ClassroomDisplay { Id = Guid.NewGuid(), SchoolId = user.SchoolId,
-                Room = input.Room.Trim(), Asset = input.Asset.Trim().ToUpperInvariant(), Version = Guid.NewGuid(), TokenHash = Hash(token) };
+                SectionId = input.SectionId, Model = input.Model ?? "", ServiceNotes = input.ServiceNotes ?? "",
+                Expires = DateTimeOffset.UtcNow.AddHours(8), Room = input.Room.Trim(), Asset = input.Asset.Trim().ToUpperInvariant(), Version = Guid.NewGuid(), TokenHash = Hash(token) };
             db.Add(display);
             try { await db.SaveChangesAsync(); }
             catch (DbUpdateException ex) when (Conflict(ex)) { return Results.Conflict(); }
             response.Headers.CacheControl = "no-store";
             return Results.Ok(new { display.Id, token });
         });
-        api.MapPatch("/displays/{id:guid}/{command}", async (Guid id, string command, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        api.MapPatch("/displays/{id:guid}/{command}", async (Guid id, string command, ICurrentUserContext user, OmegaSchoolDbContext db, HttpResponse response) =>
         {
             Check(user, true);
             var d = await db.Set<ClassroomDisplay>().SingleOrDefaultAsync(x => x.Id == id && x.SchoolId == user.SchoolId);
             if (d == null) return Results.NotFound();
             var old = d.Version;
+            response.Headers.CacheControl = "no-store";
+            string? renewed = null;
             switch (command)
             {
+                case "renew":
+                    renewed = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                    d.TokenHash = Hash(renewed);
+                    d.Expires = DateTimeOffset.UtcNow.AddHours(8);
+                    d.Version = Guid.NewGuid();
+                    break;
                 case "blank": d.Blanked = true; break;
                 case "resume": d.Blanked = d.Maintenance = false; break;
                 case "maintenance": d.Maintenance = true; d.Version = Guid.NewGuid(); break;
@@ -125,14 +184,17 @@ public static class SmartboardEndpoints
             }
             try { await db.SaveChangesAsync(); }
             catch (DbUpdateConcurrencyException) { return Results.Conflict(); }
-            if (command is "maintenance" or "revoke") live.Remove(old);
-            return Results.Ok(new { done = true });
+            if (command is "maintenance" or "revoke" or "renew") live.Remove(old);
+            if (command == "renew") live.Remove(id);
+            return Results.Ok(new { done = true, token = renewed });
         });
-        api.MapPatch("/cast/{id:guid}", async (Guid id, CastUpdate input, ICurrentUserContext user, OmegaSchoolDbContext db) =>
+        api.MapPatch("/cast/{id:guid}", async (Guid id, CastUpdate input, IResourceAuthorizationService auth, ICurrentUserContext user, OmegaSchoolDbContext db) =>
         {
             Check(user);
             var d = await db.Set<ClassroomDisplay>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id && x.SchoolId == user.SchoolId);
-            if (d == null || d.Maintenance) return Results.NotFound();
+            if (d == null || d.Maintenance || !(d.Expires > DateTimeOffset.UtcNow)) return Results.NotFound();
+            if (!Manager(user) && (d.SectionId == null || !(await auth.GetAssignedSectionIdsAsync()).Contains(d.SectionId.Value)))
+                throw DomainException.Forbidden();
             if (input.Session == Guid.Empty || input.Drawing != null &&
                 (input.Drawing.Pages?.Length != 1 || !input.Drawing.Valid())) return Results.BadRequest();
             lock (gate)
@@ -147,7 +209,7 @@ public static class SmartboardEndpoints
                     var frame = input.Drawing == null ? previous :
                         new CastFrame(user.UserId, input.Session, Guid.NewGuid(), input.Drawing);
                     if (frame == null) return Results.Conflict();
-                    var size = 1024 + frame.Drawing.Pages[0].Sum(line => 128 + 8 * line.Points.Length);
+                    var size = 1024 + 2 * (frame.Drawing.Images?[0]?.Length ?? 0) + frame.Drawing.Pages[0].Sum(line => 128 + 8 * line.Points.Length + 2 * (line.Text?.Length ?? 0));
                     live.Set(d.Version, frame, new MemoryCacheEntryOptions().SetSize(size).SetAbsoluteExpiration(TimeSpan.FromSeconds(10)));
                     if (!ReferenceEquals(live.Get<CastFrame>(d.Version), frame)) return Results.StatusCode(503);
                 }
@@ -157,7 +219,7 @@ public static class SmartboardEndpoints
 
         app.MapGet("/board", (HttpResponse response) =>
         {
-            response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'";
+            response.Headers["Content-Security-Policy"] = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; frame-ancestors 'none'";
             return Results.Content(Receiver.Html, "text/html; charset=utf-8");
         }).AllowAnonymous();
         app.MapGet("/board/frame", async (HttpContext http, OmegaSchoolDbContext db) =>
@@ -166,7 +228,7 @@ public static class SmartboardEndpoints
             var token = http.Request.Headers["X-Board-Key"].ToString();
             if (token.Length != 64) return Results.Unauthorized();
             var hash = Hash(token);
-            var d = await db.Set<ClassroomDisplay>().AsNoTracking().SingleOrDefaultAsync(x => x.TokenHash == hash);
+            var d = await db.Set<ClassroomDisplay>().AsNoTracking().SingleOrDefaultAsync(x => x.TokenHash == hash && x.Expires > DateTimeOffset.UtcNow);
             if (d == null) return Results.Unauthorized();
             live.Set(d.Id, true, new MemoryCacheEntryOptions().SetSize(128).SetAbsoluteExpiration(TimeSpan.FromSeconds(8)));
             if (d.Blanked || d.Maintenance) return Results.Ok(new { state = "blank" });
