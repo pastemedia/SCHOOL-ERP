@@ -43,6 +43,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) _children = [];
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 

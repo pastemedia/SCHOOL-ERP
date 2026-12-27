@@ -26,6 +26,23 @@ class _MockAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  test('student search follows all cursors and preserves section and query', () async {
+    final adapter = _MockAdapter((opts) {
+      final q = opts.queryParameters;
+      expect(q['search'], 'Devi');
+      expect(q['sectionId'], 'a');
+      final page = int.parse(q['cursor'] as String? ?? '0');
+      return ResponseBody.fromString(jsonEncode({
+        'items': [{'id': 's$page', 'fullName': 'Devi', 'admissionNumber': 'ADM-$page'}],
+        'nextCursor': page == 2 ? null : '${page + 1}',
+      }), 200, headers: {'content-type': ['application/json']});
+    });
+    final dio = Dio()..httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://localhost', dio: dio);
+    final rows = await client.getStudents(sectionId: 'a', search: 'Devi', pageSize: 1);
+    expect(rows.map((s) => s.id), ['s0', 's1', 's2']);
+  });
+
   test('injects Bearer token and auto Idempotency-Key on mutations (omitted on /auth/)', () async {
     final adapter = _MockAdapter((opts) {
       if (opts.path.contains('/auth/login')) {

@@ -29,6 +29,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) _students = [];
     WidgetsBinding.instance.addPostFrameCallback((_) => _initLoad());
   }
 

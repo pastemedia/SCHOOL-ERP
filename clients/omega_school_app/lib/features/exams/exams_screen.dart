@@ -496,7 +496,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
 
     for (final r in _rows) {
       if (r.isAbsent || r.isExempt || r.score == null) continue;
-      if (r.score! < 0 || r.score! > maxMarks) {
+      if (!r.score!.isFinite || r.score! < 0 || r.score! > maxMarks) {
         setState(() => _statusMsg = 'Invalid mark for ${r.student}: score must be between 0 and ${maxMarks.toStringAsFixed(0)} (or tap AB / EX).');
         return;
       }
@@ -764,6 +764,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         ? _selectedExamSubjectId
         : (examSubs.isNotEmpty ? examSubs.first['id'].toString() : null);
 
+    final maximum = examSubs.where((s) => s['id'].toString() == safeExamSubId).firstOrNull?['maxMarks'] ?? 100;
     return ListView(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: moduleInsets(context),
@@ -925,10 +926,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                         textInputAction: TextInputAction.next,
                                         key: ValueKey('${r.enrolmentId}-$_marksReloadNonce-${r.isAbsent}-${r.isExempt}'),
                                         enabled: !r.isAbsent && !r.isExempt,
-                                        initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toStringAsFixed(0) ?? ''),
-                                        keyboardType: TextInputType.number,
+                                        initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toString().replaceFirst(RegExp(r'\.0$'), '') ?? ''),
+                                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
                                         decoration: InputDecoration(
-                                          labelText: r.isAbsent ? 'AB' : (r.isExempt ? 'EX' : '/ 100'),
+                                          labelText: r.isAbsent ? 'AB' : (r.isExempt ? 'EX' : '/ $maximum'),
                                           isDense: true,
                                         ),
                                         onChanged: (v) => r.score = double.tryParse(v),

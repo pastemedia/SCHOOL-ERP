@@ -574,13 +574,24 @@ class OmegaApiClient {
   // ---- Students & Guardians (STU / GUA) ----
   Future<List<StudentSummary>> getStudents({String? search, String? sectionId, int pageSize = 50}) =>
       _guard(() async {
-        final res = await _dio.get<Map<String, dynamic>>('/api/v1/students', queryParameters: {
-          if (search != null && search.isNotEmpty) 'search': search,
-          if (sectionId != null && sectionId.isNotEmpty) 'sectionId': sectionId,
-          'pageSize': pageSize,
-        });
-        final items = res.data?['items'] as List<dynamic>? ?? [];
-        return items.map((e) => StudentSummary.fromJson(e as Map<String, dynamic>)).toList();
+        final students = <StudentSummary>[];
+        final seen = <String>{};
+        String? cursor;
+        do {
+          final res = await _dio.get<Map<String, dynamic>>('/api/v1/students', queryParameters: {
+            if (search != null && search.isNotEmpty) 'search': search,
+            if (sectionId != null && sectionId.isNotEmpty) 'sectionId': sectionId,
+            if (cursor != null) 'cursor': cursor,
+            'pageSize': pageSize,
+          });
+          final items = res.data!['items'] as List<dynamic>;
+          students.addAll(items.map((e) => StudentSummary.fromJson(e as Map<String, dynamic>)));
+          cursor = res.data!['nextCursor'] as String?;
+          if (cursor != null && !seen.add(cursor)) {
+            throw const FormatException('Student list returned a repeated cursor.');
+          }
+        } while (cursor != null);
+        return students;
       });
 
   Future<Map<String, dynamic>> getStudentDetail(String id) => _guard(() async {

@@ -50,7 +50,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     {'code': '1100', 'name': 'Fee Receivables', 'type': 'Asset', 'debit': 10000.0, 'credit': 1500.0},
     {'code': '4000', 'name': 'Tuition & Fee Income', 'type': 'Income', 'debit': 0.0, 'credit': 10000.0},
   ];
-  bool _isBalanced = true;
+  bool? _isBalanced = true;
 
   List<Map<String, dynamic>> _feeHeads = const [
     {'id': 'fh-1', 'code': 'TUI', 'name': 'Tuition Fee'},
@@ -71,6 +71,17 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _isBalanced = null;
+      _students = [];
+      _invoices = [];
+      _trialBalanceRows = [];
+      _feeHeads = [];
+      _receipts = [];
+      _selectedStudentId = null;
+      _selectedInvoiceId = null;
+      _amountCtrl.clear();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
@@ -92,6 +103,10 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _loadAll() async {
     if (!_isLive) return;
+    setState(() {
+      _isBalanced = null;
+      _trialBalanceRows = [];
+    });
     final session = ref.read(appSessionProvider);
     final client = ref.read(appSessionProvider.notifier).client!;
     try {
@@ -134,10 +149,15 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       try {
         orders = await client.getOnlinePaymentOrders();
       } catch (_) {}
-      Map<String, dynamic> tb = {'accounts': const [], 'isBalanced': true};
+      Map<String, dynamic> tb = const {};
       try {
-        tb = await client.getTrialBalance();
-      } catch (_) {}
+        if (session.hasAnyRole(['Principal', 'SchoolAdmin', 'Accountant', 'Auditor'])) {
+          tb = await client.getTrialBalance();
+        }
+      } catch (_) {
+        // Only a successful server response can verify the ledger.
+        tb = const {};
+      }
       List<InvoiceSummary> invs = [];
       if (selectedSt != null) {
         invs = await client.getInvoices(studentId: selectedSt);
@@ -158,7 +178,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _fiscalPeriods = periods;
         _onlineOrders = orders;
         _trialBalanceRows = (tb['accounts'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
-        _isBalanced = tb['isBalanced'] == true;
+        _isBalanced = tb['isBalanced'] as bool?;
       });
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Load failed: $e');
@@ -1017,8 +1037,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
               children: [
                 ModuleHeading('Fees & Double-Entry Ledger', icon: Icons.payments_outlined, color: const Color(0xFF315FB1)),
                 StatusIndicatorBadge(
-                  level: _isBalanced ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
-                  label: _isBalanced ? 'Ledger Balanced' : 'Ledger Imbalance!',
+                  level: _isBalanced == null ? OmegaHealthLevel.degraded : _isBalanced! ? OmegaHealthLevel.normal : OmegaHealthLevel.failed,
+                  label: _isBalanced == null ? 'Ledger unverified' : _isBalanced! ? 'Ledger Balanced' : 'Ledger Imbalance!',
                 ),
                 OutlinedButton.icon(onPressed: _loadAll, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
               ],
@@ -1327,7 +1347,9 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
-                      if (MediaQuery.sizeOf(context).width < 840)
+                      if (_isBalanced == null)
+                        const Card(child: ListTile(title: Text('Trial balance unavailable')))
+                      else if (MediaQuery.sizeOf(context).width < 840)
                         Card(
                           child: Column(children: [
                             for (final row in _trialBalanceRows)

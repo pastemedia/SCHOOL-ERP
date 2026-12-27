@@ -322,16 +322,22 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                     onPressed: () async {
                                       final scoreCtrl = TextEditingController(text: s['score']?.toString() ?? '');
                                       final fbCtrl = TextEditingController(text: s['feedback']?.toString() ?? '');
+                                      final gradeKey = GlobalKey<FormState>();
                                       final save = await showModuleDialog<bool>(
                                         context: ctx,
                                         builder: (gCtx) => ModuleDialog(icon: Icons.menu_book_outlined,
                                           title: Text('Grade • ${s['studentName'] ?? ''}'),
-                                          content: Column(
+                                          content: Form(key: gradeKey, child: Column(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
-                                              TextField(textInputAction: TextInputAction.next,
+                                              TextFormField(textInputAction: TextInputAction.next,
                                                 controller: scoreCtrl,
-                                                keyboardType: TextInputType.number,
+                                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                                                validator: (value) {
+                                                  final score = double.tryParse(value?.trim() ?? '');
+                                                  return score == null || !score.isFinite || score < 0 || score > maxScore
+                                                      ? 'Enter a score from 0 to $maxScore' : null;
+                                                },
                                                 decoration: InputDecoration(labelText: 'Score (Max $maxScore)'),
                                               ),
                                               const SizedBox(height: 8),
@@ -341,18 +347,20 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                                 decoration: const InputDecoration(labelText: 'Feedback'),
                                               ),
                                             ],
-                                          ),
+                                          )),
                                           actions: [
                                             TextButton(onPressed: () => Navigator.pop(gCtx, false), child: const Text('Cancel')),
-                                            FilledButton(onPressed: () => Navigator.pop(gCtx, true), child: const Text('Save Grade')),
+                                            FilledButton(onPressed: () {
+                                              if (gradeKey.currentState!.validate()) Navigator.pop(gCtx, true);
+                                            }, child: const Text('Save Grade')),
                                           ],
                                         ),
                                       );
-                                      final parsedScore = double.tryParse(scoreCtrl.text.trim()) ?? 0;
+                                      final parsedScore = double.tryParse(scoreCtrl.text.trim());
                                       final fb = fbCtrl.text.trim();
                                       scoreCtrl.dispose();
                                       fbCtrl.dispose();
-                                      if (save != true || !ctx.mounted) return;
+                                      if (save != true || parsedScore == null || !ctx.mounted) return;
                                       if (!_isLive) {
                                         setModal(() {
                                           s['score'] = parsedScore;
