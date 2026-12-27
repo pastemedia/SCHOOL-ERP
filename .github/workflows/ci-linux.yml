@@ -26,6 +26,14 @@ jobs:
       - name: Restore
         run: dotnet restore OmegaSchool.sln
 
+      - name: Audit NuGet packages for known vulnerabilities
+        run: |
+          dotnet list OmegaSchool.sln package --vulnerable --include-transitive | tee nuget-audit.txt
+          if grep -Eq '^\s*>' nuget-audit.txt; then
+            echo "Vulnerable packages detected!"
+            exit 1
+          fi
+
       - name: Build Release
         run: dotnet build OmegaSchool.sln -c Release --no-restore
 
@@ -42,6 +50,18 @@ jobs:
           dotnet publish deployment/service_manager/OmegaSchool.ServerManager -c Release -r win-x64 --self-contained true -o out/win-x64/server-manager
           dotnet publish deployment/updater/OmegaSchool.Updater -c Release -r win-x64 --self-contained true -o out/win-x64/updater
           dotnet publish deployment/recovery/OmegaSchool.Recovery -c Release -r win-x64 --self-contained true -o out/win-x64/recovery
+
+      - name: Generate CycloneDX SBOM
+        run: |
+          dotnet tool install --global CycloneDX
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          dotnet-CycloneDX OmegaSchool.sln -F Json -dpr -o out/sbom -fn omega-school-erp.cdx.json
+
+      - name: Upload CycloneDX SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-school-erp-sbom
+          path: out/sbom/omega-school-erp.cdx.json
 
   flutter:
     name: Flutter Analyze, Test & Builds
