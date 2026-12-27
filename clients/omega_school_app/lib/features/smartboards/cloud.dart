@@ -294,10 +294,21 @@ class _LibraryState extends State<_Library> {
                           const PopupMenuItem(
                               value: 'maintenance',
                               child: Text('Stop for maintenance')),
+                        for (final action in x['hardware'] ?? [])
+                          PopupMenuItem<String>(
+                              enabled: action != 'firmware' ||
+                                  x['maintenance'] == true,
+                              value: 'panel-$action',
+                              child: Text('Hardware · $action')),
                         const PopupMenuItem(
                             value: 'revoke', child: Text('Revoke and remove'))
                       ],
                   onSelected: (cmd) => run(() async {
+                        if (cmd.startsWith('panel-') &&
+                            !await _confirm(context,
+                                "Send ${cmd.substring(6)} to ${x['asset']} in ${x['room']}? This may interrupt a class. Verify device status before retrying.")) {
+                          return;
+                        }
                         if (cmd == 'revoke' &&
                             !await _confirm(context,
                                 "Remove ${x['asset']} and invalidate its link?")) {
@@ -306,6 +317,11 @@ class _LibraryState extends State<_Library> {
                         final result = await widget.api.boardRequest(
                             "displays/${x['id']}/$cmd",
                             method: 'PATCH');
+                        if (cmd.startsWith('panel-') && mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                              content: Text(
+                                  'Command accepted. Check the physical display for completion.')));
+                        }
                         if (cmd == 'renew' && mounted) {
                           await pair(x['room'], result);
                         }

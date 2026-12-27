@@ -155,6 +155,11 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         SetBearer(teacher);
         Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(file)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(root + "/displays", display)).StatusCode);
+        var hardware = $"{root}/displays/{id}/panel-power-on";
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(hardware, new { })).StatusCode);
+        SetBearer(admin);
+        Assert.Equal(HttpStatusCode.NotFound, (await _client.PatchAsJsonAsync(hardware, new { })).StatusCode);
+        SetBearer(teacher);
         var cast = $"{root}/cast/{id}";
         var session = Guid.NewGuid();
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PatchAsJsonAsync(cast, new { session, drawing })).StatusCode);
@@ -440,6 +445,13 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Contains("\"correct\":true", await _client.GetStringAsync(polls + "/active"));
         SetBearer(adminToken);
         (await _client.DeleteAsync($"{polls}/{sectionId}/{pollId}")).EnsureSuccessStatusCode();
+
+        var history = await _client.GetStringAsync(polls + "/history");
+        Assert.Contains(pollId.ToString(), history);
+        Assert.Contains("\"votes\":1", history);
+        Assert.DoesNotContain("question", history);
+        SetBearer(guardianToken);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(polls + "/history")).StatusCode);
 
         // Guardian A can access Student A, NOT Student B
         SetBearer(guardianToken);

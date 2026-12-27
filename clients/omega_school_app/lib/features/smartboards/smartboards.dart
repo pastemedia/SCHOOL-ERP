@@ -1,3 +1,4 @@
+import 'drive_web.dart' if (dart.library.io) 'drive.dart';
 import 'package:url_launcher/url_launcher.dart' show launchUrl;
 import 'package:archive/archive.dart' show ZipDecoder, ArchiveFile;
 import 'package:xml/xml.dart';
@@ -25,6 +26,7 @@ import 'package:flutter/services.dart';
 import '../../core/files/file_saver.dart';
 
 part 'cloud.dart';
+part 'provider.dart';
 part 'shared.dart';
 part 'lessons.dart';
 part "polls.dart";
@@ -237,6 +239,20 @@ class _HomeState extends State<Smartboards> {
         const SizedBox(height: 16),
         if (client != null && widget.scope.isNotEmpty)
           Wrap(spacing: 10, children: [
+            if (supportsMirror)
+              OutlinedButton.icon(
+                  onPressed: () async {
+                    final doc = await _provider(context);
+                    if (!context.mounted || doc == null) return;
+                    await openBoard(context,
+                        scope: widget.scope,
+                        client: client,
+                        title: doc['title'],
+                        saved: doc);
+                    library.currentState?.refresh();
+                  },
+                  icon: const Icon(Icons.cloud_download),
+                  label: const Text('Restore Drive or OneDrive copy')),
             OutlinedButton.icon(
                 onPressed: schedule,
                 icon: const Icon(Icons.schedule),
@@ -520,6 +536,22 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
   late bool reading = widget.lesson.isNotEmpty;
   bool busy = false, closing = false;
   int? pointer;
+  final penClock = Stopwatch()..start();
+  int suppressTouchUntil = 0;
+  bool touchDrawing = false;
+  void nearPen(PointerEvent e) {
+    if (e.kind != ui.PointerDeviceKind.stylus &&
+        e.kind != ui.PointerDeviceKind.invertedStylus) {
+      return;
+    }
+    suppressTouchUntil = penClock.elapsedMilliseconds + 500;
+    if (pointer != null && touchDrawing) {
+      pointer = null;
+      sheet.transfer(true);
+      dirty();
+    }
+  }
+
   final capture = GlobalKey();
   late String fileId = widget.saved?['id'] ?? const Uuid().v4();
   late int revision = widget.saved?['revision'] ?? 0;
@@ -600,7 +632,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> exportFile() async {
+  Future<void> exportFile({bool provider = false}) async {
     if (busy || closing || pointer != null) return;
     setState(() => busy = true);
     try {
@@ -612,6 +644,10 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
         'drawing': snapshot(false)
       }));
       decodeBoardFile(bytes);
+      if (provider) {
+        if (mounted) await _provider(context, upload: bytes);
+        return;
+      }
       message(await saveExportBytes(
           fileName: 'Omega-board-${DateTime.now().millisecondsSinceEpoch}.json',
           bytes: bytes));
@@ -805,6 +841,81 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> recognize() async {
+    final lines = sheet.strokes
+        .skip(sheet.strokes.lastIndexOf(null) + 1)
+        .whereType<_Stroke>()
+        .where((s) => s.text == null && s.color != Colors.transparent)
+        .map((s) => List<double>.of(s.points))
+        .toList();
+    if (lines.isEmpty || lines.length > 100) {
+      message('Write up to 100 pen strokes on a fresh page.');
+      return;
+    }
+    if (!await _confirm(context,
+        'Read English handwriting on this page? Android downloads the model on first use. Erased strokes may still be read.')) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => busy = true);
+    try {
+      final words = await const MethodChannel('omega/display')
+          .invokeListMethod<String>('recognize', {'lines': lines});
+      if (!mounted) return;
+      final options =
+          words?.where((s) => s.trim().isNotEmpty && s.length <= 150).toSet() ??
+              {};
+      if (options.isEmpty) {
+        message('Try a shorter word on a clean page.');
+        return;
+      }
+      final value = await showDialog<String>(
+          context: context,
+          builder: (ctx) => SimpleDialog(
+                  title: const Text('Choose text to place'),
+                  children: [
+                    for (final word in options)
+                      SimpleDialogOption(
+                          onPressed: () => Navigator.pop(ctx, word),
+                          child: Text(word))
+                  ]));
+      if (value != null && mounted) {
+        label = value;
+        message('Tap to place $value');
+      }
+    } catch (_) {
+      message('Check model download access and try again.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> presentSlides() async {
+    try {
+      if (!await _confirm(context,
+          'Open a trusted PPTX in the installed presentation app for original layouts and animations?')) {
+        return;
+      }
+      if (supportsMirror) {
+        final path = (await FilePicker.platform
+                .pickFiles(type: FileType.custom, allowedExtensions: ['pptx']))
+            ?.files
+            .single
+            .path;
+        if (path == null) return;
+        if (path.toLowerCase().endsWith('.pptx') &&
+            await launchUrl(Uri.file(path))) {
+          return;
+        }
+      } else if (await const MethodChannel('omega/display')
+              .invokeMethod<bool>('presentation') ==
+          true) {
+        return;
+      }
+    } catch (_) {}
+    message('Install a compatible PowerPoint viewer and retry.');
+  }
+
   Future<void> slides() async {
     if (busy || pointer != null || pages.length >= 100) return;
     setState(() => busy = true);
@@ -961,6 +1072,9 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
           return;
         }
       } else if (Theme.of(context).platform == TargetPlatform.windows) {
+        if (await launchUrl(
+            Uri.parse('ms-settings-connectabledevices:devicediscovery')))
+          return;
         if (await launchUrl(Uri.parse('ms-settings:display'))) return;
       }
       message('Open system screen mirroring or use the classroom QR receiver.');
@@ -1148,6 +1262,13 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                                   Icons.add_photo_alternate_outlined,
                               'Annotate PDF': Icons.picture_as_pdf,
                               'Import PowerPoint text': Icons.slideshow,
+                              if (supportsMirror ||
+                                  Theme.of(context).platform ==
+                                      TargetPlatform.android)
+                                'Present PowerPoint': Icons.present_to_all,
+                              if (Theme.of(context).platform ==
+                                  TargetPlatform.android)
+                                'Recognize writing': Icons.gesture,
                               'Stylus only': Icons.edit_outlined,
                               'Read EPUB': Icons.menu_book,
                               'Pendulum lab': Icons.science,
@@ -1158,6 +1279,9 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                                 'Move page earlier': Icons.arrow_back,
                               if (index < pages.length - 1)
                                 'Move page later': Icons.arrow_forward,
+                              if (supportsMirror && widget.scope.isNotEmpty)
+                                'Upload to Drive or OneDrive':
+                                    Icons.cloud_upload,
                               'Export all pages to PDF': Icons.picture_as_pdf,
                               'Countdown': Icons.timer,
                               'Zoom and pan': Icons.zoom_in,
@@ -1180,11 +1304,16 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                         ])))));
     if (choice == null || !mounted) return;
     if (choice == 'Prepare homework') return pdfExport(homework: true);
+    if (choice == 'Upload to Drive or OneDrive') {
+      return exportFile(provider: true);
+    }
     if (choice == 'Export all pages to PDF') return pdfExport();
     if (choice == 'Live classroom') {
       return showClassPolls(context, widget.client!, instructor: true);
     }
     if (choice == 'Annotate PDF') return photo(pdf: true);
+    if (choice == 'Recognize writing') return recognize();
+    if (choice == 'Present PowerPoint') return presentSlides();
     if (choice == 'Import PowerPoint text') return slides();
     if (choice == 'Stylus only') {
       setState(() => stylusOnly = !stylusOnly);
@@ -1621,15 +1750,21 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                   key: capture,
                   child: Listener(
                       behavior: HitTestBehavior.opaque,
+                      onPointerHover: nearPen,
                       onPointerDown: (e) {
+                        nearPen(e);
                         if (pointer != null || busy || closing) return;
-                        if (stylusOnly &&
+                        if ((stylusOnly ||
+                                penClock.elapsedMilliseconds <
+                                    suppressTouchUntil ||
+                                e.radiusMajor > 35) &&
                             e.kind == ui.PointerDeviceKind.touch) {
                           return;
                         }
                         if (!capacity(66)) return;
                         remaining--;
                         dirty();
+                        touchDrawing = e.kind == ui.PointerDeviceKind.touch;
                         pointer = e.pointer;
                         setState(() => sheet.add(_Stroke(
                             mode == 'Highlighter' && pen != Colors.transparent
@@ -1648,6 +1783,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                         }
                       },
                       onPointerMove: (e) {
+                        nearPen(e);
                         if (pointer == e.pointer) {
                           if (remaining <= 0) {
                             pointer = null;
@@ -1663,6 +1799,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                         if (pointer == e.pointer) pointer = null;
                       },
                       onPointerUp: (e) {
+                        nearPen(e);
                         if (pointer == e.pointer) pointer = null;
                       },
                       child: CustomPaint(

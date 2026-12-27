@@ -1,4 +1,45 @@
-# Smart classroom 1.4
+
+# Smart classroom 1.5
+
+Upgrade the server and clients together after backing up. Version 1.5 uses the existing audit table. No additional schema changes are required.
+
+## What to test
+
+* End a poll and open **Activity history** in Live classroom. The last 100 explicitly ended sessions for your current assignments survive restarts. Compare responses, correct answers, contributors and strokes remaining at close. The school audit trail retains the instructor, section, times and totals. It excludes question text, individual votes and ink. Expired and interrupted sessions have no summary.
+* On Android write one short English phrase on a clean page, then select **Recognize writing**. Allow the first ML Kit model download. Choose a candidate and tap to place it. Erasing visually does not remove the underlying pen data from recognition. A clear starts a new set. Test the pen while a palm is resting on the screen. The editor filters broad contacts and suppresses finger strokes during pen proximity and for half a second after pen use. Use **Stylus only** if the driver lacks proximity information.
+* Use **Present PowerPoint** with a trusted PPTX on Windows or Android. The installed viewer controls animation, layout and compatibility. Import text or annotate a PDF for work inside the board.
+* Windows tries wireless display discovery first. Use Win+K for Miracast. Android uses system Cast. With a local media file playing in the receiver, **Cast media** requests an AirPlay picker or browser Remote Playback route where available. Local blob media is often unsupported by remote devices. Fall back to OS mirroring. Test the actual route and disconnect it explicitly before leaving. The app does not implement its own Cast, Miracast or AirPlay protocol.
+
+## Desktop private transfers
+
+Use a school-owned OAuth registration and a school account. Enable the Drive API for a Google desktop client with drive.appdata. For Microsoft, configure a public desktop client with delegated Files.ReadWrite.AppFolder and the HTTP loopback redirect on 127.0.0.1 with a dynamic port. The Microsoft app must accept the common endpoint. Approve permissions under school policy.
+
+Choose **Upload to Drive or OneDrive** in Teaching tools. Enter the application ID and, for Google only, the desktop client secret locally. Never enter a web server secret. Sign in within three minutes. **Restore Drive or OneDrive copy** on the signed-in Smartboards page shows up to 100 recent copies from that application. Files are private to the selected provider account and app, independent of ERP login. Use the same provider account and registration when restoring. Save the restored drawing under a new school file. Each transfer needs sign-in and writes a separate snapshot. There is no automatic provider merge, deletion or background reconciliation.
+
+## Optional managed displays
+
+A school IT administrator can configure Home Assistant scripts for supported panels. Test the scripts with a spare panel before connecting them. Put these settings in protected server configuration, using the school GUID and the display GUID returned by the displays API. Supply Token through secret storage only.
+
+```json
+{
+  "ClassroomHardware": {
+    "<school-guid>": {
+      "Origin": "https://automation.school.example",
+      "Panels": {
+        "<display-guid>": {
+          "power-on": "script.lab_on",
+          "power-off": "script.lab_off",
+          "hdmi-1": "script.lab_hdmi1",
+          "hdmi-2": "script.lab_hdmi2",
+          "firmware": "script.lab_update"
+        }
+      }
+    }
+  }
+}
+```
+
+Set ClassroomHardware__<school-guid>__Token to a dedicated Home Assistant token. Omit unsupported commands. Principals and school administrators confirm each action in **Manage display**. Firmware requires maintenance mode. Configure the script to verify model, approved image, power and update status before installing. The API records requests and reports script acceptance only. Check the physical panel and Home Assistant logs before any retry. No commands are available on unconfigured installations.
 
 ## Changes in 1.4
 

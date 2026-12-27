@@ -4301,7 +4301,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndbooleanAndboolean"
+                    "$ref": "#/components/schemas/AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndString[]AndbooleanAndboolean"
                   }
                 }
               }
@@ -4552,6 +4552,18 @@
           },
           "required": true
         },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/v1/smartboards/polls/history": {
+      "get": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
         "responses": {
           "200": {
             "description": "OK"
@@ -5003,7 +5015,7 @@
           }
         }
       },
-      "AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndbooleanAndboolean": {
+      "AnonymousTypeOfGuidAndstringAndstringAndstringAndGuidAndDateTimeOffsetAndstringAndbooleanAndbooleanAndString[]AndbooleanAndboolean": {
         "required": [
           "id",
           "room",
@@ -5014,6 +5026,7 @@
           "serviceNotes",
           "blanked",
           "maintenance",
+          "hardware",
           "online",
           "presenting"
         ],
@@ -5066,6 +5079,15 @@
           },
           "maintenance": {
             "type": "boolean"
+          },
+          "hardware": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           },
           "online": {
             "type": "boolean"

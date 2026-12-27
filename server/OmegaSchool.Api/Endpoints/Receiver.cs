@@ -15,7 +15,7 @@ video{position:fixed;inset:0;background:black;width:100%;height:100%;cursor:auto
 </style>
 <body><p role="status">Connecting…</p><canvas hidden></canvas>
 <video controls hidden playsinline></video>
-<nav hidden><input id="pick" type="file" accept="audio/*,video/*" hidden><button id="play">Media / board</button> <button id="record">Record tab</button></nav>
+<nav hidden><input id="pick" type="file" accept="audio/*,video/*" hidden><button id="play">Media / board</button> <button hidden id="route">Cast media</button> <button id="record">Record tab</button></nav>
 <script>
 const canvas=document.querySelector('canvas'), label=document.querySelector('p');
 const key=location.hash.slice(1)||sessionStorage.getItem('receiver');
@@ -23,18 +23,28 @@ history.replaceState(null,'',location.pathname);
 if(key)sessionStorage.setItem('receiver',key);
 let tag='';
 const toolbar=document.querySelector('nav'), rec=document.querySelector('#record'), movie=document.querySelector('video'), picker=document.querySelector('#pick');
+const route=document.querySelector('#route');
+route.onclick=async()=>{
+ if(!clip||toolbar.hidden)return;
+ try {
+  if(movie.webkitShowPlaybackTargetPicker)movie.webkitShowPlaybackTargetPicker();
+  else await movie.remote.prompt();
+ } catch(e){
+  if(e.name!=='NotAllowedError')alert('This browser or display cannot route this file. Use system screen mirroring.');
+ }
+};
 let recording,clip,epoch=0;
 function stopMedia(){
  if(recording?.state==='recording')recording.stop();
- movie.pause();movie.hidden=true;movie.removeAttribute('src');movie.load();
+ route.hidden=true;movie.pause();movie.hidden=true;movie.removeAttribute('src');movie.load();
  if(clip)URL.revokeObjectURL(clip);clip=null;
  toolbar.hidden=true;epoch++;
 }
-document.querySelector('#play').onclick=()=>{if(clip){movie.pause();movie.hidden=true;URL.revokeObjectURL(clip);clip=null;}else picker.click();};
+document.querySelector('#play').onclick=()=>{if(clip){route.hidden=true;movie.pause();movie.hidden=true;URL.revokeObjectURL(clip);clip=null;}else picker.click();};
 picker.onchange=()=>{
  if(!picker.files[0]||toolbar.hidden)return;
  clip=URL.createObjectURL(picker.files[0]);picker.value='';
- movie.src=clip;movie.hidden=false;movie.play().catch(()=>alert('Select a video or audio file supported by this browser.'));
+ route.hidden=!(movie.remote?.prompt||movie.webkitShowPlaybackTargetPicker);movie.src=clip;movie.hidden=false;movie.play().catch(()=>alert('Select a video or audio file supported by this browser.'));
 };
 movie.onended=()=>document.querySelector('#play').click();
 rec.hidden=!(navigator.mediaDevices?.getDisplayMedia&&window.MediaRecorder);

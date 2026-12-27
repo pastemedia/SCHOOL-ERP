@@ -140,6 +140,7 @@ public static class SmartboardEndpoints
             var displays = await query
                 .OrderBy(d => d.Room).ToListAsync();
             return displays.Select(d => new { d.Id, d.Room, d.Asset, d.Model, d.SectionId, d.Expires, serviceNotes = admin ? d.ServiceNotes : null, d.Blanked, d.Maintenance,
+                hardware = admin ? PanelControl.Available(app.Configuration, d) : Array.Empty<string>(),
                 online = live.TryGetValue(d.Id, out _), presenting = live.TryGetValue(d.Version, out _) });
         });
         api.MapPatch("/displays", async (RegisterDisplay input, ICurrentUserContext user, OmegaSchoolDbContext db, HttpResponse response) =>
@@ -160,11 +161,13 @@ public static class SmartboardEndpoints
             response.Headers.CacheControl = "no-store";
             return Results.Ok(new { display.Id, token });
         });
-        api.MapPatch("/displays/{id:guid}/{command}", async (Guid id, string command, ICurrentUserContext user, OmegaSchoolDbContext db, HttpResponse response) =>
+        api.MapPatch("/displays/{id:guid}/{command}", async (Guid id, string command, ICurrentUserContext user, OmegaSchoolDbContext db, HttpResponse response, IAuditService audit) =>
         {
             Check(user, true);
             var d = await db.Set<ClassroomDisplay>().SingleOrDefaultAsync(x => x.Id == id && x.SchoolId == user.SchoolId);
             if (d == null) return Results.NotFound();
+            if (command.StartsWith("panel-", StringComparison.Ordinal))
+                return await PanelControl.Send(app.Configuration, d, command[6..], audit);
             var old = d.Version;
             response.Headers.CacheControl = "no-store";
             string? renewed = null;

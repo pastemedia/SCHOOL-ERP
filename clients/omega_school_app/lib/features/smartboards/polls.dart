@@ -155,6 +155,11 @@ class _LiveState extends State<_Live> {
   @override
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Live classroom'), actions: [
+        if (widget.instructor)
+          IconButton(
+              tooltip: "Activity history",
+              onPressed: () => _history(context, widget.api),
+              icon: const Icon(Icons.history)),
         IconButton(
             tooltip: 'Refresh',
             onPressed: () => refresh(),
@@ -260,4 +265,42 @@ class _LiveState extends State<_Live> {
                         ]
                       ])))
       ])));
+}
+
+Future<void> _history(BuildContext context, OmegaApiClient api) async {
+  try {
+    final rows = await api.boardList('polls/history');
+    final sections = await api.getSections(assignedOnly: true);
+    final names = {for (final s in sections) s['id']: s['name']};
+    if (!context.mounted) return;
+    int total(String k) => rows.fold<int>(0, (sum, r) => sum + (r[k] as int));
+    await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Completed activities'),
+                content: SizedBox(
+                    width: 480,
+                    child: ListView(shrinkWrap: true, children: [
+                      Text(rows.isEmpty
+                          ? 'End a live activity to save its summary.'
+                          : 'Latest ${rows.length} activities · ${total("votes")} responses'),
+                      for (final row in rows)
+                        ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                                '${names[row["section"]] ?? "Section"} · ${DateTime.parse(row["started"]).toLocal().toString().substring(0, 16)}'),
+                            subtitle: Text(
+                                '${row["votes"]} responses${row["correct"] == null ? "" : " · ${row["correct"]} correct"}\n${row["contributors"]} writers · ${row["marks"]} current strokes'))
+                    ])),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Close'))
+                ]));
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_failure(e))));
+    }
+  }
 }

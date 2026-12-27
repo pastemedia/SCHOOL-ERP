@@ -11,13 +11,45 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private fun openPresentation(result: MethodChannel.Result) {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }, 4512)
+            result.success(true)
+        } catch (e: ActivityNotFoundException) { result.success(false) }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != 4512) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        if (uri.scheme != "content") return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (e: ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, "Install a PowerPoint viewer", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "omega/display").setMethodCallHandler { call, result ->
             val audio = getSystemService(AUDIO_SERVICE) as AudioManager
             val music = AudioManager.STREAM_MUSIC
             val maxVolume = audio.getStreamMaxVolume(music).coerceAtLeast(1)
-            if (call.method == "status") {
+            if (call.method == "recognize") {
+                recognizeWriting(call.argument<List<List<Double>>>("lines")!!, result)
+            } else if (call.method == "presentation") {
+                openPresentation(result)
+            } else if (call.method == "status") {
                 result.success(mapOf(
                     "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
                     "android" to Build.VERSION.RELEASE,

@@ -14,6 +14,7 @@ public record SharedMark(string Action, int Generation, Guid Key, double[]? Poin
 internal record SharedLine(bool Teacher, double[] Points);
 internal sealed record Poll(Guid Owner, ClassQuestion Question)
 {
+    public bool Closing { get; set; }
     public int Generation { get; set; }
     public bool Open { get; set; }
     public List<SharedLine> Lines { get; } = [];
@@ -83,7 +84,7 @@ internal static class ClassPolls
             lock (gate)
             {
                 var p = rooms.Get<Poll>((user.SchoolId, section));
-                if (p == null || p.Id != response.PollId) return Results.NotFound();
+                if (p == null || p.Closing || p.Id != response.PollId) return Results.NotFound();
                 if (response.Vote is int vote)
                 {
                     if (vote < 0 || vote >= p.Question.Choices.Length) return Results.BadRequest();
@@ -101,7 +102,7 @@ internal static class ClassPolls
             lock (gate)
             {
                 var poll = rooms.Get<Poll>((user.SchoolId,section));
-                if (poll?.Id != id || teacher && poll.Owner != user.UserId) return Results.NotFound();
+                if (poll?.Id != id || poll.Closing || teacher && poll.Owner != user.UserId) return Results.NotFound();
                 var offset = generation == poll.Generation && after >= 0 && after <= poll.Lines.Count ? after : 0;
                 return Results.Ok(new { poll.Generation, poll.Open, offset, lines = poll.Lines.Skip(offset).ToArray() });
             }
@@ -113,7 +114,7 @@ internal static class ClassPolls
             lock (gate)
             {
                 var poll = rooms.Get<Poll>((user.SchoolId,section));
-                if (poll?.Id != id || teacher && poll.Owner != user.UserId) return Results.NotFound();
+                if (poll?.Id != id || poll.Closing || teacher && poll.Owner != user.UserId) return Results.NotFound();
                 if (mark.Generation != poll.Generation) return Results.Conflict();
                 if (mark.Action == "draw")
                 {
@@ -142,17 +143,48 @@ internal static class ClassPolls
                 return Results.Ok(new { poll.Generation, poll.Open });
             }
         });
-        api.MapDelete("/{section:guid}/{id:guid}", async (Guid section, Guid id, ICurrentUserContext user, IResourceAuthorizationService auth) =>
+        api.MapGet("/history", async (ICurrentUserContext user, OmegaSchoolDbContext db, IResourceAuthorizationService auth) =>
+        {
+            if (!Instructor(user)) throw DomainException.Forbidden();
+            var sections = (await auth.GetAssignedSectionIdsAsync()).Select(x => x.ToString()).ToArray();
+            var summaries = await db.AuditEvents.AsNoTracking()
+                .Where(x => x.SchoolId == user.SchoolId && x.ActorUserId == user.UserId &&
+                    x.Action == "Classroom.Completed" && x.ResourceType == "ClassSection" && sections.Contains(x.ResourceId))
+                .OrderByDescending(x => x.OccurredAtUtc).Take(100)
+                .Select(x => x.DetailsRedactedJson).ToListAsync();
+            return Results.Ok(summaries.Select(x => System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(x!)));
+        });
+        api.MapDelete("/{section:guid}/{id:guid}", async (Guid section, Guid id, ICurrentUserContext user,
+            IResourceAuthorizationService auth, IAuditService audit) =>
         {
             if (!Instructor(user) || !(await auth.GetAssignedSectionIdsAsync()).Contains(section)) throw DomainException.Forbidden();
+            var key = (user.SchoolId, section);
+            Poll? poll;
+            object summary;
             lock (gate)
             {
-                var key = (user.SchoolId,section);
-                var poll = rooms.Get<Poll>(key);
+                poll = rooms.Get<Poll>(key);
                 if (poll?.Id != id || poll.Owner != user.UserId) return Results.NotFound();
-                rooms.Remove(key);
-                return Results.Ok(new { closed = true });
+                if (poll.Closing) return Results.Conflict();
+                poll.Closing = true;
+                summary = new { id, section, started = poll.Started, ended = DateTimeOffset.UtcNow,
+                    votes = poll.Votes.Count, contributors = poll.Writers.Count, marks = poll.Lines.Count,
+                    correct = poll.Question.Answer.HasValue ? poll.Votes.Values.Count(v => v == poll.Question.Answer) : (int?)null };
             }
+            try
+            {
+                await audit.RecordAsync("Classroom.Completed", "ClassSection", section.ToString(), detailsRedacted: summary);
+            }
+            catch
+            {
+                lock (gate) poll.Closing = false;
+                throw;
+            }
+            lock (gate)
+            {
+                if (rooms.Get<Poll>(key) == poll) rooms.Remove(key);
+            }
+            return Results.Ok(new { closed = true });
         });
     }
 
