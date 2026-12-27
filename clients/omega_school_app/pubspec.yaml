@@ -1,0 +1,31 @@
+name: omega_school_app
+description: Cross-platform adaptive client for Omega School ERP (Windows, Android, iOS, Web)
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  go_router: ^14.6.2
+  dio: ^5.7.0
+  flutter_secure_storage: ^9.2.2
+  uuid: ^4.5.1
+  intl: any
+  omega_design_system:
+    path: ../../packages/design_system
+  omega_api_client:
+    path: ../../packages/generated_dart_client
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

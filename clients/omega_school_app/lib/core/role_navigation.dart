@@ -1,0 +1,55 @@
+import 'package:flutter/material.dart';
+import 'package:omega_design_system/omega_design_system.dart';
+
+import '../localization/app_localizations.dart';
+
+/// Computes strictly role-adaptive navigation items.
+/// Note: Server always enforces resource-level authorization independently of UI visibility.
+List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) {
+  final lower = roles.map((r) => r.toLowerCase()).toSet();
+
+  if (lower.contains('guardian') || lower.contains('student')) {
+    return [
+      OmegaNavItem(label: l10n.t('parentPortal'), icon: Icons.family_restroom, route: '/parent'),
+      OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
+      OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
+      OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+      OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+    ];
+  }
+
+  if (lower.contains('teacher') &&
+      !lower.contains('schooladmin') &&
+      !lower.contains('principal')) {
+    return [
+      OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+      OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
+      OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+      OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+    ];
+  }
+
+  if ((lower.contains('cashier') || lower.contains('accountant')) &&
+      !lower.contains('schooladmin') &&
+      !lower.contains('principal')) {
+    return [
+      OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+      OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
+      OmegaNavItem(label: l10n.t('finance'), icon: Icons.account_balance_outlined, route: '/finance'),
+      OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
+    ];
+  }
+
+  return [
+    OmegaNavItem(label: l10n.t('dashboard'), icon: Icons.dashboard_outlined, route: '/dashboard'),
+    OmegaNavItem(label: l10n.t('admissions'), icon: Icons.how_to_reg_outlined, route: '/admissions'),
+    OmegaNavItem(label: l10n.t('students'), icon: Icons.people_outline, route: '/students'),
+    OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
+    OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
+    OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
+    OmegaNavItem(label: l10n.t('documents'), icon: Icons.badge_outlined, route: '/documents'),
+    OmegaNavItem(label: l10n.t('notices'), icon: Icons.campaign_outlined, route: '/notices'),
+    OmegaNavItem(label: l10n.t('reports'), icon: Icons.bar_chart_outlined, route: '/reports'),
+    OmegaNavItem(label: l10n.t('serverManager'), icon: Icons.dns_outlined, route: '/server'),
+  ];
+}

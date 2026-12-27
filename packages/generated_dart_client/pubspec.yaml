@@ -1,0 +1,16 @@
+name: omega_api_client
+description: Typed Dart API client for Omega School ERP (/api/v1) with LAN TLS pinning
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  dio: ^5.7.0
+  crypto: ^3.0.5
+  uuid: ^4.5.1
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.0
