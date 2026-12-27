@@ -1,5 +1,28 @@
+# Smart classroom 1.6
 
-# Smart classroom 1.5
+Back up school data, install the Windows package and update each client. No new database migration is required for 1.6.
+
+## Two-way sync on desktop
+
+1. Configure an approved desktop application as described under Desktop private transfers below. Sign in to Smartboards and save a board on the school server.
+2. Choose **Two-way cloud sync**, select the board and authorize Google Drive or OneDrive. This creates a separate Omega-Sync file keyed by school board ID. Use the same provider account and OAuth application on every device. Older one-time exports stay independent.
+3. Keep Smartboards open. Saved changes sync every 30 seconds or on **Sync now**. The app checks file versions first. Downloaded changes become a new server revision. Reopen a board already on screen to load the revision. Drafts, deletion, archive operations and the live canvas are excluded.
+4. If both copies change, choose whether to accept the cloud version while keeping the prior school revision in history. Cancel to preserve both. When editing, a conflict pauses sync. Return to Smartboards and reconnect to review it. A missing cloud file, unsupported version tag, expired login or transfer error pauses sync. **Stop cloud sync** closes the connection. One board can be linked per open Smartboards page. No login is retained after the session ends.
+
+## Present a lesson
+
+Choose **Teaching tools → Play animated PPTX**. Tap or press Space, Page Down or Right for the next effect. Swipe, Page Up or Left to go back. Replay resets the current slide. Esc exits. This player reads PPTX slide relationships, basic positioned text, solid fills, embedded JPEG/PNG images and common shape entrance and exit cues. Wipe, fade, zoom and slide effects are approximations. Motion paths use a simple fly-in. Transitions use a push or fade. Playback steps manually through cues, with one entrance and one exit per shape. Limits are 100 slides and 12 MB per deck.
+
+Review the deck before class. Fonts, master layouts, paragraph builds, complex timing, charts, embedded media and macros are unsupported. Use **Present PowerPoint** with the original application for advanced decks.
+
+## Native second-screen projection
+
+* Windows — connect the wireless display with Win+K or attach HDMI, then select Extend with Win+P. Leave the teacher window on the private screen.
+* Android — pair a display that Android exposes as a presentation display. Some panels offer screen mirroring only.
+* In Teaching tools select **Project board**, or use **Project slides** inside the presentation. Select the intended display. Check that only the lesson appears. **Stop projection**, leaving the presentation or backgrounding the app stops output. Use the paired browser receiver when the display is unavailable.
+
+Projection uses a native secondary window and sampled lesson frames. It excludes audio and teacher controls. Smoothness depends on hardware. The OS handles wireless pairing. This release has no independent Chromecast or AirPlay sender.
+
 
 Upgrade the server and clients together after backing up. Version 1.5 uses the existing audit table. No additional schema changes are required.
 

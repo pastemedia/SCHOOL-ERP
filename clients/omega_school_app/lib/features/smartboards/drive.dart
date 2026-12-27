@@ -103,16 +103,17 @@ class DriveSession {
         .toList();
   }
 
-  Future<void> upload(List<int> bytes) async {
+  Future<void> upload(List<int> bytes, {String? syncName}) async {
     if (bytes.length > 8000000) throw const FormatException();
-    final name =
+    final name = syncName ??
         'Omega-${DateTime.now().toUtc().toIso8601String().replaceAll(":", "-")}-${_random().substring(0, 6)}.json';
     if (!google) {
       await http.put('$graph/special/approot:/$name:/content',
           data: Stream.value(bytes),
-          options: Options(
-              contentType: 'application/octet-stream',
-              headers: {'Content-Length': bytes.length}));
+          options: Options(contentType: 'application/octet-stream', headers: {
+            'Content-Length': bytes.length,
+            if (syncName != null) 'If-None-Match': '*'
+          }));
       return;
     }
     final boundary = _random();
@@ -134,6 +135,45 @@ class DriveSession {
             headers: {'Content-Length': body.length}));
   }
 
+  Future<Map<String, dynamic>?> lookup(String name) async {
+    if (!RegExp(r'^Omega-Sync-[a-fA-F0-9-]+\.json$').hasMatch(name)) {
+      throw const FormatException();
+    }
+    if (google) {
+      final result = await http.get(googleApi, queryParameters: {
+        'spaces': 'appDataFolder',
+        'q': "trashed = false and name = '$name'",
+        'fields': 'files(id,size,version)'
+      });
+      final files = result.data['files'] as List;
+      if (files.isEmpty) return null;
+      return Map<String, dynamic>.from(files.single);
+    }
+    final result = await http.get('$graph/special/approot:/$name',
+        options: Options(validateStatus: (code) => code == 200 || code == 404));
+    if (result.statusCode == 404) return null;
+    return {
+      ...result.data as Map<String, dynamic>,
+      'version': result.data['eTag']
+    };
+  }
+
+  Future<void> replace(Map<String, dynamic> item, List<int> bytes) async {
+    if (bytes.length > 8000000) throw const FormatException();
+    final id = Uri.encodeComponent(item['id']);
+    final String? tag = item['tag'] ?? item['eTag'];
+    if (tag == null || tag.isEmpty) throw const FormatException();
+    await http.request(
+        google
+            ? 'https://www.googleapis.com/upload/drive/v3/files/$id?uploadType=media'
+            : '$graph/items/$id/content',
+        data: Stream.value(bytes),
+        options: Options(
+            method: google ? 'PATCH' : 'PUT',
+            contentType: 'application/octet-stream',
+            headers: {'If-Match': tag, 'Content-Length': bytes.length}));
+  }
+
   Future<List<int>> download(Map<String, dynamic> item) async {
     if (int.parse(item['size'].toString()) > 8000000) {
       throw const FormatException();
@@ -145,6 +185,10 @@ class DriveSession {
     var r = await http.get<ResponseBody>(
         google ? '$googleApi/$id?alt=media' : '$graph/items/$id/content',
         options: options);
+    if (google && item.containsKey('version')) {
+      final tag = r.headers.value('etag');
+      if (tag != null) item['tag'] = tag;
+    }
     if (!google && r.statusCode == 302) {
       final link = Uri.parse(r.headers.value('location')!);
       if (link.scheme != 'https') throw const FormatException();

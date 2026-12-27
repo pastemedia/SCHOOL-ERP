@@ -6,6 +6,47 @@ import 'package:omega_school_app/features/smartboards/drive.dart';
 
 void main() {
   for (final google in [true, false]) {
+    test('Two-way sync guards writes with provider version google=$google',
+        () async {
+      final http = Dio();
+      final drive = DriveSession(google, http);
+      addTearDown(drive.close);
+      final seen = <String>[];
+      http.interceptors.add(InterceptorsWrapper(onRequest: (req, handler) {
+        seen.add(req.method);
+        final meta = {
+          'id': 'abc',
+          'size': 2,
+          if (google) 'version': '1' else 'eTag': '"v1"'
+        };
+        Object data = google
+            ? {
+                'files': [meta]
+              }
+            : meta;
+        if (req.responseType == ResponseType.stream) {
+          data = ResponseBody(Stream.value(Uint8List.fromList([123, 125])), 200,
+              headers: {
+                'etag': ['"v1"']
+              });
+        } else if (req.method != 'GET') {
+          expect(req.headers['If-Match'], '"v1"');
+        }
+        handler.resolve(Response(
+            requestOptions: req,
+            data: data,
+            statusCode: 200,
+            headers: Headers.fromMap({
+              'etag': ['"v1"']
+            })));
+      }));
+      final item = await drive.lookup('Omega-Sync-a1.json');
+      await drive.download(item!);
+      await drive.replace(item, [123, 125]);
+      await expectLater(
+          drive.replace({'id': 'abc'}, [1]), throwsFormatException);
+      expect(seen, ['GET', 'GET', google ? 'PATCH' : 'PUT']);
+    });
     test('Private cloud snapshot round trip google=$google', () async {
       final dio = Dio();
       final drive = DriveSession(google, dio);

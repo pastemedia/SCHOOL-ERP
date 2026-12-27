@@ -11,6 +11,63 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var panel: android.app.Presentation? = null
+    private var surface: android.widget.ImageView? = null
+    private var channelId: String? = null
+
+    private fun displays() = (getSystemService(DISPLAY_SERVICE) as android.hardware.display.DisplayManager)
+        .getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+
+    private fun stopPanel() {
+        surface?.setImageDrawable(null)
+        surface = null
+        channelId = null
+        panel?.dismiss()
+        panel = null
+    }
+
+    override fun onPause() {
+        stopPanel()
+        super.onPause()
+    }
+
+    private fun project(call: io.flutter.plugin.common.MethodCall, result: MethodChannel.Result) {
+        val id = call.argument<String>("session")
+        when (call.method) {
+            "panelList" -> result.success(displays().map { mapOf("id" to it.displayId, "name" to it.name) })
+            "panelStart" -> {
+                val target = displays().firstOrNull { it.displayId == call.argument<Int>("display") }
+                if (target == null || !hasWindowFocus()) { result.success(false); return }
+                stopPanel()
+                try {
+                    val window = android.app.Presentation(this, target)
+                    val view = android.widget.ImageView(window.context)
+                    view.setBackgroundColor(android.graphics.Color.BLACK)
+                    window.setContentView(view)
+                    window.setOnDismissListener {
+                        if (panel === window) { panel = null; surface = null; channelId = null }
+                    }
+                    window.show()
+                    panel = window
+                    surface = view
+                    channelId = id
+                    result.success(true)
+                } catch (e: WindowManager.InvalidDisplayException) { result.success(false) }
+            }
+            "panelFrame" -> {
+                if (id != channelId || panel?.isShowing != true) { result.success(false); return }
+                val data = call.argument<ByteArray>("image")!!
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size)
+                surface?.setImageBitmap(bitmap)
+                result.success(bitmap != null)
+            }
+            "panelStop" -> {
+                if (id == channelId) stopPanel()
+                result.success(true)
+            }
+            else -> result.notImplemented()
+        }
+    }
     private fun openPresentation(result: MethodChannel.Result) {
         try {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -42,6 +99,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "omega/display").setMethodCallHandler { call, result ->
+            if (call.method.startsWith("panel")) { project(call, result); return@setMethodCallHandler }
             val audio = getSystemService(AUDIO_SERVICE) as AudioManager
             val music = AudioManager.STREAM_MUSIC
             val maxVolume = audio.getStreamMaxVolume(music).coerceAtLeast(1)

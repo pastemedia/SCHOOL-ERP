@@ -1,6 +1,7 @@
 #include "flutter_window.h"
 
 #include <optional>
+#include "projection.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +26,7 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  classroom::Install(flutter_controller_->engine()->messenger(), GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,6 +42,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  classroom::Stop();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

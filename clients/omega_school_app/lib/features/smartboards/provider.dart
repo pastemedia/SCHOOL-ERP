@@ -1,12 +1,15 @@
 part of 'smartboards.dart';
 
-Future<_Json?> _provider(BuildContext context, {List<int>? upload}) async {
+Future<_Json?> _provider(BuildContext context,
+    {List<int>? upload, void Function(DriveSession)? sync}) async {
   final google = await showDialog<bool>(
       context: context,
       builder: (ctx) => SimpleDialog(
-              title: Text(upload == null
-                  ? 'Restore a private copy'
-                  : 'Upload a private copy'),
+              title: Text(sync != null
+                  ? 'Sync a saved board'
+                  : upload == null
+                      ? 'Restore a private copy'
+                      : 'Upload a private copy'),
               children: [
                 for (final g in [true, false])
                   SimpleDialogOption(
@@ -23,7 +26,7 @@ Future<_Json?> _provider(BuildContext context, {List<int>? upload}) async {
               content: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Text(
-                    'Use the school’s registered desktop application. Only use an approved school account. Sign-in lasts for this transfer. ${upload == null ? "Restore opens a separate copy." : "All pages will be uploaded."}'),
+                    'Use the school’s registered desktop application. Only use an approved school account. ${sync == null ? 'Sign-in lasts for this transfer.' : 'Keep Smartboards open for automatic two-way sync until sign-out or expiry.'} ${sync != null ? "All saved pages are shared with this cloud account." : upload == null ? "Restore opens a separate copy." : "All pages will be uploaded."}'),
                 TextField(
                     decoration: const InputDecoration(
                         labelText: 'Application client ID'),
@@ -56,6 +59,11 @@ Future<_Json?> _provider(BuildContext context, {List<int>? upload}) async {
         const SnackBar(content: Text('Complete sign-in in your browser.')));
     final drive = session = await connectDrive(google, client, secret);
     if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) {
+      return null;
+    }
+    if (sync != null) {
+      sync(drive);
+      session = null;
       return null;
     }
     if (upload != null) {

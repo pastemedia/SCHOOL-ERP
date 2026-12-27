@@ -1,8 +1,11 @@
+import 'dart:typed_data' show BytesBuilder;
+import "package:crypto/crypto.dart" show sha256;
 import 'drive_web.dart' if (dart.library.io) 'drive.dart';
 import 'package:url_launcher/url_launcher.dart' show launchUrl;
 import 'package:archive/archive.dart' show ZipDecoder, ArchiveFile;
 import 'package:xml/xml.dart';
-import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/foundation.dart'
+    show compute, defaultTargetPlatform, kIsWeb;
 import 'package:printing/printing.dart' show Printing;
 import 'mirror_web.dart' if (dart.library.io) 'mirror.dart';
 import '../attendance/attendance_screen.dart';
@@ -27,8 +30,11 @@ import '../../core/files/file_saver.dart';
 
 part 'cloud.dart';
 part 'provider.dart';
+part 'sync_board.dart';
 part 'shared.dart';
 part 'lessons.dart';
+part 'deck.dart';
+part 'projection.dart';
 part "polls.dart";
 
 class Smartboards extends StatefulWidget {
@@ -237,6 +243,10 @@ class _HomeState extends State<Smartboards> {
                 icon: const Icon(Icons.folder_open),
                 label: const Text('Open from device or cloud drive'))),
         const SizedBox(height: 16),
+        if (supportsMirror && client != null && widget.scope.isNotEmpty)
+          _BoardSync(
+              client!, widget.scope, () => library.currentState?.refresh(),
+              key: ValueKey(widget.scope)),
         if (client != null && widget.scope.isNotEmpty)
           Wrap(spacing: 10, children: [
             if (supportsMirror)
@@ -509,6 +519,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed && !closing) {
+      unawaited(projection.stop());
       if (clean != changes) unawaited(persist(false));
       if (displayId != null) {
         unawaited(stopCast());
@@ -553,6 +564,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
   }
 
   final capture = GlobalKey();
+  final projection = _Projection();
   late String fileId = widget.saved?['id'] ?? const Uuid().v4();
   late int revision = widget.saved?['revision'] ?? 0;
   late String title = widget.title;
@@ -1073,8 +1085,9 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
         }
       } else if (Theme.of(context).platform == TargetPlatform.windows) {
         if (await launchUrl(
-            Uri.parse('ms-settings-connectabledevices:devicediscovery')))
+            Uri.parse('ms-settings-connectabledevices:devicediscovery'))) {
           return;
+        }
         if (await launchUrl(Uri.parse('ms-settings:display'))) return;
       }
       message('Open system screen mirroring or use the classroom QR receiver.');
@@ -1261,6 +1274,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                               'Annotate image':
                                   Icons.add_photo_alternate_outlined,
                               'Annotate PDF': Icons.picture_as_pdf,
+                              'Play animated PPTX': Icons.slideshow_outlined,
                               'Import PowerPoint text': Icons.slideshow,
                               if (supportsMirror ||
                                   Theme.of(context).platform ==
@@ -1291,6 +1305,10 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
                                   TargetPlatform.android)
                                 'Android device controls':
                                     Icons.settings_brightness,
+                              if (_canProject)
+                                (projection.running
+                                    ? 'Stop projection'
+                                    : 'Project board'): Icons.cast_connected,
                               'System display settings': Icons.cast,
                               'Custom colour': Icons.palette
                             }.entries)
@@ -1314,6 +1332,11 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     if (choice == 'Annotate PDF') return photo(pdf: true);
     if (choice == 'Recognize writing') return recognize();
     if (choice == 'Present PowerPoint') return presentSlides();
+    if (choice == 'Play animated PPTX') {
+      await projection.stop();
+      if (mounted) await playPresentation(context);
+      return;
+    }
     if (choice == 'Import PowerPoint text') return slides();
     if (choice == 'Stylus only') {
       setState(() => stylusOnly = !stylusOnly);
@@ -1375,6 +1398,10 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
       return;
     }
     if (choice == 'Android device controls') return devicePanel();
+    if (choice == 'Project board' || choice == 'Stop projection') {
+      return projection.toggle(context, capture, () => setState(() {}),
+          version: () => changes);
+    }
     if (choice == 'System display settings') return systemDisplay();
     if (choice == 'Focus mode') {
       setState(() => focus = !focus);
@@ -1660,6 +1687,7 @@ class _BoardState extends State<_Board> with WidgetsBindingObserver {
     draftTimer?.cancel();
     countdown?.cancel();
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(projection.stop());
     transform.dispose();
     unawaited(stopCast());
     for (final page in pages) {
