@@ -940,6 +940,31 @@ class OmegaApiClient {
   Future<Uint8List> downloadPayslipPdf(String payslipId) => _downloadBytes('/api/v1/payroll/payslips/$payslipId/pdf');
 
   // ---- P1: Library, Transport, Inventory, Hostel ----
+  Future<Map<String, dynamic>> endTransportAssignment(String id) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/transport/assignments/$id/end');
+        return res.data!;
+      });
+
+  Future<List<Map<String, dynamic>>> getPurchaseRequests() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/inventory/purchase-requests');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getHostelAllocations() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/hostel/allocations');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getTransportAssignments() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/transport/assignments');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getCampusStudents() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/campus/students');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
   Future<List<Map<String, dynamic>>> getLibraryTitles() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/library/titles');
         return (res.data ?? []).cast<Map<String, dynamic>>();
