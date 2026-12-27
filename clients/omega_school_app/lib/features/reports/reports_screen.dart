@@ -171,7 +171,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
         ),
         const SizedBox(height: 8),
         const OmegaStepHint(
-          text: 'Use the buttons below for instant Tally XML, UDISE+, or APAAR files. All CSV/Excel exports neutralize spreadsheet formulas automatically.',
+          text: 'Choose a direct export, or generate a report and follow its progress in the history below.',
         ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
@@ -289,7 +289,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           spacing: 6,
                           children: [
                             if (j.status != 'Completed')
-                              IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
+                              IconButton(tooltip: 'Refresh report status', icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
                             if (j.status == 'Completed')
                               OutlinedButton.icon(
                                 onPressed: () => _downloadJob(j),

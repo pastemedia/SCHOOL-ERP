@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -703,7 +704,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         ),
         const SizedBox(height: 8),
         const OmegaStepHint(
-          text: 'Tap P / A / L / E for each student, or tap "Mark All Present" first and mark only absentees. Offline drafts sync automatically.',
+          text: 'Select a status or focus a student’s status buttons and press P (present), A (absent), L (late) or E (excused). Offline drafts sync automatically.',
         ),
         if (_roster.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -763,19 +764,31 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                       spacing: 8,
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
-                                        SegmentedButton<String>(
-                                          style: SegmentedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: 8)),
-                                          segments: const [
-                                            ButtonSegment(value: 'Present', tooltip: 'Present', label: Text('P')),
-                                            ButtonSegment(value: 'Absent', tooltip: 'Absent', label: Text('A')),
-                                            ButtonSegment(value: 'Late', tooltip: 'Late', label: Text('L')),
-                                            ButtonSegment(value: 'Excused', tooltip: 'Excused', label: Text('E')),
-                                          ],
-                                          selected: {entry.status},
-                                          onSelectionChanged: entry.isLocked
-                                              ? null
-                                              : (sel) => setState(() => entry.status = sel.first),
-                                        ),
+                                        CallbackShortcuts(
+                                          bindings: {
+                                            if (!entry.isLocked)
+                                              for (final shortcut in {
+                                                LogicalKeyboardKey.keyP: 'Present',
+                                                LogicalKeyboardKey.keyA: 'Absent',
+                                                LogicalKeyboardKey.keyL: 'Late',
+                                                LogicalKeyboardKey.keyE: 'Excused',
+                                              }.entries)
+                                                SingleActivator(shortcut.key, includeRepeats: false):
+                                                  () => setState(() => entry.status = shortcut.value),
+                                          },
+                                          child: SegmentedButton<String>(
+                                            style: SegmentedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                                            segments: const [
+                                              ButtonSegment(value: 'Present', tooltip: 'Present', label: Text('P')),
+                                              ButtonSegment(value: 'Absent', tooltip: 'Absent', label: Text('A')),
+                                              ButtonSegment(value: 'Late', tooltip: 'Late', label: Text('L')),
+                                              ButtonSegment(value: 'Excused', tooltip: 'Excused', label: Text('E')),
+                                            ],
+                                            selected: {entry.status},
+                                            onSelectionChanged: entry.isLocked
+                                                ? null
+                                                : (sel) => setState(() => entry.status = sel.first),
+                                        )),
                                         if (entry.isLocked && canCorrectLocked && entry.recordId != null)
                                           TextButton.icon(
                                             onPressed: () => _correctRecordDialog(entry),

@@ -193,6 +193,38 @@ void main() {
     tester.view.resetPhysicalSize();
   });
 
+  testWidgets('Mobile student search and enrolment validation preserve the register', (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final container = ProviderContainer(overrides: [
+      secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Principal']);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(theme: OmegaTheme.light(), home: const Scaffold(body: StudentsScreen())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Linthoi');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Linthoi Devi'), findsOneWidget);
+    expect(find.textContaining('Thoiba Singh'), findsNothing);
+    await tester.tap(find.text('Add Student'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enrol Student'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please enter the student Full Name.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModuleDialog), findsNothing);
+    expect(find.textContaining('Linthoi Devi'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ServerManagerScreen supports Health, Security & Audit, and Encrypted Backups tabs', (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;

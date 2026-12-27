@@ -139,7 +139,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        const Text('Strictly scoped server-side to verified guardian links — zero sibling or class roster leakage.'),
+        const Text('Select a linked student to view their attendance, results and school services.'),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),

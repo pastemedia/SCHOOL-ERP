@@ -1045,7 +1045,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       const OmegaStepHint(
-                        text: 'Step 1: Pick Student & Invoice  •  Step 2: Confirm Amount & Payment Mode  •  Step 3: Collect & Print PDF Receipt.',
+                        text: 'Select a student and invoice. Check the amount and payment method before issuing the receipt.',
                       ),
                       const SizedBox(height: 10),
                       Card(
@@ -1111,7 +1111,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                     child: TextField(textInputAction: TextInputAction.next,
                                       controller: _amountCtrl,
                                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                      decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Payment Amount (INR)'),
+                                      decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Amount (INR)'),
                                     ),
                                   ),
                                   if (activeInv != null && activeInv.balanceAmount > 0)

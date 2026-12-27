@@ -119,39 +119,49 @@ class ModuleDialog extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       backgroundColor: theme.colorScheme.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      child: FocusTraversalGroup(
-        child: SingleChildScrollView(
-          primary: false,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            ColoredBox(
-                color: theme.colorScheme.surfaceContainerLow,
-                child: Padding(
-                    padding: EdgeInsets.all(inset),
-                    child: Row(children: [
-                      Icon(icon, color: theme.colorScheme.secondary),
-                      const SizedBox(width: 12),
-                      Expanded(
-                          child: Semantics(
-                              namesRoute: true,
-                              header: true,
-                              child: DefaultTextStyle(
-                                  style: theme.textTheme.titleMedium!
-                                      .copyWith(fontWeight: FontWeight.w700, color: theme.colorScheme.primary),
-                                  child: title))),
-                    ]))),
-            Padding(padding: EdgeInsets.all(inset), child: content),
-            const Divider(height: 1),
-            Padding(
-                padding: EdgeInsets.all(inset),
-                child: OverflowBar(
-                    alignment: MainAxisAlignment.end,
-                    spacing: 10,
-                    overflowSpacing: 8,
-                    overflowAlignment: OverflowBarAlignment.end,
-                    children: actions)),
-          ]),
-        ),
-      ),
+      child: FocusTraversalGroup(child: LayoutBuilder(builder: (context, box) {
+        // On short screens even the actions must scroll above the software keyboard.
+        final pinActions = box.maxHeight >= 480 && MediaQuery.textScalerOf(context).scale(14) <= 19;
+        final footer =
+            Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Divider(height: 1),
+          Padding(
+              padding: EdgeInsets.all(inset),
+              child: OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  spacing: 10,
+                  overflowSpacing: 8,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  children: actions)),
+        ]);
+        final fields = SingleChildScrollView(
+            primary: false,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              ColoredBox(
+                  color: theme.colorScheme.surfaceContainerLow,
+                  child: Padding(
+                      padding: EdgeInsets.all(inset),
+                      child: Row(children: [
+                        Icon(icon, color: theme.colorScheme.secondary),
+                        const SizedBox(width: 12),
+                        Expanded(
+                            child: Semantics(
+                                namesRoute: true,
+                                header: true,
+                                child: DefaultTextStyle(
+                                    style: theme.textTheme.titleMedium!
+                                        .copyWith(fontWeight: FontWeight.w700, color: theme.colorScheme.primary),
+                                    child: title))),
+                      ]))),
+              Padding(padding: EdgeInsets.all(inset), child: content),
+              if (!pinActions) footer,
+            ]));
+        if (!pinActions) return fields;
+        return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [Flexible(child: fields), footer]);
+      })),
     );
   }
 }
