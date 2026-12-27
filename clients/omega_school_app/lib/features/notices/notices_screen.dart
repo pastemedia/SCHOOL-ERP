@@ -36,6 +36,9 @@ class _NoticesScreenState extends ConsumerState<NoticesScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _notices = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 

@@ -81,6 +81,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _exams = [];
+      _sections = [];
+      _rows = [];
+      _linkedChildren = [];
+      _childResults = [];
+      _selectedChildId = null;
+      _selectedExamId = null;
+      _selectedSectionId = null;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadAll());
   }
 
@@ -305,27 +315,29 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     }
   }
 
+  int _markRequest = 0;
+
   Future<void> _loadSectionRoster(String sectionId) async {
     if (!_isLive) return;
+    final request = ++_markRequest;
+    setState(() => _rows = []);
     try {
       final client = ref.read(appSessionProvider.notifier).client!;
       final data = await client.getSectionAttendance(sectionId);
       final roster = (data['roster'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
       final marksByEnrol = <String, Map<String, dynamic>>{};
       if (_selectedExamId != null && _selectedExamSubjectId != null) {
-        try {
-          final saved = await client.getExamMarks(
-            _selectedExamId!,
-            sectionId: sectionId,
-            examSubjectId: _selectedExamSubjectId,
-          );
-          for (final m in saved) {
-            final eid = m['enrolmentId']?.toString() ?? '';
-            if (eid.isNotEmpty) marksByEnrol[eid] = m;
-          }
-        } catch (_) {}
+        final saved = await client.getExamMarks(
+          _selectedExamId!,
+          sectionId: sectionId,
+          examSubjectId: _selectedExamSubjectId,
+        );
+        for (final m in saved) {
+          final eid = m['enrolmentId']?.toString() ?? '';
+          if (eid.isNotEmpty) marksByEnrol[eid] = m;
+        }
       }
-      if (!mounted) return;
+      if (!mounted || request != _markRequest) return;
       setState(() {
         _rows = roster.map((r) {
           final eid = r['id'].toString();
@@ -345,34 +357,12 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         _marksReloadNonce++;
       });
     } catch (e) {
-      if (mounted) setState(() => _statusMsg = 'Roster load failed: $e');
+      if (mounted && request == _markRequest) setState(() => _statusMsg = 'Roster load failed: $e');
     }
   }
 
   Future<void> _reloadMarksOnly() async {
-    if (!_isLive || _selectedExamId == null || _selectedSectionId == null) return;
-    try {
-      final saved = await ref.read(appSessionProvider.notifier).client!.getExamMarks(
-            _selectedExamId!,
-            sectionId: _selectedSectionId!,
-            examSubjectId: _selectedExamSubjectId,
-          );
-      final byEnrol = <String, Map<String, dynamic>>{
-        for (final m in saved) m['enrolmentId']?.toString() ?? '': m,
-      };
-      if (!mounted) return;
-      setState(() {
-        for (final r in _rows) {
-          final existing = byEnrol[r.enrolmentId];
-          final isAb = existing?['isAbsent'] == true;
-          final isEx = existing?['isExempt'] == true;
-          r.isAbsent = isAb;
-          r.isExempt = isEx;
-          r.score = (isAb || isEx) ? null : (existing?['marksObtained'] as num?)?.toDouble();
-        }
-        _marksReloadNonce++;
-      });
-    } catch (_) {}
+    if (_selectedSectionId != null) await _loadSectionRoster(_selectedSectionId!);
   }
 
   Future<void> _createExamDialog() async {
@@ -506,7 +496,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
       setState(() => _statusMsg = 'Saved ${_rows.length} draft mark entries (demo).');
       return;
     }
-    if (_selectedExamId == null || _selectedSectionId == null || _selectedExamSubjectId == null) {
+    if (_rows.isEmpty || _selectedExamId == null || _selectedSectionId == null || _selectedExamSubjectId == null) {
       setState(() => _statusMsg = 'Select an exam, subject, and section first.');
       return;
     }

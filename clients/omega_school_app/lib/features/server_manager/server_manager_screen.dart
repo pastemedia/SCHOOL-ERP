@@ -63,6 +63,13 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _devices = [];
+      _backups = [];
+      _auditEvents = [];
+      _dbState = 'unknown';
+      _backupState = 'unknown';
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -83,8 +90,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
       final backups = await notifier.client!.getBackups();
       if (!mounted) return;
       setState(() {
-        _dbState = h['database']?.toString() ?? 'up';
-        _backupState = h['lastBackup']?.toString() ?? 'none';
+        _dbState = h['database']?.toString() ?? 'unknown';
+        _backupState = h['lastBackup']?.toString() ?? 'unknown';
         _devices = devs;
         _auditEvents = events;
         _backups = backups;

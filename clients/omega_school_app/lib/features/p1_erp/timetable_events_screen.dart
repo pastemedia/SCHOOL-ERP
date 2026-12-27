@@ -31,6 +31,10 @@ class _TimetableEventsScreenState extends ConsumerState<TimetableEventsScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _slots = [];
+      _events = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 

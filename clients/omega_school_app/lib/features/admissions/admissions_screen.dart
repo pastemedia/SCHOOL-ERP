@@ -391,7 +391,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                   leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
                   title: Text('${a['applicationNumber']} • $name'),
                   subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),
-                  trailing: isPending
+                  trailing: isPending && ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal'])
                       ? OutlinedButton(onPressed: () => _approveAndEnrol(a['id'].toString(), name), child: const Text('Approve / Enrol'))
                       : StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: status),
                 );

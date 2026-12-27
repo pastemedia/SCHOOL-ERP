@@ -210,6 +210,13 @@ void main() {
     expect(transportRoutes, contains('/campus-transport'));
     expect(transportRoutes, isNot(contains('/hr-payroll')));
 
+    final clerk = buildRoleNavItems(['AdmissionClerk'], l10n).map((e) => e.route);
+    expect(clerk, contains('/admissions'));
+    expect(clerk, isNot(contains('/server')));
+    expect(clerk, isNot(contains('/fees')));
+    expect(buildRoleNavItems(['Auditor'], l10n).map((e) => e.route), isNot(contains('/school')));
+    expect(buildRoleNavItems(['Unknown'], l10n).map((e) => e.route), ['/notices']);
+    expect(buildRoleNavItems(['Cashier'], l10n).map((e) => e.route), isNot(contains('/hr-payroll')));
     final adminRoutes = buildRoleNavItems(['SchoolAdmin'], l10n).map((e) => e.route).toList();
     expect(adminRoutes, contains('/school'));
     expect(adminRoutes, contains('/timetable'));
