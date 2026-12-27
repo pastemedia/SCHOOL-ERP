@@ -75,6 +75,7 @@ public static class AuthAndPairingEndpoints
         // Accurate server-side dashboard summary KPIs (no 200-student pagination cap)
         api.MapGet("/dashboard/summary", async (
             ICurrentUserContext current,
+            IResourceAuthorizationService authz,
             OmegaSchoolDbContext db) =>
         {
             var activeStudents = await db.Students.AsNoTracking()
@@ -83,6 +84,20 @@ public static class AuthAndPairingEndpoints
                 .CountAsync(n => n.SchoolId == current.SchoolId && n.IsActive);
             var pendingApplications = await db.AdmissionApplications.AsNoTracking()
                 .CountAsync(a => a.SchoolId == current.SchoolId && a.Status == ApplicationStatus.Applied);
+
+            var assignedSectionIds = await authz.GetAssignedSectionIdsAsync();
+            var assignedSectionsCount = assignedSectionIds.Count;
+            var myTimetableSlotsCount = await db.TimetableSlots.AsNoTracking()
+                .CountAsync(t => t.SchoolId == current.SchoolId && t.IsActive && t.TeacherUserId == current.UserId);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var openAssignmentsQ = db.Assignments.AsNoTracking()
+                .Where(a => a.SchoolId == current.SchoolId && a.DueDate >= today);
+            if (current.IsInRole(RoleNames.Teacher) && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                var assignedList = assignedSectionIds.ToList();
+                openAssignmentsQ = openAssignmentsQ.Where(a => a.CreatedByTeacherId == current.UserId || assignedList.Contains(a.SectionId));
+            }
+            var openAssignmentsCount = await openAssignmentsQ.CountAsync();
 
             var openInvoicesCount = 0;
             var totalReceivables = 0m;
@@ -112,6 +127,9 @@ public static class AuthAndPairingEndpoints
                 activeStudents,
                 activeNotices,
                 pendingApplications,
+                assignedSectionsCount,
+                myTimetableSlotsCount,
+                openAssignmentsCount,
                 openInvoicesCount,
                 totalReceivables,
                 lastBackupStatus = lastBackup?.Status ?? "none",

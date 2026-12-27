@@ -445,6 +445,15 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         });
         marksSave.EnsureSuccessStatusCode();
 
+        var reloadedMarks = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/exams/{examId}/marks?sectionId={sectionId}");
+        Assert.Equal(3, reloadedMarks.GetArrayLength());
+        var absentEntry = reloadedMarks.EnumerateArray().First(m => m.GetProperty("examSubjectId").GetGuid() == examSub2Id && m.GetProperty("studentId").GetGuid() == studentAId);
+        Assert.True(absentEntry.GetProperty("isAbsent").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, absentEntry.GetProperty("marksObtained").ValueKind);
+        var zeroEntry = reloadedMarks.EnumerateArray().First(m => m.GetProperty("examSubjectId").GetGuid() == examSub1Id && m.GetProperty("studentId").GetGuid() == studentBId);
+        Assert.False(zeroEntry.GetProperty("isAbsent").GetBoolean());
+        Assert.Equal(0m, zeroEntry.GetProperty("marksObtained").GetDecimal());
+
         var pubResp = await _client.PostAsJsonAsync($"/api/v1/results/{examId}/publish", new { });
         pubResp.EnsureSuccessStatusCode();
         var revIds = (await pubResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("publishedRevisionIds");

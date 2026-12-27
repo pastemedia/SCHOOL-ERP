@@ -269,5 +269,91 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var evtImport = await _client.PostAsync("/api/v1/events/import-csv", new StringContent(csvContent, Encoding.UTF8, "text/csv"));
         evtImport.EnsureSuccessStatusCode();
         Assert.Equal(2, (await evtImport.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("importedCount").GetInt32());
+
+        // 8. Teacher UAT checks: scoped sections, LMS submissions read, staff leave privacy, self payslips, classroom dashboard KPIs
+        Guid extraSectionId;
+        var gradeId = (await _client.GetFromJsonAsync<JsonElement>("/api/v1/grade-levels"))[0].GetProperty("id").GetGuid();
+        var extraSecResp = await _client.PostAsJsonAsync("/api/v1/sections", new { academicYearId = yearId, gradeLevelId = gradeId, name = "Unassigned-Z", capacity = 30 });
+        extraSecResp.EnsureSuccessStatusCode();
+        extraSectionId = (await extraSecResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var teacherUserResp = await _client.PostAsJsonAsync("/api/v1/users", new
+        {
+            fullName = "Teacher One (Demo)", email = "teacher1@p1.test", password = "Password123", roles = new[] { RoleNames.Teacher }
+        });
+        teacherUserResp.EnsureSuccessStatusCode();
+        var teacherUserId = (await teacherUserResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        (await _client.PostAsJsonAsync("/api/v1/teacher-assignments", new
+        {
+            academicYearId = yearId, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = true
+        })).EnsureSuccessStatusCode();
+
+        var teacherEmpResp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
+        {
+            employeeCode = "EMP-T01", fullName = "Teacher One (Demo)", department = "Mathematics",
+            designation = "Assistant Teacher", basicMonthlySalary = 25000.00m, userId = teacherUserId
+        });
+        teacherEmpResp.EnsureSuccessStatusCode();
+        var teacherEmpId = (await teacherEmpResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var teacherRunResp = await _client.PostAsJsonAsync("/api/v1/payroll/runs", new { payPeriodCode = "2026-05" });
+        teacherRunResp.EnsureSuccessStatusCode();
+        var teacherRunJson = await teacherRunResp.Content.ReadFromJsonAsync<JsonElement>();
+        var teacherSlipId = teacherRunJson.GetProperty("payslips").EnumerateArray()
+            .First(p => p.GetProperty("employeeId").GetGuid() == teacherEmpId)
+            .GetProperty("id").GetGuid();
+        var otherSlipId = teacherRunJson.GetProperty("payslips").EnumerateArray()
+            .First(p => p.GetProperty("employeeId").GetGuid() == empId)
+            .GetProperty("id").GetGuid();
+
+        var teacherLogin = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "teacher1@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        var teacherToken = teacherLogin.GetProperty("accessToken").GetString()!;
+        SetBearer(teacherToken);
+
+        // Scoped sections (only sectionAId, not Unassigned-Z)
+        var teacherSections = await _client.GetFromJsonAsync<JsonElement>("/api/v1/sections");
+        Assert.Contains(teacherSections.EnumerateArray(), s => s.GetProperty("id").GetGuid() == sectionAId);
+        Assert.DoesNotContain(teacherSections.EnumerateArray(), s => s.GetProperty("id").GetGuid() == extraSectionId);
+
+        // LMS submissions read (with student name & grading state)
+        var lmsSubs = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/lms/assignments/{assignId}/submissions");
+        Assert.Equal(1, lmsSubs.GetArrayLength());
+        Assert.Equal("Graded", lmsSubs[0].GetProperty("status").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(lmsSubs[0].GetProperty("studentName").GetString()));
+
+        // Staff leave privacy: cannot see other employee's leave, cannot submit for another employee
+        var leavesSeen = await _client.GetFromJsonAsync<JsonElement>("/api/v1/staff/leaves");
+        Assert.DoesNotContain(leavesSeen.EnumerateArray(), l => l.GetProperty("employeeId").GetGuid() == empId);
+        var spoofLeave = await _client.PostAsJsonAsync("/api/v1/staff/leaves", new
+        {
+            employeeId = empId, leaveType = "Casual", startDate = "2026-05-01", endDate = "2026-05-02", reason = "Spoof attempt"
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, spoofLeave.StatusCode);
+
+        var selfLeave = await _client.PostAsJsonAsync("/api/v1/staff/leaves", new
+        {
+            employeeId = Guid.Empty, leaveType = "Casual", startDate = "2026-05-05", endDate = "2026-05-06", reason = "Personal"
+        });
+        selfLeave.EnsureSuccessStatusCode();
+        var leavesAfter = await _client.GetFromJsonAsync<JsonElement>("/api/v1/staff/leaves");
+        Assert.Equal(1, leavesAfter.GetArrayLength());
+        Assert.Equal(teacherEmpId, leavesAfter[0].GetProperty("employeeId").GetGuid());
+
+        // Self payslips list + own PDF allowed, colleague PDF forbidden
+        var mySlips = await _client.GetFromJsonAsync<JsonElement>("/api/v1/payroll/payslips/mine");
+        Assert.Equal(1, mySlips.GetArrayLength());
+        Assert.Equal(teacherSlipId, mySlips[0].GetProperty("id").GetGuid());
+
+        var ownPdf = await _client.GetAsync($"/api/v1/payroll/payslips/{teacherSlipId}/pdf");
+        ownPdf.EnsureSuccessStatusCode();
+        Assert.Equal("%PDF", Encoding.ASCII.GetString((await ownPdf.Content.ReadAsByteArrayAsync())[..4]));
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/payroll/payslips/{otherSlipId}/pdf")).StatusCode);
+
+        // Classroom dashboard summary KPIs
+        var dash = await _client.GetFromJsonAsync<JsonElement>("/api/v1/dashboard/summary");
+        Assert.Equal(1, dash.GetProperty("assignedSectionsCount").GetInt32());
+        Assert.True(dash.TryGetProperty("myTimetableSlotsCount", out _));
+        Assert.True(dash.TryGetProperty("openAssignmentsCount", out _));
     }
 }

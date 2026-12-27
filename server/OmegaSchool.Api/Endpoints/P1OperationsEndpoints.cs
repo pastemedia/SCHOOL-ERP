@@ -140,16 +140,54 @@ public static class P1OperationsEndpoints
         });
 
         api.MapGet("/staff/leaves", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
-            Results.Ok(await db.StaffLeaves.AsNoTracking().Where(l => l.SchoolId == current.SchoolId).OrderByDescending(l => l.CreatedAtUtc).Take(200).ToListAsync()));
+        {
+            var q = db.StaffLeaves.AsNoTracking().Where(l => l.SchoolId == current.SchoolId);
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                var ownEmployeeId = await db.Employees.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.UserId == current.UserId)
+                    .Select(e => (Guid?)e.Id)
+                    .FirstOrDefaultAsync();
+                if (ownEmployeeId is null)
+                    return Results.Ok(Array.Empty<StaffLeave>());
+                q = q.Where(l => l.EmployeeId == ownEmployeeId.Value);
+            }
+            return Results.Ok(await q.OrderByDescending(l => l.CreatedAtUtc).Take(200).ToListAsync());
+        });
 
         api.MapPost("/staff/leaves", async (CreateLeaveRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
             if (req.EndDate < req.StartDate) throw DomainException.Validation("Leave end date cannot precede start date.");
+
+            var isAdminOrPrincipal = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal);
+            var targetEmployeeId = req.EmployeeId;
+
+            if (!isAdminOrPrincipal)
+            {
+                var ownEmployeeId = await db.Employees.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.UserId == current.UserId)
+                    .Select(e => (Guid?)e.Id)
+                    .FirstOrDefaultAsync();
+                if (ownEmployeeId is null)
+                    throw DomainException.Forbidden("No employee record is linked to your account.");
+                if (req.EmployeeId != Guid.Empty && req.EmployeeId != ownEmployeeId.Value)
+                    throw DomainException.Forbidden("You can only submit leave requests for yourself.");
+                targetEmployeeId = ownEmployeeId.Value;
+            }
+            else if (targetEmployeeId == Guid.Empty)
+            {
+                var ownEmployeeId = await db.Employees.AsNoTracking()
+                    .Where(e => e.SchoolId == current.SchoolId && e.UserId == current.UserId)
+                    .Select(e => (Guid?)e.Id)
+                    .FirstOrDefaultAsync();
+                targetEmployeeId = ownEmployeeId ?? throw DomainException.Validation("EmployeeId is required.");
+            }
+
             var leave = new StaffLeave
             {
                 SchoolId = current.SchoolId,
-                EmployeeId = req.EmployeeId,
+                EmployeeId = targetEmployeeId,
                 LeaveType = req.LeaveType.Trim(),
                 StartDate = req.StartDate,
                 EndDate = req.EndDate,
@@ -350,15 +388,54 @@ public static class P1OperationsEndpoints
             return Results.Ok(new { run.Id, run.Status, reversalJournalId = rev.Id });
         });
 
+        api.MapGet("/payroll/payslips/mine", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        {
+            var ownEmployeeId = await db.Employees.AsNoTracking()
+                .Where(e => e.SchoolId == current.SchoolId && e.UserId == current.UserId)
+                .Select(e => (Guid?)e.Id)
+                .FirstOrDefaultAsync();
+            if (ownEmployeeId is null)
+                return Results.Ok(Array.Empty<object>());
+
+            var slips = await db.Payslips.AsNoTracking()
+                .Where(p => p.SchoolId == current.SchoolId && p.EmployeeId == ownEmployeeId.Value)
+                .Join(
+                    db.PayrollRuns.AsNoTracking().Where(r => r.SchoolId == current.SchoolId),
+                    p => p.PayrollRunId,
+                    r => r.Id,
+                    (p, r) => new
+                    {
+                        p.Id,
+                        p.PayrollRunId,
+                        runNumber = r.RunNumber,
+                        payPeriodCode = r.PayPeriodCode,
+                        runStatus = r.Status,
+                        p.EmployeeId,
+                        p.EmployeeNameSnapshot,
+                        p.EmployeeCodeSnapshot,
+                        p.BasicPay,
+                        p.TotalAllowances,
+                        p.TotalDeductions,
+                        p.NetPay,
+                        p.PrintCount,
+                        createdAtUtc = r.CreatedAtUtc
+                    })
+                .OrderByDescending(x => x.createdAtUtc)
+                .ToListAsync();
+
+            return Results.Ok(slips);
+        });
+
         api.MapGet("/payroll/payslips/{id:guid}/pdf", async (Guid id, ICurrentUserContext current, OmegaSchoolDbContext db, IPdfRenderer pdf) =>
         {
-            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor))
-                throw DomainException.Forbidden();
-
             var slip = await db.Payslips.FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("Payslip", id);
-            var run = await db.PayrollRuns.AsNoTracking().FirstAsync(r => r.Id == slip.PayrollRunId);
             var emp = await db.Employees.AsNoTracking().FirstAsync(e => e.Id == slip.EmployeeId);
+            var isPrivileged = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Auditor);
+            if (!isPrivileged && emp.UserId != current.UserId)
+                throw DomainException.Forbidden();
+
+            var run = await db.PayrollRuns.AsNoTracking().FirstAsync(r => r.Id == slip.PayrollRunId);
             var school = await db.Schools.AsNoTracking().FirstAsync(s => s.Id == current.SchoolId);
 
             var tmpl = await db.DocumentTemplates.Include(t => t.Versions)

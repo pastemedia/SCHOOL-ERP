@@ -359,6 +359,49 @@ public static class P1CampusAndLmsEndpoints
             return Results.Created($"/api/v1/lms/assignments/{a.Id}", a);
         });
 
+        api.MapGet("/lms/assignments/{id:guid}/submissions", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            var assignment = await db.Assignments.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("Assignment", id);
+
+            var subsQ = db.AssignmentSubmissions.AsNoTracking()
+                .Where(s => s.SchoolId == current.SchoolId && s.AssignmentId == assignment.Id);
+
+            if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
+            {
+                await authz.EnsureCanAccessSectionAsync(assignment.SectionId, requireWrite: false);
+            }
+            else
+            {
+                var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                subsQ = subsQ.Where(s => authorizedStudentIds.Contains(s.StudentId));
+            }
+
+            var subs = await subsQ
+                .Join(
+                    db.Students.AsNoTracking().Where(st => st.SchoolId == current.SchoolId),
+                    sub => sub.StudentId,
+                    st => st.Id,
+                    (sub, st) => new
+                    {
+                        sub.Id,
+                        sub.AssignmentId,
+                        sub.StudentId,
+                        studentName = st.FullName,
+                        admissionNumber = st.AdmissionNumber,
+                        sub.ResponseText,
+                        sub.Status,
+                        sub.Score,
+                        sub.Feedback,
+                        submittedAtUtc = sub.CreatedAtUtc,
+                        sub.GradedAtUtc
+                    })
+                .OrderByDescending(x => x.submittedAtUtc)
+                .ToListAsync();
+
+            return Results.Ok(subs);
+        });
+
         api.MapPost("/lms/assignments/{id:guid}/submissions", async (Guid id, SubmitAssignmentRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();

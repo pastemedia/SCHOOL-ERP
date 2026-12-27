@@ -136,10 +136,20 @@ public static class SchoolAndAdmissionsEndpoints
             return Results.Created($"/api/v1/grade-levels/{g.Id}", g);
         });
 
-        api.MapGet("/sections", async (Guid? academicYearId, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        api.MapGet("/sections", async (Guid? academicYearId, bool? assignedOnly, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             var q = db.Sections.AsNoTracking().Where(s => s.SchoolId == current.SchoolId);
             if (academicYearId is not null) q = q.Where(s => s.AcademicYearId == academicYearId);
+
+            var restrictToAssigned = assignedOnly == true
+                || (current.IsInRole(RoleNames.Teacher)
+                    && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor, RoleNames.AdmissionClerk));
+            if (restrictToAssigned)
+            {
+                var assignedIds = (await authz.GetAssignedSectionIdsAsync()).ToList();
+                q = q.Where(s => assignedIds.Contains(s.Id));
+            }
+
             return Results.Ok(await q.OrderBy(s => s.Name).ToListAsync());
         });
 

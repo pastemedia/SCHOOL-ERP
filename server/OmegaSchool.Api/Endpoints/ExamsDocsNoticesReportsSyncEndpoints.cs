@@ -77,6 +77,36 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             return Results.Created($"/api/v1/exams/{exam.Id}", exam);
         });
 
+        api.MapGet("/exams/{examId:guid}/marks", async (Guid examId, Guid sectionId, Guid? examSubjectId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        {
+            await authz.EnsureCanAccessSectionAsync(sectionId, requireWrite: false);
+            var enrolmentIds = await db.Enrolments.AsNoTracking()
+                .Where(e => e.SchoolId == current.SchoolId && e.SectionId == sectionId)
+                .Select(e => e.Id)
+                .ToListAsync();
+
+            var q = db.MarkEntries.AsNoTracking()
+                .Where(m => m.SchoolId == current.SchoolId && m.ExamId == examId && enrolmentIds.Contains(m.EnrolmentId));
+            if (examSubjectId is not null)
+                q = q.Where(m => m.ExamSubjectId == examSubjectId);
+
+            var marks = await q
+                .Select(m => new
+                {
+                    m.Id,
+                    m.ExamSubjectId,
+                    m.EnrolmentId,
+                    m.StudentId,
+                    m.MarksObtained,
+                    m.IsAbsent,
+                    m.IsExempt,
+                    m.State,
+                    m.Remarks
+                })
+                .ToListAsync();
+            return Results.Ok(marks);
+        });
+
         api.MapPost("/exams/{examId:guid}/marks", async (SaveMarksRequest req, Guid examId, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureNotAuditorWrite();
