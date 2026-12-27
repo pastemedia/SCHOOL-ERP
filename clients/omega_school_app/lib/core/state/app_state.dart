@@ -282,6 +282,47 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     return res;
   }
 
+  Future<void> tryRestoreSession() async {
+    final endpoint = await vault.read('server_endpoint');
+    final accessToken = await vault.read('access_token');
+    final refreshToken = await vault.read('refresh_token');
+    if (endpoint == null || endpoint.isEmpty ||
+        ((accessToken == null || accessToken.isEmpty) &&
+            (refreshToken == null || refreshToken.isEmpty))) {
+      return;
+    }
+
+    final certPin = await vault.read('cert_pin') ?? '';
+    final devId = await vault.read('device_id') ?? '';
+    final c = _buildClient(endpoint, certPin);
+    c.setTokens(accessToken, refreshToken);
+    try {
+      final me = await c.getMe();
+      await cache.loadFromPersistence();
+      client = c;
+      final roles = (me['roles'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
+      state = state.copyWith(
+        isPaired: true,
+        isAuthenticated: true,
+        isDemoMode: false,
+        isOffline: false,
+        serverEndpoint: endpoint,
+        certPinSha256: certPin,
+        deviceId: devId,
+        schoolId: me['schoolId']?.toString() ?? '',
+        schoolName: me['schoolName']?.toString() ?? 'Omega School',
+        userId: me['userId']?.toString() ?? '',
+        userName: me['userName']?.toString() ?? '',
+        roles: roles,
+        pendingSyncCount: cache.pendingCount,
+        conflictSyncCount: cache.conflictCount,
+      );
+    } catch (_) {
+      await vault.delete('access_token');
+      await vault.delete('refresh_token');
+    }
+  }
+
   Future<void> logout() async {
     try {
       await client?.logout();

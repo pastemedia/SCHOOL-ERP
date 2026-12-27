@@ -19,7 +19,6 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     {'templateKey': 'transfer_certificate_a4', 'name': 'Transfer Certificate (A4)', 'pageSize': 'A4', 'activeVersionNumber': 1},
     {'templateKey': 'admission_form_a4', 'name': 'Admission Form (A4)', 'pageSize': 'A4', 'activeVersionNumber': 1},
   ];
-  String? _statusMsg;
 
   @override
   void initState() {
@@ -36,6 +35,67 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     } catch (_) {}
   }
 
+  void _showInspectDialog(Map<String, dynamic> template) {
+    final versions = (template['versions'] as List<dynamic>?) ?? const [];
+    final activeVersion = template['activeVersionNumber'];
+    Map<String, dynamic>? matched;
+    for (final v in versions) {
+      if (v is Map<String, dynamic>) {
+        if (v['versionNumber'] == activeVersion || matched == null) {
+          matched = v;
+        }
+      }
+    }
+    final htmlPreview = matched?['htmlContent']?.toString() ??
+        'Template source is available when connected to a live server.';
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${template['name']}'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('Key: ${template['templateKey']}'),
+                Text('Page Size: ${template['pageSize']}'),
+                Text('Active Version: v${template['activeVersionNumber']}'),
+                const SizedBox(height: 12),
+                Text(
+                  'Sanitized HTML Source Preview',
+                  style: Theme.of(ctx).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade100,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: Colors.grey.shade300),
+                  ),
+                  child: SelectableText(
+                    htmlPreview,
+                    style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -44,10 +104,6 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
         Text('Documents & Print Templates', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         const Text('Server-owned versioned HTML templates rendered offline by sandboxed Chromium with Indic Noto fonts.'),
-        if (_statusMsg != null) ...[
-          const SizedBox(height: 10),
-          Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
-        ],
         const SizedBox(height: 12),
         Card(
           child: Column(
@@ -56,7 +112,7 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
                   title: Text('${t['name']}'),
                   subtitle: Text('Key: ${t['templateKey']} • Size: ${t['pageSize']} • v${t['activeVersionNumber']}'),
                   trailing: OutlinedButton.icon(
-                    onPressed: () => setState(() => _statusMsg = 'Sanitized template "${t['templateKey']}" verified (no scripts / no outbound network).'),
+                    onPressed: () => _showInspectDialog(t),
                     icon: const Icon(Icons.visibility_outlined, size: 16),
                     label: const Text('Inspect'),
                   ),

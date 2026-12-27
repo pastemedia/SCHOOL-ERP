@@ -13,15 +13,18 @@ void configurePinnedTlsAdapter(Dio dio, String? certPinSha256) {
     return;
   }
 
-  final normalizedPin = certPinSha256.trim().toLowerCase().replaceAll(':', '');
+  final rawPin = certPinSha256.trim().startsWith('sha256/')
+      ? certPinSha256.trim().substring(7)
+      : certPinSha256.trim();
+  final normalizedHexPin = rawPin.toLowerCase().replaceAll(':', '');
   dio.httpClientAdapter = IOHttpClientAdapter(
     createHttpClient: () {
       final client = HttpClient();
       client.badCertificateCallback = (X509Certificate cert, String host, int port) {
         final derDigest = sha256.convert(cert.der);
         final hex = derDigest.toString().toLowerCase();
-        final b64 = base64Encode(derDigest.bytes).toLowerCase();
-        return hex == normalizedPin || b64 == normalizedPin;
+        final b64 = base64Encode(derDigest.bytes);
+        return hex == normalizedHexPin || b64 == rawPin;
       };
       return client;
     },

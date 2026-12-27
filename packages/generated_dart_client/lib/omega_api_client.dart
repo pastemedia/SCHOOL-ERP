@@ -187,6 +187,7 @@ class OmegaApiClient {
   final Uuid _uuid = const Uuid();
   String? _accessToken;
   String? _refreshToken;
+  Future<bool>? _refreshInFlight;
   void Function(AuthTokens tokens)? onTokensRefreshed;
 
   OmegaApiClient({
@@ -216,24 +217,58 @@ class OmegaApiClient {
         handler.next(options);
       },
       onError: (err, handler) async {
+        final path = err.requestOptions.path;
+        final alreadyRetried = err.requestOptions.extra['_authRetried'] == true;
+        final isAuthPath = path.contains('/auth/') || path.contains('/pairing/redeem');
         if (err.response?.statusCode == 401 &&
+            !alreadyRetried &&
+            !isAuthPath &&
             _refreshToken != null &&
-            !err.requestOptions.path.contains('/auth/')) {
-          try {
-            final refreshed = await refreshSession(_refreshToken!);
-            _accessToken = refreshed.accessToken;
-            _refreshToken = refreshed.refreshToken;
-            onTokensRefreshed?.call(refreshed);
-            err.requestOptions.headers['Authorization'] = 'Bearer $_accessToken';
-            final retry = await _dio.fetch(err.requestOptions);
-            return handler.resolve(retry);
-          } catch (_) {
-            // Fall through with original 401
+            _refreshToken!.isNotEmpty) {
+          final refreshedOk = await _refreshSingleFlight();
+          if (refreshedOk) {
+            try {
+              err.requestOptions.extra['_authRetried'] = true;
+              err.requestOptions.headers['Authorization'] = 'Bearer $_accessToken';
+              final retry = await _dio.fetch(err.requestOptions);
+              return handler.resolve(retry);
+            } on DioException catch (retryErr) {
+              return handler.next(retryErr);
+            } catch (_) {
+              // Fall through with original 401
+            }
           }
         }
         handler.next(err);
       },
     ));
+  }
+
+  Future<bool> _refreshSingleFlight() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+    final tokenToUse = _refreshToken;
+    if (tokenToUse == null || tokenToUse.isEmpty) {
+      return Future.value(false);
+    }
+    final future = () async {
+      try {
+        final refreshed = await refreshSession(tokenToUse);
+        _accessToken = refreshed.accessToken;
+        _refreshToken = refreshed.refreshToken;
+        onTokensRefreshed?.call(refreshed);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }();
+    _refreshInFlight = future;
+    future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+    return future;
   }
 
   void setTokens(String? accessToken, String? refreshToken) {

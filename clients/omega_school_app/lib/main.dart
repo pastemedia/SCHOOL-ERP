@@ -29,11 +29,24 @@ void main() {
   runApp(const ProviderScope(child: OmegaSchoolApp()));
 }
 
-class OmegaSchoolApp extends ConsumerWidget {
+class OmegaSchoolApp extends ConsumerStatefulWidget {
   const OmegaSchoolApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<OmegaSchoolApp> createState() => _OmegaSchoolAppState();
+}
+
+class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(appSessionProvider.notifier).tryRestoreSession();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final session = ref.watch(appSessionProvider);
 
     return MaterialApp(

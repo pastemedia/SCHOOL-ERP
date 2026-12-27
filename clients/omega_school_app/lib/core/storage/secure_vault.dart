@@ -30,6 +30,16 @@ class SecureVault {
     }
   }
 
+  Future<void> delete(String key) async {
+    _memoryFallback.remove(key);
+    if (useMemoryOnly) return;
+    try {
+      await _storage.delete(key: key);
+    } catch (_) {
+      // Ignore on unsupported test runners
+    }
+  }
+
   Future<void> clearAll() async {
     _memoryFallback.clear();
     if (useMemoryOnly) return;

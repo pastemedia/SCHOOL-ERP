@@ -329,4 +329,89 @@ void main() {
     final notices = await client.getNotices();
     expect(notices.single.isAcknowledgedByMe, isTrue);
   });
+
+  test('deduplicates concurrent 401 refreshes into a single /auth/refresh call', () async {
+    var refreshCalls = 0;
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/auth/refresh') {
+        refreshCalls++;
+        return ResponseBody.fromString(
+          jsonEncode({
+            'accessToken': 'new-access',
+            'refreshToken': 'new-refresh',
+            'userId': 'u1',
+            'schoolId': 's1',
+            'roles': ['SchoolAdmin'],
+          }),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.headers['Authorization'] == 'Bearer old-access') {
+        return ResponseBody.fromString(
+          jsonEncode({'code': 'UNAUTHORIZED', 'message': 'Expired'}),
+          401,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode({'ok': true, 'path': opts.path}),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+    client.setTokens('old-access', 'old-refresh');
+
+    final results = await Future.wait([
+      client.getMe(),
+      client.getDashboardSummary(),
+      client.getParentOverview(),
+    ]);
+
+    expect(refreshCalls, 1);
+    expect(results, hasLength(3));
+    expect(results.every((r) => r['ok'] == true), isTrue);
+    expect(client.accessToken, 'new-access');
+    expect(client.refreshToken, 'new-refresh');
+  });
+
+  test('does not loop infinitely when retried request also returns 401', () async {
+    var refreshCalls = 0;
+    var targetCalls = 0;
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/auth/refresh') {
+        refreshCalls++;
+        return ResponseBody.fromString(
+          jsonEncode({
+            'accessToken': 'still-rejected',
+            'refreshToken': 'new-refresh',
+          }),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      targetCalls++;
+      return ResponseBody.fromString(
+        jsonEncode({'code': 'UNAUTHORIZED', 'message': 'Still unauthorized'}),
+        401,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+    client.setTokens('old-access', 'old-refresh');
+
+    await expectLater(
+      () => client.getMe(),
+      throwsA(isA<OmegaApiException>().having((e) => e.statusCode, 'statusCode', 401)),
+    );
+    expect(refreshCalls, 1);
+    expect(targetCalls, 2);
+  });
 }
