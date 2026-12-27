@@ -777,7 +777,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     final isParentOrStudent = _isParentOrStudent(session);
 
     return ModuleTabs(
-      length: 3,
+      length: 4,
       child: Padding(
         padding: moduleInsets(context),
         child: Column(
@@ -811,6 +811,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                 Tab(text: 'Homework'),
                 Tab(text: 'Assessments & Quizzes'),
                 Tab(text:'Courses'),
+                Tab(text:'Gradebook'),
               ],
             ),
             const SizedBox(height: 10),
@@ -873,12 +874,134 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                           }).toList(),
                   ),
                   _courseList(canCreate),
+                  if (_isLive) _Gradebook(client:ref.read(appSessionProvider.notifier).client!,subjects:_subjects,
+                    family:isParentOrStudent ? _linkedStudents : null)
+                  else const Center(child:Text('Connect to a school to review grades.')),
                 ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+class _Gradebook extends StatefulWidget {
+  const _Gradebook({
+    required this.client,
+    required this.subjects,
+    required this.family,
+  });
+  final OmegaApiClient client;
+  final List<RecordMap> subjects;
+  final List<StudentSummary>? family;
+
+  @override
+  State<_Gradebook> createState() => _GradebookState();
+}
+
+class _GradebookState extends State<_Gradebook> {
+  StudentSummary? selected;
+  Future<List<RecordMap>>? grades;
+  String? error;
+  void load(StudentSummary student) {
+    setState(() {
+      selected = student;
+      grades = widget.client.gradebook(student.id);
+      error = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      children: [
+        if (widget.family != null)
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Choose child'),
+            items: [
+              for (final child in widget.family!)
+                DropdownMenuItem(value: child.id, child: Text(child.fullName)),
+            ],
+            onChanged: (id) =>
+                load(widget.family!.firstWhere((s) => s.id == id)),
+          )
+        else
+          Autocomplete<StudentSummary>(
+            displayStringForOption: (s) =>
+                '${s.fullName} • ${s.admissionNumber}',
+            optionsBuilder: (value) async {
+              final query = value.text.trim();
+              if (query.length < 2) return const <StudentSummary>[];
+              try {
+                return await widget.client.getStudents(search: query);
+              } catch (_) {
+                if (mounted) {
+                  setState(() => error = 'Search unavailable. Try again.');
+                }
+                return const <StudentSummary>[];
+              }
+            },
+            onSelected: load,
+            fieldViewBuilder: (context, ctrl, focus, submit) => TextField(
+              controller: ctrl,
+              focusNode: focus,
+              onSubmitted: (_) => submit(),
+              decoration: InputDecoration(
+                labelText: 'Search student or admission number',
+                helperText: 'Enter at least two characters',
+                errorText: error,
+              ),
+              onChanged: (_) => setState(() {
+                selected = null;
+                grades = null;
+                error = null;
+              }),
+            ),
+          ),
+        if (selected != null) ...[
+          ListTile(
+            title: Text(selected!.fullName),
+            subtitle: Text(selected!.admissionNumber),
+            trailing: IconButton(
+              tooltip: 'Refresh grades',
+              icon: const Icon(Icons.refresh),
+              onPressed: () => load(selected!),
+            ),
+          ),
+          FutureBuilder<List<RecordMap>>(
+            future: grades,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              if (snapshot.hasError) {
+                return const Text(
+                  'Grades unavailable. Check access or refresh.',
+                );
+              }
+              if (snapshot.data!.isEmpty) {
+                return const Text('No current homework or published quizzes.');
+              }
+              return Column(
+                children: [
+                  for (final row in snapshot.data!)
+                    Card(
+                      child: ListTile(
+                        title: Text("${row['title']} • ${row['kind']}"),
+                        subtitle: Text(
+                          "${widget.subjects.where((s) => s['id'] == row['subjectId']).firstOrNull?['name'] ?? 'Subject'} • Due ${row['dueDate']}\n${row['score'] == null ? row['status'] : '${row['score']} / ${row['maxScore']}'}${row['feedback'] == null ? '' : ' • ${row['feedback']}'}",
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ],
+      ],
     );
   }
 }

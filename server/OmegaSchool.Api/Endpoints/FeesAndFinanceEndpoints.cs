@@ -711,7 +711,16 @@ public static class FeesAndFinanceEndpoints
 
             var totalDebit = rows.Sum(r => r.debit);
             var totalCredit = rows.Sum(r => r.credit);
-            return Results.Ok(new { accounts = rows, totalDebit, totalCredit, isBalanced = totalDebit == totalCredit });
+            decimal Net(AccountType type) => rows.Where(r => r.type == type.ToString()).Sum(r => r.net);
+            var income = -Net(AccountType.Income);
+            var expenses = Net(AccountType.Expense);
+            var assets = Net(AccountType.Asset);
+            var liabilities = -Net(AccountType.Liability);
+            var equity = -Net(AccountType.Equity);
+            var surplus = income - expenses;
+            var statements = new { income, expenses, surplus, assets, liabilities, equity,
+                reconciles = assets == liabilities + equity + surplus };
+            return Results.Ok(new { accounts = rows, totalDebit, totalCredit, isBalanced = totalDebit == totalCredit, statements });
         });
 
         api.MapGet("/finance/ledger", async (Guid? accountId, ICurrentUserContext current, OmegaSchoolDbContext db) =>

@@ -16,6 +16,35 @@ public static class CourseEndpoints
     public static void MapCourses(this WebApplication app)
     {
         var api = app.MapGroup("/api/v1/lms").RequireAuthorization();
+        api.MapGet("/gradebook/{studentId:guid}", async (Guid studentId, ICurrentUserContext user, IResourceAuthorizationService auth, OmegaSchoolDbContext db) =>
+        {
+            if (!user.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Guardian, RoleNames.Student, RoleNames.Auditor))
+                throw DomainException.Forbidden();
+            await auth.EnsureCanAccessStudentAsync(studentId);
+            var sections = db.Enrolments.Where(e => e.SchoolId == user.SchoolId && e.StudentId == studentId && e.IsActive).Select(e => e.SectionId);
+            var teacher = user.IsInRole(RoleNames.Teacher) && !user.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor);
+            var scope = db.TeacherAssignments.Where(t => t.SchoolId == user.SchoolId && t.IsActive && t.TeacherUserId == user.UserId);
+            var homework = await (from a in db.Assignments.AsNoTracking()
+                where a.SchoolId == user.SchoolId && sections.Contains(a.SectionId) &&
+                    (!teacher || scope.Any(t => t.SectionId == a.SectionId && (t.IsClassTeacher || t.SubjectId == a.SubjectId)))
+                from submission in db.AssignmentSubmissions.Where(s => s.SchoolId == user.SchoolId && s.AssignmentId == a.Id &&
+                    s.StudentId == studentId).OrderByDescending(s => s.SubmittedAtUtc).Take(1).DefaultIfEmpty()
+                select new { a.Title, a.SubjectId, a.DueDate, a.MaxScore, kind = "Homework",
+                    status = submission == null ? "Not submitted" : submission.Status,
+                    score = submission.Status == "Graded" ? submission.Score : null,
+                    feedback = submission.Status == "Graded" ? submission.Feedback : null }).ToListAsync();
+            var quizzes = await (from a in db.Assessments.AsNoTracking()
+                where a.SchoolId == user.SchoolId && a.IsPublished && sections.Contains(a.SectionId) &&
+                    (!teacher || scope.Any(t => t.SectionId == a.SectionId && (t.IsClassTeacher || t.SubjectId == a.SubjectId)))
+                from attempt in db.AssessmentAttempts.Where(s => s.SchoolId == user.SchoolId && s.AssessmentId == a.Id &&
+                    s.StudentId == studentId).DefaultIfEmpty()
+                select new { a.Title, a.SubjectId, a.DueDate, a.MaxScore, kind = a.AssessmentType,
+                    status = attempt == null ? "Not submitted" : attempt.Status,
+                    score = attempt.Status == "Graded" ? attempt.FinalScore : null,
+                    feedback = attempt.Status == "Graded" ? attempt.Feedback : null }).ToListAsync();
+            return Results.Ok(homework.Concat(quizzes).OrderByDescending(r => r.DueDate));
+        });
+
         api.MapGet("/courses", async (Guid? studentId, ICurrentUserContext user, IResourceAuthorizationService auth, OmegaSchoolDbContext db) =>
         {
             var query = db.Courses.AsNoTracking().Where(c => c.SchoolId == user.SchoolId);

@@ -755,6 +755,14 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         // 11. Milestone 12 — Tally XML, UDISE+/APAAR, Online Payment Gateway (UPI/Razorpay), Biometric Import & CBSE/NEP-2020 HPC PDFs
         // ============================================================
 
+        SetBearer(g1Tok);
+        var bookUrl = $"/api/v1/lms/gradebook/{studentAId}";
+        var book = await _client.GetFromJsonAsync<JsonElement>(bookUrl);
+        Assert.Contains(book.EnumerateArray(), r => r.GetProperty("feedback").GetString() == "Bonus for step clarity" && r.GetProperty("score").GetDecimal() == 7.5m);
+        Assert.Contains(book.EnumerateArray(), r => r.GetProperty("feedback").GetString() == "Excellent work");
+        SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(bookUrl)).StatusCode);
+
         // 11a. Tally XML export (staff allowed, balanced signed vouchers, Guardian forbidden)
         SetBearer(g1Tok);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/finance/exports/tally-xml")).StatusCode);
@@ -911,6 +919,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         // Double-entry trial balance must remain balanced after gateway settlements
         var tbAfterM12 = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
         Assert.True(tbAfterM12.GetProperty("isBalanced").GetBoolean());
+        Assert.True(tbAfterM12.GetProperty("statements").GetProperty("reconciles").GetBoolean());
 
         // 11d. Biometric device config, CSV dry-run + commit, signed webhook, and locked session skip
         var stuList = await _client.GetFromJsonAsync<JsonElement>("/api/v1/students?pageSize=20");

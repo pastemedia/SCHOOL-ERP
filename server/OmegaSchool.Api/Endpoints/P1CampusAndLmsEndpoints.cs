@@ -511,10 +511,12 @@ public static class P1CampusAndLmsEndpoints
 
             if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
             {
-                await authz.EnsureCanAccessSectionAsync(assignment.SectionId, requireWrite: false);
+                if (current.IsInRole(RoleNames.Auditor)) await authz.EnsureCanAccessSectionAsync(assignment.SectionId, requireWrite: false);
+                else await authz.EnsureCanEnterMarksAsync(assignment.SectionId, assignment.SubjectId);
             }
             else
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 subsQ = subsQ.Where(s => authorizedStudentIds.Contains(s.StudentId));
             }

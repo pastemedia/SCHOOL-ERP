@@ -51,6 +51,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     {'code': '1100', 'name': 'Fee Receivables', 'type': 'Asset', 'debit': 10000.0, 'credit': 1500.0},
     {'code': '4000', 'name': 'Tuition & Fee Income', 'type': 'Income', 'debit': 0.0, 'credit': 10000.0},
   ];
+  RecordMap? _statements;
   bool? _isBalanced = true;
 
   List<Map<String, dynamic>> _feeHeads = const [
@@ -243,6 +244,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
         _fiscalPeriods = periods;
         _onlineOrders = orders;
         _trialBalanceRows = (tb['accounts'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
+        _statements = tb['statements'] as RecordMap?;
         _isBalanced = tb['isBalanced'] as bool?;
       });
     } catch (e) {
@@ -1513,6 +1515,16 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                   ListView(
                     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
+                      if (_isBalanced != null && _statements != null)
+                        Card(child:ExpansionTile(title:const Text('Financial statements • all postings'),
+                          subtitle:Text(_statements!['reconciles'] == true ? 'Balance sheet reconciles' : 'Check balance sheet'),
+                          childrenPadding:const EdgeInsets.all(16),
+                          children:[
+                            for (final field in [('income','Income'),('expenses','Expenses'),('surplus','Net surplus'),
+                              ('assets','Assets'),('liabilities','Liabilities'),('equity','Equity before surplus')])
+                              _FeeRow(label:field.$2,amount:_statements![field.$1] as num),
+                            const Text('Assets = liabilities + equity + net surplus'),
+                          ])),
                       if (_isBalanced == null)
                         const Card(child: ListTile(title: Text('Trial balance unavailable')))
                       else if (MediaQuery.sizeOf(context).width < 840)

@@ -1044,6 +1044,11 @@ class OmegaApiClient {
       });
 
   // ---- P1: LMS ----
+  Future<List<Map<String, dynamic>>> gradebook(String studentId) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/lms/gradebook/$studentId');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
   Future<List<Map<String, dynamic>>> getCourses({String? studentId}) => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/lms/courses', queryParameters: {
           if (studentId != null) 'studentId': studentId,

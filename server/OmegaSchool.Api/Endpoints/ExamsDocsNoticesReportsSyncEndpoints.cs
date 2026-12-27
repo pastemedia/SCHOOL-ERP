@@ -1311,6 +1311,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             if (!isStaffOrAuditor)
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var studentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 var childSectionIds = await db.Enrolments.AsNoTracking()
                     .Where(e => e.SchoolId == current.SchoolId && e.IsActive && studentIds.Contains(e.StudentId))
@@ -1322,8 +1323,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             else if (current.IsInRole(RoleNames.Teacher)
                      && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
             {
-                var assignedSections = (await authz.GetAssignedSectionIdsAsync()).ToList();
-                q = q.Where(a => a.CreatedByTeacherId == current.UserId || assignedSections.Contains(a.SectionId));
+                q = q.Where(a => db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.IsActive &&
+                    t.TeacherUserId == current.UserId && t.SectionId == a.SectionId && (t.IsClassTeacher || t.SubjectId == a.SubjectId)));
             }
 
             if (sectionId is not null) q = q.Where(a => a.SectionId == sectionId);
@@ -1451,6 +1452,8 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Student, RoleNames.Guardian))
+                throw DomainException.Forbidden();
             await authz.EnsureCanAccessStudentAsync(req.StudentId, requireFinance: false);
 
             var assessment = await db.Assessments.AsNoTracking()
@@ -1516,10 +1519,12 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
 
             if (current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor))
             {
-                await authz.EnsureCanAccessSectionAsync(assessment.SectionId, requireWrite: false);
+                if (current.IsInRole(RoleNames.Auditor)) await authz.EnsureCanAccessSectionAsync(assessment.SectionId, requireWrite: false);
+                else await authz.EnsureCanEnterMarksAsync(assessment.SectionId, assessment.SubjectId);
             }
             else
             {
+                if (!current.IsInAnyRole(RoleNames.Student, RoleNames.Guardian)) throw DomainException.Forbidden();
                 var authorizedStudentIds = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
                 attemptsQ = attemptsQ.Where(at => authorizedStudentIds.Contains(at.StudentId));
             }
