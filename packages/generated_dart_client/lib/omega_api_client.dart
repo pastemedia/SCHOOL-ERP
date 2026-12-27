@@ -1041,6 +1041,11 @@ class OmegaApiClient {
       });
 
   // ---- Teacher Assignment & Bulk Promotion ----
+  Future<List<Map<String, dynamic>>> getTeacherAssignments() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/teacher-assignments');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
   Future<Map<String, dynamic>> createTeacherAssignment(Map<String, dynamic> body) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/teacher-assignments', data: body);
         return res.data ?? {};

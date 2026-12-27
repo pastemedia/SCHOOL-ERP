@@ -129,6 +129,21 @@ public static class P1OperationsEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
 
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            if (req.UserId is Guid userId)
+            {
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({userId.ToString()}))");
+                var roles = await (from user in db.Users
+                    join link in db.UserRoles on user.Id equals link.UserId
+                    join role in db.Roles on link.RoleId equals role.Id
+                    where user.Id == userId && user.SchoolId == current.SchoolId && user.IsActive &&
+                        (user.AccessExpiresAtUtc == null || user.AccessExpiresAtUtc > DateTimeOffset.UtcNow)
+                    select role.Name).ToListAsync();
+                if (roles.Count == 0 || roles.Contains(RoleNames.Student) || roles.Contains(RoleNames.Guardian))
+                    throw DomainException.Validation("Select an active staff account.");
+                if (await db.Employees.AnyAsync(e => e.SchoolId == current.SchoolId && e.UserId == userId))
+                    throw DomainException.Validation("This account is already linked to an employee.");
+            }
             var emp = new Employee
             {
                 SchoolId = current.SchoolId,
@@ -147,6 +162,7 @@ public static class P1OperationsEndpoints
             db.Employees.Add(emp);
             await db.SaveChangesAsync();
             await audit.RecordAsync("EmployeeCreated", "Employee", emp.Id.ToString());
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/staff/employees/{emp.Id}", emp);
         });
 

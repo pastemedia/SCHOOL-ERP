@@ -289,6 +289,15 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             academicYearId = yearId, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = true
         })).EnsureSuccessStatusCode();
 
+        foreach (var year in new[] { Guid.NewGuid(), yearId })
+        {
+            var invalid = await _client.PostAsJsonAsync("/api/v1/teacher-assignments", new
+            {
+                academicYearId = year, sectionId = sectionAId, subjectId, teacherUserId, isClassTeacher = false
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        }
+
         var teacherEmpResp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
         {
             employeeCode = "EMP-T01", fullName = "Teacher One (Demo)", department = "Mathematics",
@@ -296,6 +305,16 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         });
         teacherEmpResp.EnsureSuccessStatusCode();
         var teacherEmpId = (await teacherEmpResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        foreach (var account in new[] { Guid.NewGuid(), teacherUserId })
+        {
+            var invalid = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
+            {
+                employeeCode = "EMP-T02", fullName = "Invalid link", department = "Math",
+                designation = "Teacher", basicMonthlySalary = 100m, userId = account
+            });
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, invalid.StatusCode);
+        }
 
         var teacherRunResp = await _client.PostAsJsonAsync("/api/v1/payroll/runs", new { payPeriodCode = "2026-05" });
         teacherRunResp.EnsureSuccessStatusCode();

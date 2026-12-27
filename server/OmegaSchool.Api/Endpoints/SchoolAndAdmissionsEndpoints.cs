@@ -192,9 +192,35 @@ public static class SchoolAndAdmissionsEndpoints
             return Results.Ok(await db.TeacherAssignments.AsNoTracking().Where(t => t.SchoolId == current.SchoolId && t.IsActive).ToListAsync());
         });
 
-        api.MapPost("/teacher-assignments", async (CreateTeacherAssignmentRequest req, ICurrentUserContext current, OmegaSchoolDbContext db) =>
+        api.MapPost("/teacher-assignments", async (CreateTeacherAssignmentRequest req, UserManager<AppUser> users, ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({req.SectionId.ToString()}))");
+            var teacher = await db.Users.SingleOrDefaultAsync(u => u.SchoolId == current.SchoolId &&
+                u.Id == req.TeacherUserId && u.IsActive);
+            if (teacher is null || teacher.AccessExpiresAtUtc <= DateTimeOffset.UtcNow ||
+                !await users.IsInRoleAsync(teacher, RoleNames.Teacher))
+                throw DomainException.Validation("Select an active teacher in this school.");
+            var section = await db.Sections.SingleOrDefaultAsync(s => s.SchoolId == current.SchoolId &&
+                s.Id == req.SectionId && s.AcademicYearId == req.AcademicYearId);
+            if (section is null || !await db.AcademicYears.AnyAsync(y => y.SchoolId == current.SchoolId &&
+                y.Id == req.AcademicYearId && !y.IsArchived))
+                throw DomainException.Validation("Select a section in an open academic year.");
+            if (req.SubjectId is Guid subject && !await db.Subjects.AnyAsync(s =>
+                s.SchoolId == current.SchoolId && s.Id == subject && s.IsActive))
+                throw DomainException.Validation("Select an active subject.");
+            var existing = db.TeacherAssignments.Where(a => a.SchoolId == current.SchoolId &&
+                a.SectionId == section.Id && a.IsActive);
+            if (await existing.AnyAsync(a => a.TeacherUserId == teacher.Id && a.SubjectId == req.SubjectId))
+                throw DomainException.Validation("Teacher already assigned.");
+            if (req.IsClassTeacher)
+            {
+                if ((section.ClassTeacherUserId.HasValue && section.ClassTeacherUserId != teacher.Id) ||
+                    await existing.AnyAsync(a => a.IsClassTeacher))
+                    throw DomainException.Validation("Section already has a class teacher.");
+                section.ClassTeacherUserId = teacher.Id;
+            }
             var ta = new TeacherAssignment
             {
                 SchoolId = current.SchoolId,
@@ -209,6 +235,7 @@ public static class SchoolAndAdmissionsEndpoints
             };
             db.TeacherAssignments.Add(ta);
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Created($"/api/v1/teacher-assignments/{ta.Id}", ta);
         });
 
@@ -227,17 +254,17 @@ public static class SchoolAndAdmissionsEndpoints
         });
 
         // Users & Roles
-        api.MapGet("/users", async (ICurrentUserContext current, OmegaSchoolDbContext db, UserManager<AppUser> userManager) =>
+        api.MapGet("/users", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
-            var users = await db.Users.AsNoTracking().Where(u => u.SchoolId == current.SchoolId).ToListAsync();
-            var list = new List<object>();
-            foreach (var u in users)
-            {
-                var roles = await userManager.GetRolesAsync(u);
-                list.Add(new { u.Id, u.FullName, u.Email, u.IsActive, u.AccessExpiresAtUtc, roles });
-            }
-            return Results.Ok(list);
+            var users = await db.Users.AsNoTracking().Where(u => u.SchoolId == current.SchoolId)
+                .OrderBy(u => u.FullName).Select(u => new
+                {
+                    u.Id, u.FullName, u.Email, u.IsActive, u.AccessExpiresAtUtc,
+                    roles = (from link in db.UserRoles join role in db.Roles on link.RoleId equals role.Id
+                             where link.UserId == u.Id select role.Name).ToList()
+                }).ToListAsync();
+            return Results.Ok(users);
         });
 
         api.MapPost("/users", async (CreateUserRequest req, ICurrentUserContext current, UserManager<AppUser> userManager, IAuditService audit) =>

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/state/app_state.dart';
+import '../../core/workflow_form.dart';
 
 class SchoolConfigScreen extends ConsumerStatefulWidget {
   const SchoolConfigScreen({super.key});
@@ -39,6 +40,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
   List<Map<String, dynamic>> _users = [
     {'id': 'u-1', 'fullName': 'Principal Admin (Demo)', 'email': 'admin@kvps.test', 'isActive': true, 'roles': ['SchoolAdmin', 'Principal']},
   ];
+  List<RecordMap> _assignments = [];
   String? _message;
 
   static const _allRoles = [
@@ -57,6 +59,14 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _users = []; _years = []; _grades = []; _sections = []; _subjects = [];
+      for (final field in [_nameCtrl, _boardCtrl, _cityCtrl, _stateCtrl, _addressCtrl, _phoneCtrl, _emailCtrl]) {
+        field.clear();
+      }
+    } else {
+      _users.add({'id':'demo-teacher','fullName':'Meera Devi (Demo)','email':'teacher@kvps.test','roles':['Teacher'],'isActive':true});
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -82,9 +92,11 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
       final grades = await client.getGradeLevels();
       final sections = await client.getSections();
       final subjects = await client.getSubjects();
-      List<Map<String, dynamic>> users = _users;
+      List<RecordMap> users = [];
+      List<RecordMap> assignments = [];
       try {
         users = await client.getUsers();
+        assignments = await client.getTeacherAssignments();
       } catch (_) {}
       if (!mounted) return;
       setState(() {
@@ -100,6 +112,7 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
         _sections = sections;
         _subjects = subjects;
         _users = users;
+        _assignments = assignments;
       });
     } catch (e) {
       if (mounted) setState(() => _message = 'Load failed: $e');
@@ -455,6 +468,56 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     }
   }
 
+  String _sectionName(RecordMap section) {
+    final year = _years.where((y) => y['id'] == section['academicYearId']).firstOrNull;
+    return "${year?['code'] ?? ''} · ${_gradeCode(section['gradeLevelId'].toString())} – ${section['name']}";
+  }
+
+  Future<void> _assignTeacher() async {
+    final teachers = _users.where((u) => u['isActive'] == true && (u['roles'] as List).contains('Teacher'));
+    final sections = _sections.where((s) => _years.any((y) => y['id'] == s['academicYearId'] && y['isArchived'] != true));
+    if (teachers.isEmpty || sections.isEmpty || _subjects.isEmpty) {
+      setState(() => _message = 'Create an active teacher, section and subject before assigning a teacher.');
+      return;
+    }
+    final data = <String,dynamic>{'isClassTeacher':false};
+    final ok = await editWorkflow(context, 'Assign teacher', Icons.school_outlined, [
+      recordChoice('Teacher', teachers, (u) => "${u['fullName']} · ${u['email']}", (id) => data['teacherUserId'] = id),
+      recordChoice('Year and section', sections, _sectionName, (id) {
+        data['sectionId'] = id;
+        data['academicYearId'] = sections.firstWhere((s) => s['id'] == id)['academicYearId'];
+      }),
+      recordChoice('Subject', _subjects, (s) => "${s['code']} · ${s['name']}", (id) => data['subjectId'] = id),
+      StatefulBuilder(builder:(ctx, update) => CheckboxListTile(
+        title: const Text('Class teacher'), value: data['isClassTeacher'],
+        onChanged:(v) => update(() => data['isClassTeacher'] = v == true))),
+    ], action: 'Assign');
+    if (!ok || !mounted) return;
+    if (_assignments.any((a) => a['sectionId'] == data['sectionId'] &&
+        ((a['teacherUserId'] == data['teacherUserId'] && a['subjectId'] == data['subjectId']) ||
+         (a['isClassTeacher'] == true && data['isClassTeacher'] == true)))) {
+      setState(() => _message = 'This assignment or class teacher already exists.');
+      return;
+    }
+    try {
+      final saved = _isLive ? await ref.read(appSessionProvider.notifier).client!.createTeacherAssignment(data) : data;
+      if (mounted) setState(() {
+        _assignments = [..._assignments,saved];
+        _message = 'Teacher assigned.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _message = 'Assignment failed: $e');
+    }
+  }
+
+  Widget _assignment(RecordMap a) {
+    final user = _users.where((u) => u['id'] == a['teacherUserId']).firstOrNull;
+    final section = _sections.where((s) => s['id'] == a['sectionId']).firstOrNull;
+    final subject = _subjects.where((s) => s['id'] == a['subjectId']).firstOrNull;
+    return ModuleRecord(title: Text("${user?['fullName'] ?? 'Unavailable'} · ${subject?['name'] ?? 'Class'}"),
+      subtitle: Text("${section == null ? 'Unavailable section' : _sectionName(section)}${a['isClassTeacher'] == true ? ' · Class teacher' : ''}"));
+  }
+
   String _gradeCode(String gradeId) {
     final g = _grades.where((x) => x['id'].toString() == gradeId).firstOrNull;
     return g?['code']?.toString() ?? '';
@@ -619,6 +682,11 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin','Principal'])) ...[
+                ModuleRecord(title: const Text('Teacher assignments'),
+                  trailing: OutlinedButton.icon(onPressed:_assignTeacher, icon:const Icon(Icons.school_outlined),label:const Text('Assign teacher'))),
+                ..._assignments.map(_assignment),
+              ],
               const ModuleRecord(title: Text('Users & Roles', style: TextStyle(fontWeight: FontWeight.w700))),
               ..._users.map((u) => ModuleRecord(
                     leading: const Icon(Icons.manage_accounts_outlined),

@@ -4,6 +4,7 @@ import 'package:omega_design_system/omega_design_system.dart';
 
 import '../../core/files/file_saver.dart';
 import '../../core/state/app_state.dart';
+import '../../core/workflow_form.dart';
 
 class HrPayrollScreen extends ConsumerStatefulWidget {
   const HrPayrollScreen({super.key});
@@ -26,6 +27,10 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
   @override
   void initState() {
     super.initState();
+    if (!ref.read(appSessionProvider).isDemoMode) {
+      _employees = [];
+      _runs = [];
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -53,6 +58,18 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
   }
 
   Future<void> _addEmployeeDialog() async {
+    List<RecordMap> users = [];
+    if (_isLive) {
+      try {
+        users = await ref.read(appSessionProvider.notifier).client!.getUsers();
+      } catch (e) {
+        if (mounted) setState(() => _statusMsg = 'Cannot load staff accounts: $e');
+        return;
+      }
+      if (!mounted) return;
+    }
+    String? userId;
+    final form = GlobalKey<FormState>();
     final codeCtrl = TextEditingController(text: 'EMP-00${_employees.length + 1}');
     final nameCtrl = TextEditingController();
     final deptCtrl = TextEditingController(text: 'Academics');
@@ -63,8 +80,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Add Staff Employee'),
-        content: SingleChildScrollView(
-          child: Column(
+        content: Form(key: form, child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Employee Code')),
@@ -75,13 +91,21 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               const SizedBox(height: 8),
               TextField(textInputAction: TextInputAction.next, controller: desigCtrl, decoration: const InputDecoration(labelText: 'Designation')),
               const SizedBox(height: 8),
-              TextField(textInputAction: TextInputAction.next, controller: salaryCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Basic Monthly Salary (INR)')),
+              if (_isLive) ...[
+                recordChoice('Staff login (optional)', users.where((u) =>
+                  u['isActive'] == true && !(u['roles'] as List).any(['Student','Guardian'].contains) &&
+                  !_employees.any((e) => e['userId'] == u['id'])),
+                  (u) => "${u['fullName']} · ${u['email']}", (id) => userId = id.isEmpty ? null : id, optional:true),
+                const SizedBox(height: 10),
+              ],
+              TextFormField(validator:(v) => parsePaise(v ?? '') == null ? 'Enter a valid salary in rupees and paise' : null,
+                textInputAction: TextInputAction.next, controller: salaryCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Basic Monthly Salary (INR)')),
             ],
           ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Create')),
+          FilledButton(onPressed: () { if(form.currentState!.validate()) Navigator.pop(ctx, true); }, child: const Text('Create')),
         ],
       ),
     );
@@ -90,7 +114,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
       'fullName': nameCtrl.text.trim(),
       'department': deptCtrl.text.trim(),
       'designation': desigCtrl.text.trim(),
-      'basicMonthlySalary': double.tryParse(salaryCtrl.text.trim()) ?? 0,
+      'basicMonthlySalary': (parsePaise(salaryCtrl.text) ?? 0) / 100,
+      if (userId != null) 'userId': userId,
     };
     codeCtrl.dispose();
     nameCtrl.dispose();
@@ -212,7 +237,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
               children: [
                 ModuleHeading('Staff HR & Double-Entry Payroll', icon: Icons.account_balance_wallet_outlined, color: const Color(0xFFAF451C)),
                 StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: isDemo ? 'Payroll Demo' : 'GL Linked'),
-                OutlinedButton.icon(onPressed: _addEmployeeDialog, icon: const Icon(Icons.person_add, size: 16), label: const Text('Add Employee')),
+                if (ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin','Principal'])) OutlinedButton.icon(onPressed: _addEmployeeDialog, icon: const Icon(Icons.person_add, size: 16), label: const Text('Add Employee')),
                 FilledButton.icon(onPressed: _createPayrollRunDialog, icon: const Icon(Icons.playlist_add, size: 16), label: const Text('New Payroll Run')),
               ],
             ),
