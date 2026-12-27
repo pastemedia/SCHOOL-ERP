@@ -375,8 +375,12 @@ public sealed class AuditService : IAuditService
         var prevHash = await _db.AuditEvents
             .Where(a => a.SchoolId == schoolId)
             .OrderByDescending(a => a.OccurredAtUtc)
+            .ThenByDescending(a => a.Id)
             .Select(a => a.EntryHash)
             .FirstOrDefaultAsync(ct) ?? "GENESIS";
+
+        var now = DateTimeOffset.UtcNow;
+        var normalizedUtc = new DateTimeOffset(now.Ticks - (now.Ticks % 10), TimeSpan.Zero);
 
         var evt = new AuditEvent
         {
@@ -390,7 +394,7 @@ public sealed class AuditService : IAuditService
             Reason = reason,
             TraceId = _current.TraceId,
             DetailsRedactedJson = detailsRedacted is null ? null : JsonSerializer.Serialize(detailsRedacted),
-            OccurredAtUtc = DateTimeOffset.UtcNow
+            OccurredAtUtc = normalizedUtc
         };
         evt.ComputeHash(prevHash);
         _db.AuditEvents.Add(evt);

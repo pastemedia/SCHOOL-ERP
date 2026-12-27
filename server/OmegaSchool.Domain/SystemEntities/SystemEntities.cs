@@ -20,11 +20,25 @@ public class AuditEvent : Entity
     public string PrevHash { get; set; } = "GENESIS";
     public string EntryHash { get; set; } = string.Empty;
 
+    public string ComputeExpectedHash(string previousHash)
+    {
+        var normalizedPrev = string.IsNullOrWhiteSpace(previousHash) ? "GENESIS" : previousHash;
+        var timestamp = OccurredAtUtc.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ", System.Globalization.CultureInfo.InvariantCulture);
+        var payload = $"{normalizedPrev}|{SchoolId}|{ActorUserId}|{Action}|{ResourceType}|{ResourceId}|{Outcome}|{Reason}|{timestamp}";
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+    }
+
     public void ComputeHash(string previousHash)
     {
         PrevHash = string.IsNullOrWhiteSpace(previousHash) ? "GENESIS" : previousHash;
-        var payload = $"{PrevHash}|{SchoolId}|{ActorUserId}|{Action}|{ResourceType}|{ResourceId}|{Outcome}|{Reason}|{OccurredAtUtc:O}";
-        EntryHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        EntryHash = ComputeExpectedHash(PrevHash);
+    }
+
+    public bool VerifyHash(string expectedPreviousHash)
+    {
+        var normalizedPrev = string.IsNullOrWhiteSpace(expectedPreviousHash) ? "GENESIS" : expectedPreviousHash;
+        if (!string.Equals(PrevHash, normalizedPrev, StringComparison.Ordinal)) return false;
+        return string.Equals(EntryHash, ComputeExpectedHash(normalizedPrev), StringComparison.Ordinal);
     }
 }
 

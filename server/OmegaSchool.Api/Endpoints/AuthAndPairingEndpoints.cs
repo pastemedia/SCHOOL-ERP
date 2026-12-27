@@ -34,6 +34,7 @@ public sealed record BootstrapRequest(
 
 public sealed record LoginRequest(string UserNameOrEmail, string Password, string? TotpCode = null, Guid? DeviceId = null);
 public sealed record RefreshRequest(string RefreshToken);
+public sealed record VerifyMfaRequest(string TotpCode);
 public sealed record CreatePairingTokenRequest(string? Endpoint, string? SuggestedLabel, int ValidMinutes = 10);
 public sealed record RedeemPairingRequest(string Token, string DeviceName, string Platform, string AppVersion);
 
@@ -355,6 +356,117 @@ public static class AuthAndPairingEndpoints
                 await db.SaveChangesAsync();
             }
             return Results.Ok(new { loggedOut = true });
+        }).RequireAuthorization();
+
+        // TOTP MFA enrollment (generates secret and QR code; enabled only after /auth/mfa/verify)
+        api.MapPost("/auth/mfa/enroll", async (
+            ICurrentUserContext current,
+            UserManager<AppUser> userManager,
+            ISecretProtector protector) =>
+        {
+            var user = await userManager.FindByIdAsync(current.UserId.ToString())
+                ?? throw DomainException.NotFound("User", current.UserId);
+
+            var keyBytes = KeyGeneration.GenerateRandomKey(20);
+            var secretBase32 = Base32Encoding.ToString(keyBytes);
+            user.TotpSecretProtected = protector.Protect(secretBase32);
+            var updateRes = await userManager.UpdateAsync(user);
+            if (!updateRes.Succeeded)
+            {
+                throw DomainException.Validation(string.Join("; ", updateRes.Errors.Select(e => e.Description)));
+            }
+
+            var accountLabel = Uri.EscapeDataString(user.Email ?? user.UserName ?? user.Id.ToString());
+            var otpAuthUri = $"otpauth://totp/OmegaSchoolERP:{accountLabel}?secret={secretBase32}&issuer=OmegaSchoolERP";
+
+            using var qrGen = new QRCodeGenerator();
+            using var qrData = qrGen.CreateQrCode(otpAuthUri, QRCodeGenerator.ECCLevel.M);
+            var pngQr = new PngByteQRCode(qrData).GetGraphic(6);
+
+            return Results.Ok(new
+            {
+                secretBase32,
+                otpAuthUri,
+                qrPngBase64 = Convert.ToBase64String(pngQr)
+            });
+        }).RequireAuthorization();
+
+        // TOTP MFA verification (activates MFA on the account)
+        api.MapPost("/auth/mfa/verify", async (
+            VerifyMfaRequest req,
+            ICurrentUserContext current,
+            UserManager<AppUser> userManager,
+            ISecretProtector protector,
+            IAuditService audit) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.TotpCode))
+            {
+                throw DomainException.Validation("TOTP verification code is required.");
+            }
+
+            var user = await userManager.FindByIdAsync(current.UserId.ToString())
+                ?? throw DomainException.NotFound("User", current.UserId);
+            if (string.IsNullOrEmpty(user.TotpSecretProtected))
+            {
+                throw DomainException.Validation("MFA enrollment has not been initiated for this account.");
+            }
+
+            var secretBase32 = protector.Unprotect(user.TotpSecretProtected);
+            var totp = new Totp(Base32Encoding.ToBytes(secretBase32));
+            if (!totp.VerifyTotp(req.TotpCode.Trim(), out _, VerificationWindow.RfcSpecifiedNetworkDelay))
+            {
+                throw DomainException.Validation("Invalid TOTP verification code.");
+            }
+
+            user.MfaEnabled = true;
+            var updateRes = await userManager.UpdateAsync(user);
+            if (!updateRes.Succeeded)
+            {
+                throw DomainException.Validation(string.Join("; ", updateRes.Errors.Select(e => e.Description)));
+            }
+
+            await audit.RecordAsync("MfaEnabled", "User", user.Id.ToString());
+            return Results.Ok(new { mfaEnabled = true });
+        }).RequireAuthorization();
+
+        // Tamper-evident audit hash-chain verifier (Admin, Principal, Auditor)
+        api.MapGet("/audit-events/verify-chain", async (
+            ICurrentUserContext current,
+            OmegaSchoolDbContext db) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+            {
+                throw DomainException.Forbidden();
+            }
+
+            var events = await db.AuditEvents.AsNoTracking()
+                .Where(a => a.SchoolId == current.SchoolId)
+                .OrderBy(a => a.OccurredAtUtc)
+                .ThenBy(a => a.Id)
+                .ToListAsync();
+
+            var expectedPrev = "GENESIS";
+            Guid? brokenEventId = null;
+            string message = "Audit hash chain verified intact.";
+
+            foreach (var evt in events)
+            {
+                if (!evt.VerifyHash(expectedPrev))
+                {
+                    brokenEventId = evt.Id;
+                    message = $"Audit hash chain broken at event {evt.Id} ({evt.Action}).";
+                    break;
+                }
+                expectedPrev = evt.EntryHash;
+            }
+
+            return Results.Ok(new
+            {
+                valid = brokenEventId is null,
+                totalEvents = events.Count,
+                brokenEventId,
+                message
+            });
         }).RequireAuthorization();
 
         // Me (identity + effective scopes)
