@@ -193,16 +193,16 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
     String? examId = _exams.any((e) => e['id'].toString() == _selectedExamId) ? _selectedExamId : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.assignment_outlined,
           title: const Text('New Question Paper'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+                TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
                 const SizedBox(height: 8),
                 if (_grades.isNotEmpty)
                   DropdownButtonFormField<String>(
@@ -223,17 +223,13 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(child: TextField(controller: setCtrl, decoration: const InputDecoration(labelText: 'Set'))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: durationCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Mins'))),
-                    const SizedBox(width: 8),
-                    Expanded(child: TextField(controller: marksCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Marks'))),
-                  ],
-                ),
+                FieldGroup(fields: [
+                    TextField(textInputAction: TextInputAction.next, controller: setCtrl, decoration: const InputDecoration(labelText: 'Set')),
+                    TextField(textInputAction: TextInputAction.next, controller: durationCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Mins')),
+                    TextField(textInputAction: TextInputAction.next, controller: marksCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Marks')),
+                ]),
                 const SizedBox(height: 8),
-                TextField(controller: instrCtrl, decoration: const InputDecoration(labelText: 'Instructions')),
+                TextField(textInputAction: TextInputAction.next, controller: instrCtrl, decoration: const InputDecoration(labelText: 'Instructions')),
                 const SizedBox(height: 8),
                 TextField(controller: q1Ctrl, maxLines: 2, decoration: const InputDecoration(labelText: 'Question 1 Prompt')),
               ],
@@ -392,10 +388,10 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
     String? schemeId = _schemes.isNotEmpty ? _schemes.first['id'].toString() : null;
     String? subjectId = _subjects.isNotEmpty ? _subjects.first['id'].toString() : null;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.assignment_outlined,
           title: const Text('Create Exam'),
           content: SizedBox(
             width: 460,
@@ -403,7 +399,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Exam Name')),
+                  TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Exam Name')),
                   const SizedBox(height: 8),
                   if (_years.isNotEmpty)
                     DropdownButtonFormField<String>(
@@ -444,9 +440,9 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                     ),
                   ],
                   const SizedBox(height: 8),
-                  TextField(controller: startCtrl, decoration: const InputDecoration(labelText: 'Start Date (YYYY-MM-DD)')),
+                  ModuleDateField(controller: startCtrl, label: 'Start Date'),
                   const SizedBox(height: 8),
-                  TextField(controller: endCtrl, decoration: const InputDecoration(labelText: 'End Date (YYYY-MM-DD)')),
+                  ModuleDateField(controller: endCtrl, label: 'End Date'),
                 ],
               ),
             ),
@@ -537,9 +533,9 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
 
   Future<void> _publishResults() async {
     final reasonCtrl = TextEditingController();
-    final confirm = await showDialog<bool>(
+    final confirm = await showModuleDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.assignment_outlined,
         title: Text(_published ? 'Publish Corrected Revision (Rev ${_revision + 1})' : 'Publish Official Results'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -548,7 +544,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             const Text('Published results become official and visible to parents. Any future changes will create a new audited revision.'),
             if (_published) ...[
               const SizedBox(height: 10),
-              TextField(controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Correction Reason')),
+              TextField(textInputAction: TextInputAction.next, controller: reasonCtrl, decoration: const InputDecoration(labelText: 'Audit Correction Reason')),
             ],
           ],
         ),
@@ -649,7 +645,8 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
           ? _selectedChildId
           : (_linkedChildren.isNotEmpty ? _linkedChildren.first.id : null);
       return ListView(
-        padding: const EdgeInsets.all(20),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: moduleInsets(context),
         children: [
           Wrap(
             spacing: 10,
@@ -657,7 +654,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('Published Exam Results', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              ModuleHeading('Published Exam Results', icon: Icons.assignment_outlined, color: const Color(0xFFAF451C)),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -739,7 +736,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             const Card(child: Padding(padding: EdgeInsets.all(14), child: Text('No released question papers available yet.')))
           else
             ..._questionPapers.map((qp) => Card(
-                  child: ListTile(
+                  child: ModuleRecord(
                     leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
                     title: Text('${qp['title']} (${qp['setLabel'] ?? 'Set A'})'),
                     subtitle: Text('${qp['paperCode']} • ${qp['durationMinutes']} mins • ${qp['maxMarks']} marks'),
@@ -768,7 +765,8 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
         : (examSubs.isNotEmpty ? examSubs.first['id'].toString() : null);
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -779,7 +777,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Exams & Report Cards', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Exams & Report Cards', icon: Icons.assignment_outlined, color: const Color(0xFFAF451C)),
                 const Text('Absent (AB) and Exempt (EX) are strictly distinct from numeric score 0.',
                     style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
               ],
@@ -924,6 +922,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                     SizedBox(
                                       width: 90,
                                       child: TextFormField(
+                                        textInputAction: TextInputAction.next,
                                         key: ValueKey('${r.enrolmentId}-$_marksReloadNonce-${r.isAbsent}-${r.isExempt}'),
                                         enabled: !r.isAbsent && !r.isExempt,
                                         initialValue: (r.isAbsent || r.isExempt) ? '' : (r.score?.toStringAsFixed(0) ?? ''),
@@ -936,7 +935,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       ),
                                     ),
                                     FilterChip(
-                                      label: const Text('AB'),
+                                      tooltip: 'Absent', label: const Text('AB'),
                                       selected: r.isAbsent,
                                       onSelected: (v) => setState(() {
                                         r.isAbsent = v;
@@ -947,7 +946,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                                       }),
                                     ),
                                     FilterChip(
-                                      label: const Text('EX'),
+                                      tooltip: 'Exempt', label: const Text('EX'),
                                       selected: r.isExempt,
                                       onSelected: (v) => setState(() {
                                         r.isExempt = v;
@@ -970,7 +969,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ListTile(
+              ModuleRecord(
                 title: const Text('Question Papers', style: TextStyle(fontWeight: FontWeight.w700)),
                 subtitle: const Text('Confidential until approved and explicitly released to students/guardians.'),
                 trailing: OutlinedButton.icon(
@@ -985,7 +984,7 @@ class _ExamsScreenState extends ConsumerState<ExamsScreen> {
                 ..._questionPapers.map((qp) {
                   final approved = qp['status'] == 'Approved';
                   final released = qp['isReleasedToStudents'] == true;
-                  return ListTile(
+                  return ModuleRecord(
                     dense: true,
                     leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
                     title: Text('${qp['title']} (${qp['setLabel'] ?? 'Set A'})'),

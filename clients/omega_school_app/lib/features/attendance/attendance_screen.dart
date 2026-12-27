@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -235,22 +236,29 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     }
 
     if (!mounted) return;
-    await showDialog<void>(
+    const labels = {
+      'totalRecords': 'Total records',
+      'presentCount': 'Present',
+      'absentCount': 'Absent',
+      'lateCount': 'Late',
+      'excusedCount': 'Excused',
+    };
+    await showModuleDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.fact_check_outlined,
         title: Text('Monthly Summary ($year-${month.toString().padLeft(2, '0')})'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: summary.entries
+            children: summary.entries.where((e) => e.key != 'year' && e.key != 'month')
                 .map((e) => Padding(
                       padding: const EdgeInsets.symmetric(vertical: 3),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          Text(e.key, style: const TextStyle(fontWeight: FontWeight.w600)),
-                          Text('${e.value}'),
+                          Expanded(child: Text(labels[e.key] ?? e.key, style: const TextStyle(fontWeight: FontWeight.w600))),
+                          Flexible(child: Text('${e.value}')),
                         ],
                       ),
                     ))
@@ -270,10 +278,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     String previewSummary = '';
     bool busy = false;
 
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.fact_check_outlined,
           title: const Text('Biometric Attendance CSV Import'),
           content: SizedBox(
             width: 500,
@@ -285,7 +293,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                   const Text('Supports eSSL / ZKTeco / generic CSV exports (columns: admission_number, date, in_time, optional status/session_slot).',
                       style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
                   const SizedBox(height: 8),
-                  TextField(
+                  TextField(textInputAction: TextInputAction.next,
                     controller: cutoffCtrl,
                     decoration: const InputDecoration(labelText: 'Late Cutoff (HH:mm)'),
                   ),
@@ -376,10 +384,10 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     String newStatus = entry.status;
     final reasonCtrl = TextEditingController();
     String? err;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.fact_check_outlined,
           title: Text('Correct Attendance • ${entry.label}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -392,7 +400,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                 onChanged: (v) => setModal(() => newStatus = v ?? entry.status),
               ),
               const SizedBox(height: 8),
-              TextField(
+              TextField(textInputAction: TextInputAction.next,
                 controller: reasonCtrl,
                 decoration: InputDecoration(labelText: 'Audit Reason *', errorText: err),
               ),
@@ -495,7 +503,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       final excused = _childAttSummary['excused'] ?? 0;
 
       return ListView(
-        padding: const EdgeInsets.all(20),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: moduleInsets(context),
         children: [
           Wrap(
             spacing: 10,
@@ -503,7 +512,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('Child Attendance History', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              ModuleHeading('Child Attendance History', icon: Icons.fact_check_outlined, color: const Color(0xFF006F65)),
               OutlinedButton.icon(
                 onPressed: (_loading || safeChildId == null) ? null : () => _loadChildAttendance(safeChildId),
                 icon: const Icon(Icons.refresh, size: 16),
@@ -554,7 +563,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                       final level = st == 'Absent'
                           ? OmegaHealthLevel.failed
                           : (st == 'Late' ? OmegaHealthLevel.degraded : OmegaHealthLevel.normal);
-                      return ListTile(
+                      return ModuleRecord(
                         dense: true,
                         leading: const Icon(Icons.event_available_outlined, color: OmegaTheme.primaryNavy),
                         title: Text('${rec['sessionDate']} • ${rec['sessionSlot'] ?? 'Morning'}'),
@@ -580,7 +589,8 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
     final excusedCount = _roster.where((r) => r.status == 'Excused').length;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -588,7 +598,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(l10n.t('attendance'), style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading(l10n.t('attendance'), icon: Icons.fact_check_outlined, color: const Color(0xFF006F65)),
             Wrap(
               spacing: 8,
               runSpacing: 6,
@@ -644,7 +654,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                   ),
                 SizedBox(
                   width: 185,
-                  child: TextField(
+                  child: TextField(textInputAction: TextInputAction.search,
                     controller: _dateCtrl,
                     decoration: InputDecoration(
                       labelText: 'Date (YYYY-MM-DD)',
@@ -701,7 +711,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
         ),
         const SizedBox(height: 8),
         const OmegaStepHint(
-          text: 'Tap P / A / L / E for each student, or tap "Mark All Present" first and mark only absentees. Offline drafts sync automatically.',
+          text: 'Select a status or focus a student’s status buttons and press P (present), A (absent), L (late) or E (excused). Offline drafts sync automatically.',
         ),
         if (_roster.isNotEmpty) ...[
           const SizedBox(height: 10),
@@ -716,12 +726,12 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
               StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Excused: $excusedCount'),
               SizedBox(
                 width: 240,
-                child: TextField(
+                child: TextField(textInputAction: TextInputAction.search,
                   controller: _rosterFilterCtrl,
                   decoration: const InputDecoration(
                     isDense: true,
                     prefixIcon: Icon(Icons.search, size: 18),
-                    hintText: 'Filter student by name / ADM...',
+                    hintText: 'Name or ID',
                   ),
                   onChanged: (_) => setState(() {}),
                 ),
@@ -761,18 +771,31 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                                       spacing: 8,
                                       crossAxisAlignment: WrapCrossAlignment.center,
                                       children: [
-                                        SegmentedButton<String>(
-                                          segments: const [
-                                            ButtonSegment(value: 'Present', label: Text('P')),
-                                            ButtonSegment(value: 'Absent', label: Text('A')),
-                                            ButtonSegment(value: 'Late', label: Text('L')),
-                                            ButtonSegment(value: 'Excused', label: Text('E')),
-                                          ],
-                                          selected: {entry.status},
-                                          onSelectionChanged: entry.isLocked
-                                              ? null
-                                              : (sel) => setState(() => entry.status = sel.first),
-                                        ),
+                                        CallbackShortcuts(
+                                          bindings: {
+                                            if (!entry.isLocked)
+                                              for (final shortcut in {
+                                                LogicalKeyboardKey.keyP: 'Present',
+                                                LogicalKeyboardKey.keyA: 'Absent',
+                                                LogicalKeyboardKey.keyL: 'Late',
+                                                LogicalKeyboardKey.keyE: 'Excused',
+                                              }.entries)
+                                                SingleActivator(shortcut.key, includeRepeats: false):
+                                                  () => setState(() => entry.status = shortcut.value),
+                                          },
+                                          child: SegmentedButton<String>(
+                                            style: SegmentedButton.styleFrom(minimumSize: const Size(48, 48), padding: const EdgeInsets.symmetric(horizontal: 8)),
+                                            segments: const [
+                                              ButtonSegment(value: 'Present', tooltip: 'Present', label: Text('P')),
+                                              ButtonSegment(value: 'Absent', tooltip: 'Absent', label: Text('A')),
+                                              ButtonSegment(value: 'Late', tooltip: 'Late', label: Text('L')),
+                                              ButtonSegment(value: 'Excused', tooltip: 'Excused', label: Text('E')),
+                                            ],
+                                            selected: {entry.status},
+                                            onSelectionChanged: entry.isLocked
+                                                ? null
+                                                : (sel) => setState(() => entry.status = sel.first),
+                                        )),
                                         if (entry.isLocked && canCorrectLocked && entry.recordId != null)
                                           TextButton.icon(
                                             onPressed: () => _correctRecordDialog(entry),
@@ -797,11 +820,11 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const ListTile(
+                const ModuleRecord(
                   title: Text('Pending / Conflict Draft Queue', style: TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Text('Never fabricated as confirmed server state until synced.'),
                 ),
-                ...cache.commands.map((c) => ListTile(
+                ...cache.commands.map((c) => ModuleRecord(
                       dense: true,
                       leading: StatusIndicatorBadge(
                         level: c.status.name == 'conflict' ? OmegaHealthLevel.failed : OmegaHealthLevel.degraded,

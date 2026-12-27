@@ -70,18 +70,18 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final isbnCtrl = TextEditingController(text: '978-93-00000-00-${_titles.length + 1}');
     final titleCtrl = TextEditingController();
     final authorCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Library Title'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: isbnCtrl, decoration: const InputDecoration(labelText: 'ISBN')),
+            TextField(textInputAction: TextInputAction.next, controller: isbnCtrl, decoration: const InputDecoration(labelText: 'ISBN')),
             const SizedBox(height: 8),
-            TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
+            TextField(textInputAction: TextInputAction.next, controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title *')),
             const SizedBox(height: 8),
-            TextField(controller: authorCtrl, decoration: const InputDecoration(labelText: 'Author *')),
+            TextField(textInputAction: TextInputAction.next, controller: authorCtrl, decoration: const InputDecoration(labelText: 'Author *')),
           ],
         ),
         actions: [
@@ -115,18 +115,18 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final codeCtrl = TextEditingController(text: 'RT-${_routes.length + 1}');
     final nameCtrl = TextEditingController();
     final feeCtrl = TextEditingController(text: '800');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Transport Route'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: codeCtrl, decoration: const InputDecoration(labelText: 'Route Code')),
+            TextField(textInputAction: TextInputAction.next, controller: codeCtrl, decoration: const InputDecoration(labelText: 'Route Code')),
             const SizedBox(height: 8),
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Route Name *')),
+            TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Route Name *')),
             const SizedBox(height: 8),
-            TextField(controller: feeCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Monthly Fee (INR)')),
+            TextField(textInputAction: TextInputAction.next, controller: feeCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Monthly Fee (INR)')),
           ],
         ),
         actions: [
@@ -161,20 +161,20 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
     final nameCtrl = TextEditingController();
     final unitCtrl = TextEditingController(text: 'pcs');
     final costCtrl = TextEditingController(text: '100');
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.domain_outlined,
         title: const Text('Add Inventory Item'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(controller: skuCtrl, decoration: const InputDecoration(labelText: 'SKU *')),
+            TextField(textInputAction: TextInputAction.next, controller: skuCtrl, decoration: const InputDecoration(labelText: 'SKU *')),
             const SizedBox(height: 8),
-            TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Item Name *')),
+            TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Item Name *')),
             const SizedBox(height: 8),
-            TextField(controller: unitCtrl, decoration: const InputDecoration(labelText: 'Unit (pcs/kg/box)')),
+            TextField(textInputAction: TextInputAction.next, controller: unitCtrl, decoration: const InputDecoration(labelText: 'Unit (pcs/kg/box)')),
             const SizedBox(height: 8),
-            TextField(controller: costCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Unit Cost (INR)')),
+            TextField(textInputAction: TextInputAction.next, controller: costCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Unit Cost (INR)')),
           ],
         ),
         actions: [
@@ -213,10 +213,10 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   Future<void> _recordStockDialog(Map<String, dynamic> item) async {
     final qtyCtrl = TextEditingController(text: '10');
     int movementType = 0; // Receipt = 0, Issue = 1
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.domain_outlined,
           title: Text('Stock Movement — ${item['name']}'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -232,7 +232,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                 onChanged: (v) => setModal(() => movementType = v ?? 0),
               ),
               const SizedBox(height: 8),
-              TextField(controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Quantity')),
+              TextField(textInputAction: TextInputAction.next, controller: qtyCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Quantity')),
             ],
           ),
           actions: [
@@ -266,15 +266,15 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   Future<void> _addBuildingDialog() async {
     final nameCtrl = TextEditingController();
     String gender = 'Mixed';
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.domain_outlined,
           title: const Text('Add Hostel Building'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Building Name *')),
+              TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(labelText: 'Building Name *')),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
                 isExpanded: true,
@@ -314,11 +314,11 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
   @override
   Widget build(BuildContext context) {
     final safeTab = widget.initialTabIndex.clamp(0, 3);
-    return DefaultTabController(
+    return ModuleTabs(
       length: 4,
       initialIndex: safeTab,
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: moduleInsets(context),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -327,7 +327,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Campus Operations', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Campus Operations', icon: Icons.domain_outlined, color: const Color(0xFF74419B)),
                 OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh')),
               ],
             ),
@@ -351,6 +351,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
               child: TabBarView(
                 children: [
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
@@ -358,7 +359,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                       ),
                       const SizedBox(height: 8),
                       ..._titles.map((t) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.book_outlined, color: OmegaTheme.primaryNavy),
                               title: Text('${t['title']}'),
                               subtitle: Text('ISBN: ${t['isbn']} • Author: ${t['author']}'),
@@ -368,7 +369,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                         const SizedBox(height: 10),
                         const Text('Active / Recent Loans', style: TextStyle(fontWeight: FontWeight.w700)),
                         ..._loans.map((l) => Card(
-                              child: ListTile(
+                              child: ModuleRecord(
                                 dense: true,
                                 title: Text('Due: ${l['dueDate']} • Status: ${l['status']}'),
                                 trailing: l['returnedAtUtc'] == null
@@ -388,6 +389,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
@@ -395,7 +397,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                       ),
                       const SizedBox(height: 8),
                       ..._routes.map((r) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.directions_bus, color: OmegaTheme.primaryNavy),
                               title: Text('${r['code']} • ${r['name']}'),
                               subtitle: Text('Monthly fee: ${formatInr((r['monthlyFee'] as num?) ?? 0)}'),
@@ -403,7 +405,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                             ),
                           )),
                       ..._vehicles.map((v) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.local_shipping_outlined),
                               title: Text('${v['registrationNumber']}'),
                               subtitle: Text('Seats: ${v['seatCapacity']} • Driver: ${v['driverName'] ?? '-'}'),
@@ -412,6 +414,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
@@ -419,7 +422,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                       ),
                       const SizedBox(height: 8),
                       ..._items.map((i) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.inventory_outlined, color: OmegaTheme.primaryNavy),
                               title: Text('${i['sku']} • ${i['name']}'),
                               subtitle: Text('On hand: ${i['quantityOnHand'] ?? 0} ${i['unit'] ?? 'pcs'}'),
@@ -436,6 +439,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                     ],
                   ),
                   ListView(
+                    keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                     children: [
                       Align(
                         alignment: Alignment.centerLeft,
@@ -443,7 +447,7 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
                       ),
                       const SizedBox(height: 8),
                       ..._buildings.map((b) => Card(
-                            child: ListTile(
+                            child: ModuleRecord(
                               leading: const Icon(Icons.hotel_outlined, color: OmegaTheme.primaryNavy),
                               title: Text('${b['name']}'),
                               subtitle: Text('Category: ${b['genderCategory']} • Rooms: ${(b['rooms'] as List<dynamic>? ?? []).length}'),

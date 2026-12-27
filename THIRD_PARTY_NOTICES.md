@@ -21,6 +21,7 @@ Omega School ERP is licensed under Apache-2.0. Below is the initial SPDX license
 | Inno Setup | jrsoftware/issrc | Inno Setup License | Single offline Windows installer | Build tool |
 | restic | restic/restic | BSD-2-Clause | Encrypted snapshot backups (optional) | Optional staged |
 | cloudflared | cloudflare/cloudflared | Apache-2.0 | Opt-in outbound HTTPS tunnel | Optional staged |
+| Roboto (Regular, Medium, Bold) | Flutter material fonts | Apache-2.0 | Offline UI text | Client builds |
 | Noto Fonts (Sans, Devanagari, Bengali, Meetei Mayek) | notofonts | OFL-1.1 | Multi-script UI & PDF rendering | Yes (when staged) |
 
 > Do not vendor GPL/AGPL code (e.g. GibbonEdu) into the Apache-2.0 binaries without explicit license compliance review.

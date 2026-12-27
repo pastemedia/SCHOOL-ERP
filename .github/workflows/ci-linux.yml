@@ -101,5 +101,5 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos
           flutter test
-          flutter build web --release
+          flutter build web --release --no-web-resources-cdn
           flutter build apk --debug

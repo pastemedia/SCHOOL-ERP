@@ -12,7 +12,7 @@ List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) 
     return [
       OmegaNavItem(label: l10n.t('parentPortal'), icon: Icons.family_restroom, route: '/parent'),
       OmegaNavItem(label: l10n.t('attendance'), icon: Icons.fact_check_outlined, route: '/attendance'),
-      OmegaNavItem(label: l10n.t('fees'), icon: Icons.payments_outlined, route: '/fees'),
+      OmegaNavItem(label: l10n.t('familyFees'), icon: Icons.payments_outlined, route: '/fees'),
       OmegaNavItem(label: l10n.t('exams'), icon: Icons.assignment_outlined, route: '/exams'),
       OmegaNavItem(label: l10n.t('homework'), icon: Icons.assignment_turned_in_outlined, route: '/lms'),
       OmegaNavItem(label: l10n.t('timetable'), icon: Icons.schedule_outlined, route: '/timetable'),

@@ -12,6 +12,7 @@ class DocumentsScreen extends ConsumerStatefulWidget {
 }
 
 class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
+  String _query = '';
   List<Map<String, dynamic>> _templates = const [
     {'templateKey': 'fee_receipt_a5', 'name': 'Fee Receipt (A5)', 'pageSize': 'A5', 'activeVersionNumber': 1},
     {'templateKey': 'report_card_a4', 'name': 'Progress Report Card (A4)', 'pageSize': 'A4', 'activeVersionNumber': 1},
@@ -49,9 +50,9 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
     final htmlPreview = matched?['htmlContent']?.toString() ??
         'Template source is available when connected to a live server.';
 
-    showDialog<void>(
+    showModuleDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
+      builder: (ctx) => ModuleDialog(icon: Icons.description_outlined,
         title: Text('${template['name']}'),
         content: SizedBox(
           width: 560,
@@ -98,16 +99,28 @@ class _DocumentsScreenState extends ConsumerState<DocumentsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final matches = _templates.where((t) =>
+      [t['name'], t['pageSize'], t['templateKey']].join(' ').toLowerCase().contains(_query));
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
-        Text('Documents & Print Templates', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        ModuleHeading('Documents & Print Templates', icon: Icons.description_outlined, color: const Color(0xFF74419B)),
         const SizedBox(height: 6),
-        const Text('Server-owned versioned HTML templates rendered offline by sandboxed Chromium with Indic Noto fonts.'),
+        const Text('Inspect the source and version of a print template.'),
         const SizedBox(height: 12),
-        Card(
+        SearchBar(
+          elevation: const WidgetStatePropertyAll(0),
+          leading: const Icon(Icons.search),
+          hintText: 'Find by name or paper size',
+          onChanged: (value) => setState(() => _query = value.trim().toLowerCase()),
+        ),
+        const SizedBox(height: 12),
+        if (matches.isEmpty)
+          const Text('No matching templates. Try a paper size such as A4.')
+        else Card(
           child: Column(
-            children: _templates.map((t) => ListTile(
+            children: matches.map((t) => ModuleRecord(
                   leading: const Icon(Icons.description_outlined, color: OmegaTheme.primaryNavy),
                   title: Text('${t['name']}'),
                   subtitle: Text('Key: ${t['templateKey']} • Size: ${t['pageSize']} • v${t['activeVersionNumber']}'),

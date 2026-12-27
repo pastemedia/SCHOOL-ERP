@@ -73,7 +73,7 @@ jobs:
           flutter pub get
           flutter analyze --no-fatal-infos
           flutter test
-          flutter build web --release
+          flutter build web --release --no-web-resources-cdn
           tar -czf ../../out/release/omega-school-web.tar.gz -C build/web .
           flutter build apk --debug
           cp build/app/outputs/flutter-apk/app-debug.apk ../../out/release/omega-school-android-debug.apk

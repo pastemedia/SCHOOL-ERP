@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -30,6 +31,111 @@ import 'package:omega_school_app/localization/app_localizations.dart';
 import 'package:omega_school_app/main.dart';
 
 void main() {
+  testWidgets('Roster shortcuts change only the focused student', (tester) async {
+    final container = ProviderContainer(overrides: [
+      secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Teacher']);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        theme: OmegaTheme.light(),
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: const Scaffold(body: AttendanceScreen()),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final marks = find.byType(SegmentedButton<String>);
+    await tester.ensureVisible(marks.first);
+    await tester.pumpAndSettle();
+    final present = find.descendant(of: marks.first, matching: find.text('P'));
+    Focus.of(tester.element(present)).requestFocus();
+    await tester.pumpAndSettle();
+    for (final (key, status) in [
+      (LogicalKeyboardKey.keyA, 'Absent'),
+      (LogicalKeyboardKey.keyL, 'Late'),
+      (LogicalKeyboardKey.keyE, 'Excused'),
+      (LogicalKeyboardKey.keyP, 'Present'),
+    ]) {
+      await tester.sendKeyEvent(key);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SegmentedButton<String>>(marks.first).selected, {status});
+      expect(tester.widget<SegmentedButton<String>>(marks.at(1)).selected, {'Present'});
+    }
+  });
+  for (final mobile in [false, true]) {
+    testWidgets('Open and dismiss enrolment via ${mobile ? "touch" : "keyboard"}', (tester) async {
+      tester.view.physicalSize = mobile ? const Size(390, 844) : const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final container = ProviderContainer(overrides: [
+        secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+      ]);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const OmegaSchoolApp()));
+      await tester.pumpAndSettle();
+      final demo = find.text('Principal Demo');
+      await tester.ensureVisible(demo);
+      await tester.tap(demo);
+      await tester.pumpAndSettle();
+      if (mobile) {
+        await tester.tap(find.byIcon(Icons.apps_rounded));
+        await tester.pumpAndSettle();
+        await tester.tap(find.descendant(of: find.byType(Drawer), matching: find.text('Students')));
+      } else {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, '/students');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(StudentsScreen), findsOneWidget);
+      if (mobile) {
+        await tester.tap(find.text('Add Student'));
+      } else {
+        for (int i = 0; i < 40; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+          final focused = FocusManager.instance.primaryFocus?.context;
+          bool onAdd = false;
+          focused?.visitAncestorElements((element) {
+            onAdd = element.widget is FilledButton;
+            return !onAdd;
+          });
+          if (onAdd) break;
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(ModuleDialog), findsOneWidget);
+      if (mobile) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+        addTearDown(tester.view.resetViewInsets);
+        await tester.pumpAndSettle();
+        await tester.drag(find.descendant(of: find.byType(ModuleDialog), matching: find.byType(TextField)).first, const Offset(0, -300));
+        await tester.pumpAndSettle();
+        final field = find.descendant(of: find.byType(ModuleDialog), matching: find.byType(TextField)).last;
+        await tester.ensureVisible(field);
+        await tester.pumpAndSettle();
+        await tester.tap(field);
+        await tester.pumpAndSettle();
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Cancel'));
+      } else {
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(ModuleDialog), findsNothing);
+      expect(find.byType(StudentsScreen), findsOneWidget);
+    });
+  }
+
+
   test('QrPairingPayload parses valid payload and rejects expired token', () {
     final validRaw = jsonEncode({
       'v': 1,
@@ -160,7 +266,7 @@ void main() {
       'ParentPortal': const ParentPortalScreen(),
     };
 
-    for (final size in [const Size(1280, 800), const Size(420, 840)]) {
+    for (final size in [const Size(1280, 800), const Size(420, 840), const Size(360, 740)]) {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1.0;
 
@@ -190,6 +296,38 @@ void main() {
       }
     }
     tester.view.resetPhysicalSize();
+  });
+
+  testWidgets('Mobile student search and enrolment validation preserve the register', (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final container = ProviderContainer(overrides: [
+      secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['Principal']);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(theme: OmegaTheme.light(), home: const Scaffold(body: StudentsScreen())),
+    ));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Linthoi');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Linthoi Devi'), findsOneWidget);
+    expect(find.textContaining('Thoiba Singh'), findsNothing);
+    await tester.tap(find.text('Add Student'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enrol Student'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please enter the student Full Name.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ModuleDialog), findsNothing);
+    expect(find.textContaining('Linthoi Devi'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('ServerManagerScreen supports Health, Security & Audit, and Encrypted Backups tabs', (tester) async {
@@ -302,6 +440,24 @@ void main() {
     await tester.tap(principalChip);
     await tester.pumpAndSettle();
     expect(find.text('Quick Tasks'), findsOneWidget);
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyK);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('Find Feature'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    final selected = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.byWidgetPredicate((w) => w is ListTile && w.selected),
+    );
+    expect(find.descendant(of: selected, matching: find.byIcon(Icons.settings_outlined)), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(DashboardScreen), findsOneWidget);
 
     // Quick Jump search -> type "tally" -> navigate to ReportsScreen
     await tester.tap(find.byTooltip('Find feature'));

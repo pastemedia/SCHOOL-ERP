@@ -67,8 +67,7 @@ void main() {
       ),
     );
 
-    final scaffoldState = tester.state<ScaffoldState>(find.byType(Scaffold));
-    scaffoldState.openDrawer();
+    await tester.tap(find.byIcon(Icons.apps_rounded));
     await tester.pumpAndSettle();
 
     expect(find.text('Timetable'), findsOneWidget);

@@ -63,10 +63,10 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
     String? gradeId = _grades.isNotEmpty ? _grades.first['id'].toString() : null;
     String? modalError;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
           title: const Text('New Walk-In Application'),
           content: SizedBox(
             width: 460,
@@ -78,11 +78,11 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                     OmegaFeedbackBanner(message: modalError!, kind: OmegaFeedbackKind.error),
                     const SizedBox(height: 8),
                   ],
-                  TextField(controller: fullNameCtrl, decoration: const InputDecoration(labelText: 'Applicant Full Name *')),
+                  TextField(textInputAction: TextInputAction.next, controller: fullNameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), labelText: 'Applicant Full Name *')),
                   const SizedBox(height: 8),
-                  TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (optional)')),
+                  TextField(textInputAction: TextInputAction.next, controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (optional)')),
                   const SizedBox(height: 8),
-                  TextField(
+                  TextField(textInputAction: TextInputAction.next,
                     controller: dobCtrl,
                     decoration: InputDecoration(
                       labelText: 'Date of Birth (YYYY-MM-DD)',
@@ -133,9 +133,9 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                     ),
                   ],
                   const SizedBox(height: 8),
-                  TextField(controller: guardianCtrl, decoration: const InputDecoration(labelText: 'Guardian Name *')),
+                  TextField(textInputAction: TextInputAction.next, controller: guardianCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.people_outline), labelText: 'Guardian Name *')),
                   const SizedBox(height: 8),
-                  TextField(controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                  TextField(textInputAction: TextInputAction.next, controller: phoneCtrl, keyboardType: TextInputType.phone, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Guardian Phone')),
                 ],
               ),
             ),
@@ -211,10 +211,10 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
           'Sanathoi Singh (Demo),সনাতোই সিংহ,2014-06-12,Male,VIII,Nanao Singh,+91-90000-11111',
     );
     Map<String, dynamic>? preview;
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
           title: const Text('CSV Admissions Import (Preview & Commit)'),
           content: SizedBox(
             width: 520,
@@ -279,10 +279,10 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
   Future<void> _approveAndEnrol(String id, String name) async {
     String? selectedSectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     final notesCtrl = TextEditingController();
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.how_to_reg_outlined,
           title: Text('Approve & Enrol — $name'),
           content: SingleChildScrollView(
             child: Column(
@@ -299,7 +299,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                     onChanged: (v) => setModal(() => selectedSectionId = v),
                   ),
                 const SizedBox(height: 8),
-                TextField(controller: notesCtrl, decoration: const InputDecoration(labelText: 'Decision Notes (optional)')),
+                TextField(textInputAction: TextInputAction.next, controller: notesCtrl, decoration: const InputDecoration(labelText: 'Decision Notes (optional)')),
               ],
             ),
           ),
@@ -336,7 +336,8 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -344,7 +345,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Admissions & CSV Staging', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('Admissions & CSV Staging', icon: Icons.how_to_reg_outlined, color: const Color(0xFF315FB1)),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -378,7 +379,7 @@ class _AdmissionsScreenState extends ConsumerState<AdmissionsScreen> {
                 final name = applicant['fullName']?.toString() ?? 'Applicant';
                 final status = a['status']?.toString() ?? 'Applied';
                 final isPending = status == 'Applied' || status == '1' || status == 'Enquiry' || status == '0';
-                return ListTile(
+                return ModuleRecord(
                   leading: const Icon(Icons.how_to_reg_outlined, color: OmegaTheme.primaryNavy),
                   title: Text('${a['applicationNumber']} • $name'),
                   subtitle: Text('Guardian: ${applicant['guardianName'] ?? '-'} • Status: $status'),

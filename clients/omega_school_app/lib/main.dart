@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -121,6 +122,9 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                   children: [
                     Text(guide.summary, style: const TextStyle(color: Color(0xFF475569), fontSize: 13)),
                     const SizedBox(height: 12),
+                    const Text(
+                        'Ctrl / ⌘ K   Find a feature    •    F1   Help\nAlt + Page Up / Down   Switch tabs\nTab / Shift + Tab   Move between controls'),
+                    const SizedBox(height: 12),
                     ...guide.steps.asMap().entries.map(
                           (e) => Padding(
                             padding: const EdgeInsets.only(bottom: 8),
@@ -130,7 +134,9 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                                 CircleAvatar(
                                   radius: 10,
                                   backgroundColor: const Color(0xFFE6F0F8),
-                                  child: Text('${e.key + 1}', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: OmegaTheme.primaryNavy)),
+                                  child: Text('${e.key + 1}',
+                                      style: const TextStyle(
+                                          fontSize: 11, fontWeight: FontWeight.w700, color: OmegaTheme.primaryNavy)),
                                 ),
                                 const SizedBox(width: 8),
                                 Expanded(child: Text(e.value, style: const TextStyle(fontSize: 13))),
@@ -141,8 +147,10 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                     const Divider(height: 20),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('High-Contrast Mode', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                      subtitle: const Text('Stronger borders and text contrast for bright offices.', style: TextStyle(fontSize: 11.5)),
+                      title: const Text('High-Contrast Mode',
+                          style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                      subtitle: const Text('Stronger borders and text contrast for bright offices.',
+                          style: TextStyle(fontSize: 11.5)),
                       value: session.highContrast,
                       onChanged: (v) => ref.read(appSessionProvider.notifier).setHighContrast(v),
                     ),
@@ -208,45 +216,65 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       _ => DashboardScreen(onNavigateRoute: (r) => _navigateToRoute(r, navItems)),
     };
 
-    return OmegaShellScaffold(
-      schoolName: session.schoolName,
-      academicYear: session.academicYear,
-      navItems: navItems,
-      selectedIndex: safeIndex,
-      onDestinationSelected: (i) => setState(() => _selectedIndex = i),
-      syncBanner: OfflineSyncBanner(
-        isOffline: session.isOffline,
-        pendingCommands: session.pendingSyncCount,
-        lastSyncLabel: session.lastSyncLabel,
-        onSyncPressed: () => ref.read(appSessionProvider.notifier).runLiveSync(),
-      ),
-      actions: [
-        IconButton(
-          tooltip: 'Find feature',
-          icon: const Icon(Icons.search),
-          onPressed: () => _openQuickJumpDialog(navItems),
-        ),
-        IconButton(
-          tooltip: 'Help & Guide',
-          icon: const Icon(Icons.help_outline),
-          onPressed: () => _openHelpDialog(activeRoute),
-        ),
-        PopupMenuButton<Locale>(
-          tooltip: l10n.t('language'),
-          icon: const Icon(Icons.translate),
-          onSelected: (loc) => ref.read(appSessionProvider.notifier).setLocale(loc),
-          itemBuilder: (_) => AppLocalizations.supportedLocales
-              .map((loc) => PopupMenuItem(value: loc, child: Text(AppLocalizations.localeDisplayName(loc))))
-              .toList(),
-        ),
-        IconButton(
-          tooltip: l10n.t('logout'),
-          icon: const Icon(Icons.logout),
-          onPressed: () => _confirmLogout(session),
-        ),
-      ],
-      body: body,
-    );
+    return CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyK, control: true): () => _openQuickJumpDialog(navItems),
+          const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () => _openQuickJumpDialog(navItems),
+          const SingleActivator(LogicalKeyboardKey.f1): () => _openHelpDialog(activeRoute),
+        },
+        child: Focus(
+            autofocus: true,
+            skipTraversal: true,
+            child: OmegaShellScaffold(
+              schoolName: session.schoolName,
+              academicYear: session.academicYear,
+              navItems: navItems,
+              selectedIndex: safeIndex,
+              onDestinationSelected: (i) => setState(() => _selectedIndex = i),
+              syncBanner: OfflineSyncBanner(
+                isOffline: session.isOffline,
+                pendingCommands: session.pendingSyncCount,
+                lastSyncLabel: session.lastSyncLabel,
+                onSyncPressed: () => ref.read(appSessionProvider.notifier).runLiveSync(),
+              ),
+              actions: [
+                if (MediaQuery.sizeOf(context).width >= 960)
+                  Tooltip(
+                      message: 'Find feature',
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.search),
+                        label: Text(Theme.of(context).platform == TargetPlatform.macOS
+                            ? 'Find feature    ⌘ K'
+                            : 'Find feature    Ctrl K'),
+                        onPressed: () => _openQuickJumpDialog(navItems),
+                      ))
+                else
+                  IconButton(
+                    tooltip: 'Find feature',
+                    icon: const Icon(Icons.search),
+                    onPressed: () => _openQuickJumpDialog(navItems),
+                  ),
+                IconButton(
+                  tooltip: 'Help & Guide',
+                  icon: const Icon(Icons.help_outline),
+                  onPressed: () => _openHelpDialog(activeRoute),
+                ),
+                PopupMenuButton<Locale>(
+                  tooltip: l10n.t('language'),
+                  icon: const Icon(Icons.translate),
+                  onSelected: (loc) => ref.read(appSessionProvider.notifier).setLocale(loc),
+                  itemBuilder: (_) => AppLocalizations.supportedLocales
+                      .map((loc) => PopupMenuItem(value: loc, child: Text(AppLocalizations.localeDisplayName(loc))))
+                      .toList(),
+                ),
+                IconButton(
+                  tooltip: l10n.t('logout'),
+                  icon: const Icon(Icons.logout),
+                  onPressed: () => _confirmLogout(session),
+                ),
+              ],
+              body: body,
+            )));
   }
 }
 
@@ -259,6 +287,17 @@ class _QuickJumpDialog extends StatefulWidget {
 }
 
 class _QuickJumpDialogState extends State<_QuickJumpDialog> {
+  int _highlight = 0;
+  final _selectedKey = GlobalKey();
+
+  void _select(int index) {
+    setState(() => _highlight = index);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final row = _selectedKey.currentContext;
+      if (row != null) Scrollable.ensureVisible(row, alignment: .5);
+    });
+  }
+
   final TextEditingController _searchCtrl = TextEditingController();
 
   @override
@@ -267,8 +306,7 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
     super.dispose();
   }
 
-  @override
-  Widget build(BuildContext context) {
+  List<int> _matchingModules() {
     final q = _searchCtrl.text.trim().toLowerCase();
     final matches = <int>[];
     for (var i = 0; i < widget.navItems.length; i++) {
@@ -279,22 +317,45 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
       }
     }
 
+    return matches;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final matches = _matchingModules();
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
       title: const Text('Find Feature'),
       content: SizedBox(
         width: 420,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: _searchCtrl,
-              autofocus: true,
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Try "tally", "bus", "quiz", "backup", "fee"...',
-              ),
-              onChanged: (_) => setState(() {}),
-            ),
+            CallbackShortcuts(
+                bindings: {
+                  const SingleActivator(LogicalKeyboardKey.arrowDown): () {
+                    if (_highlight + 1 < matches.length) _select(_highlight + 1);
+                  },
+                  const SingleActivator(LogicalKeyboardKey.arrowUp): () {
+                    if (_highlight > 0) _select(_highlight - 1);
+                  },
+                },
+                child: TextField(
+                  controller: _searchCtrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    hintText: 'Try "tally", "bus", "quiz", "backup", "fee"...',
+                  ),
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) {
+                    // Submitting can precede the rebuild after a search edit.
+                    final current = _matchingModules();
+                    if (_highlight < current.length) Navigator.of(context).pop(current[_highlight]);
+                  },
+                  onChanged: (_) => _select(0),
+                )),
             const SizedBox(height: 10),
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 280),
@@ -308,9 +369,12 @@ class _QuickJumpDialogState extends State<_QuickJumpDialog> {
                         mainAxisSize: MainAxisSize.min,
                         children: matches.map((navIdx) {
                           final item = widget.navItems[navIdx];
+                          final highlighted = matches[_highlight] == navIdx;
                           return ListTile(
-                            dense: true,
-                            leading: Icon(item.icon, color: OmegaTheme.primaryNavy),
+                            key: highlighted ? _selectedKey : ValueKey(navIdx),
+                            selected: highlighted,
+                            selectedTileColor: Theme.of(context).colorScheme.secondaryContainer,
+                            leading: ModuleThumbnail(icon: item.icon),
                             title: Text(item.label, style: const TextStyle(fontWeight: FontWeight.w600)),
                             subtitle: Text(
                               guideForRoute(item.route).summary,

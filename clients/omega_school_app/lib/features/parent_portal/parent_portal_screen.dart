@@ -113,7 +113,8 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
     final hostel = child?['hostel'] as Map<String, dynamic>?;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -126,7 +127,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Text('Parent / Student Portal', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+                ModuleHeading('Parent / Student Portal', icon: Icons.family_restroom, color: const Color(0xFFAF451C)),
                 const StatusIndicatorBadge(level: OmegaHealthLevel.normal, label: 'Linked Children Only'),
               ],
             ),
@@ -138,7 +139,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
           ],
         ),
         const SizedBox(height: 6),
-        const Text('Strictly scoped server-side to verified guardian links — zero sibling or class roster leakage.'),
+        const Text('Select a linked student to view their attendance, results and school services.'),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_statusMsg!))),
@@ -261,7 +262,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
                 children: [
                   const Text('Campus Services', style: TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 8),
-                  ListTile(
+                  ModuleRecord(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.directions_bus_outlined, color: OmegaTheme.primaryNavy),
@@ -272,7 +273,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
                           : '${transport['routeName']} • Vehicle ${transport['vehicleRegistration']}',
                     ),
                   ),
-                  ListTile(
+                  ModuleRecord(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.hotel_outlined, color: OmegaTheme.primaryNavy),
@@ -283,7 +284,7 @@ class _ParentPortalScreenState extends ConsumerState<ParentPortalScreen> {
                           : '${hostel['buildingName']} • Room ${hostel['roomNumber']} (Bed ${hostel['bedNumber']})',
                     ),
                   ),
-                  ListTile(
+                  ModuleRecord(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.menu_book_outlined, color: OmegaTheme.primaryNavy),

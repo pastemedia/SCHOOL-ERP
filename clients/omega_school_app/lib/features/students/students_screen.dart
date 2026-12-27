@@ -70,7 +70,10 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   }
 
   Future<void> _search() async {
-    if (!_isLive) return;
+    if (!_isLive) {
+      setState(() {});
+      return;
+    }
     try {
       final res = await ref.read(appSessionProvider.notifier).client!.getStudents(search: _searchCtrl.text.trim(), pageSize: 100);
       if (mounted) setState(() => _students = res);
@@ -93,10 +96,10 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     String? sectionId = _sections.isNotEmpty ? _sections.first['id'].toString() : null;
     String? modalError;
 
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,
           title: const Text('Add Student Directly'),
           content: SizedBox(
             width: 480,
@@ -108,13 +111,13 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                     OmegaFeedbackBanner(message: modalError!, kind: OmegaFeedbackKind.error),
                     const SizedBox(height: 8),
                   ],
-                  TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Full Name *')),
+                  TextField(textInputAction: TextInputAction.next, controller: nameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.person_outline), labelText: 'Full Name *')),
                   const SizedBox(height: 8),
-                  TextField(controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (Hindi / Bengali)')),
+                  TextField(textInputAction: TextInputAction.next, controller: localCtrl, decoration: const InputDecoration(labelText: 'Local Script Name (Hindi / Bengali)')),
                   const SizedBox(height: 8),
-                  TextField(controller: mayekCtrl, decoration: const InputDecoration(labelText: 'Meitei Mayek Name')),
+                  TextField(textInputAction: TextInputAction.next, controller: mayekCtrl, decoration: const InputDecoration(labelText: 'Meitei Mayek Name')),
                   const SizedBox(height: 8),
-                  TextField(
+                  TextField(textInputAction: TextInputAction.next,
                     controller: dobCtrl,
                     decoration: InputDecoration(
                       labelText: 'Date of Birth (YYYY-MM-DD)',
@@ -175,11 +178,11 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                     ),
                   ],
                   const SizedBox(height: 8),
-                  TextField(controller: rollCtrl, decoration: const InputDecoration(labelText: 'Roll Number')),
+                  TextField(textInputAction: TextInputAction.next, controller: rollCtrl, decoration: const InputDecoration(labelText: 'Roll Number')),
                   const SizedBox(height: 8),
-                  TextField(controller: phoneCtrl, decoration: const InputDecoration(labelText: 'Emergency Phone')),
+                  TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.phone, controller: phoneCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Emergency Phone')),
                   const SizedBox(height: 8),
-                  TextField(controller: guardianCtrl, decoration: const InputDecoration(labelText: 'Guardian Name (optional)')),
+                  TextField(textInputAction: TextInputAction.next, controller: guardianCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.people_outline), labelText: 'Guardian Name (optional)')),
                 ],
               ),
             ),
@@ -274,10 +277,10 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final links = (detail['guardianLinks'] as List<dynamic>? ?? []).cast<Map<String, dynamic>>();
     final canManageStudents = ref.read(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
 
-    await showDialog<void>(
+    await showModuleDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,
           title: Text('${s.admissionNumber} • ${s.fullName}'),
           content: SizedBox(
             width: 500,
@@ -294,7 +297,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                   const Divider(height: 18),
                   const Text('Guardians & Emergency Contacts', style: TextStyle(fontWeight: FontWeight.w700)),
                   if (links.isEmpty) const Text('No linked guardians yet.', style: TextStyle(fontSize: 12)),
-                  ...links.map((l) => ListTile(
+                  ...links.map((l) => ModuleRecord(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: Text(l['guardian']?['fullName']?.toString() ?? 'Guardian'),
@@ -302,9 +305,9 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                       )),
                   if (canManageStudents) ...[
                     const SizedBox(height: 8),
-                    TextField(controller: guardianNameCtrl, decoration: const InputDecoration(labelText: 'New Guardian Name')),
+                    TextField(textInputAction: TextInputAction.next, controller: guardianNameCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.people_outline), labelText: 'New Guardian Name')),
                     const SizedBox(height: 6),
-                    TextField(controller: guardianPhoneCtrl, decoration: const InputDecoration(labelText: 'Guardian Phone')),
+                    TextField(textInputAction: TextInputAction.next, keyboardType: TextInputType.phone, controller: guardianPhoneCtrl, decoration: const InputDecoration(prefixIcon: Icon(Icons.phone_outlined), labelText: 'Guardian Phone')),
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
                       isExpanded: true,
@@ -436,10 +439,10 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final dateCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 10));
     final reasonCtrl = TextEditingController();
     String? errText;
-    final ok = await showDialog<bool>(
+    final ok = await showModuleDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setModal) => AlertDialog(
+        builder: (ctx, setModal) => ModuleDialog(icon: Icons.people_outlined,
           title: Text('Withdraw ${s.admissionNumber} & Issue TC'),
           content: SingleChildScrollView(
             child: Column(
@@ -447,9 +450,9 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
               children: [
                 Text('Historical enrolments for ${s.fullName} are preserved permanently.'),
                 const SizedBox(height: 10),
-                TextField(controller: dateCtrl, decoration: const InputDecoration(labelText: 'Withdrawal Date (YYYY-MM-DD)')),
+                ModuleDateField(controller: dateCtrl, label: 'Withdrawal Date'),
                 const SizedBox(height: 8),
-                TextField(controller: reasonCtrl, decoration: InputDecoration(labelText: 'Reason for Withdrawal *', errorText: errText)),
+                TextField(textInputAction: TextInputAction.next, controller: reasonCtrl, decoration: InputDecoration(labelText: 'Reason for Withdrawal *', errorText: errText)),
               ],
             ),
           ),
@@ -495,8 +498,13 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
   @override
   Widget build(BuildContext context) {
     final canManageStudents = ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin', 'Principal', 'AdmissionClerk']);
+    final query = _searchCtrl.text.trim().toLowerCase();
+    final matches = _isLive ? _students : _students.where((student) =>
+      [student.fullName, student.admissionNumber, student.localScriptName, student.meiteiMayekName]
+        .whereType<String>().join(' ').toLowerCase().contains(query));
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -504,7 +512,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Student Register & Guardians', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('Student Register & Guardians', icon: Icons.people_outlined, color: const Color(0xFFAF451C)),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -512,12 +520,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
               children: [
                 SizedBox(
                   width: 240,
-                  child: TextField(
+                  child: TextField(textInputAction: TextInputAction.search,
                     controller: _searchCtrl,
                     onSubmitted: (_) => _search(),
                     decoration: InputDecoration(
-                      hintText: 'Search name / ADM / script...',
-                      suffixIcon: IconButton(icon: const Icon(Icons.search), onPressed: _search),
+                      labelText: 'Find a student', hintText: 'Name or admission number',
+                      suffixIcon: IconButton(tooltip: 'Search students', icon: const Icon(Icons.search), onPressed: _search),
                     ),
                   ),
                 ),
@@ -532,7 +540,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
           OmegaFeedbackBanner(message: _statusMsg!, onDismiss: () => setState(() => _statusMsg = null)),
         ],
         const SizedBox(height: 12),
-        if (_students.isEmpty)
+        if (matches.isEmpty)
           OmegaEmptyState(
             icon: Icons.people_outline,
             title: 'No matching students found',
@@ -543,8 +551,8 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
         else
           Card(
             child: Column(
-              children: _students
-                  .map((s) => ListTile(
+              children: matches
+                  .map((s) => ModuleRecord(
                         onTap: () => _openStudentProfile(s),
                         leading: const CircleAvatar(child: Icon(Icons.person_outline)),
                         title: Text('${s.admissionNumber} • ${s.fullName}'),

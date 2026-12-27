@@ -156,7 +156,8 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
     final safeFormat = formats.contains(_format) ? _format : formats.first;
 
     return ListView(
-      padding: const EdgeInsets.all(20),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: moduleInsets(context),
       children: [
         Wrap(
           spacing: 10,
@@ -164,13 +165,13 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text('Reports & Exports', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+            ModuleHeading('Reports & Exports', icon: Icons.bar_chart_outlined, color: const Color(0xFF315FB1)),
             OutlinedButton.icon(onPressed: _loadJobs, icon: const Icon(Icons.refresh, size: 16), label: const Text('Refresh History')),
           ],
         ),
         const SizedBox(height: 8),
         const OmegaStepHint(
-          text: 'Use the buttons below for instant Tally XML, UDISE+, or APAAR files. All CSV/Excel exports neutralize spreadsheet formulas automatically.',
+          text: 'Choose a direct export, or generate a report and follow its progress in the history below.',
         ),
         if (_statusMsg != null) ...[
           const SizedBox(height: 10),
@@ -280,7 +281,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
           Card(
             child: Column(
               children: _jobs
-                  .map((j) => ListTile(
+                  .map((j) => ModuleRecord(
                         leading: const Icon(Icons.bar_chart_outlined, color: OmegaTheme.primaryNavy),
                         title: Text(j.resultFileName ?? j.jobType),
                         subtitle: Text('Job ${j.id} • ${j.status}'),
@@ -288,7 +289,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                           spacing: 6,
                           children: [
                             if (j.status != 'Completed')
-                              IconButton(icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
+                              IconButton(tooltip: 'Refresh report status', icon: const Icon(Icons.refresh), onPressed: () => _refreshJob(j)),
                             if (j.status == 'Completed')
                               OutlinedButton.icon(
                                 onPressed: () => _downloadJob(j),

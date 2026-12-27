@@ -1,12 +1,12 @@
 {
-    "name": "omega_school_app",
-    "short_name": "omega_school_app",
+    "name": "Omega School ERP",
+    "short_name": "Omega School",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
-    "orientation": "portrait-primary",
+    "background_color": "#F2F5FA",
+    "theme_color": "#19365B",
+    "description": "School administration, attendance, fees and family services.",
+    "orientation": "any",
     "prefer_related_applications": false,
     "icons": [
         {
