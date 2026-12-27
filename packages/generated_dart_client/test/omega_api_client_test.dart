@@ -115,4 +115,75 @@ void main() {
     final posted = await client.postPayrollRun('run-1');
     expect(posted['status'], 'Posted');
   });
+
+  test('calls MFA, audit chain/listing, and backup endpoints with Bearer header', () async {
+    final adapter = _MockAdapter((opts) {
+      if (opts.path == '/api/v1/auth/mfa/enroll') {
+        return ResponseBody.fromString(
+          jsonEncode({'secretBase32': 'JBSWY3DPEHPK3PXP', 'otpAuthUri': 'otpauth://totp/test', 'qrPngBase64': ''}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/auth/mfa/verify') {
+        return ResponseBody.fromString(
+          jsonEncode({'mfaEnabled': true}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/audit-events/verify-chain') {
+        return ResponseBody.fromString(
+          jsonEncode({'valid': true, 'totalEvents': 5, 'message': 'Audit hash chain verified intact.'}),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/audit-events') {
+        return ResponseBody.fromString(
+          jsonEncode([{'id': 'a1', 'action': 'MfaEnabled', 'outcome': 'Success'}]),
+          200,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      if (opts.path == '/api/v1/backups/run') {
+        return ResponseBody.fromString(
+          jsonEncode({'id': 'b1', 'status': 'Completed', 'isVerified': true, 'bundleSha256': 'abc'}),
+          201,
+          headers: {'content-type': ['application/json']},
+        );
+      }
+      return ResponseBody.fromString(
+        jsonEncode([{'id': 'b1', 'fileName': 'school.obkp', 'isVerified': true}]),
+        200,
+        headers: {'content-type': ['application/json']},
+      );
+    });
+
+    final dio = Dio(BaseOptions(baseUrl: 'https://127.0.0.1:54800'));
+    dio.httpClientAdapter = adapter;
+    final client = OmegaApiClient(baseUrl: 'https://127.0.0.1:54800', dio: dio);
+    client.setTokens('bearer-xyz', 'refresh-xyz');
+
+    final enroll = await client.enrollMfa();
+    expect(enroll['secretBase32'], 'JBSWY3DPEHPK3PXP');
+    expect(adapter.captured.last.headers['Authorization'], 'Bearer bearer-xyz');
+
+    final verify = await client.verifyMfa('123456');
+    expect(verify['mfaEnabled'], isTrue);
+
+    final chain = await client.verifyAuditChain();
+    expect(chain['valid'], isTrue);
+    expect(chain['totalEvents'], 5);
+
+    final events = await client.getAuditEvents(limit: 20);
+    expect(events.first['action'], 'MfaEnabled');
+
+    final run = await client.runBackup('StrongPassphrase2026!');
+    expect(run['status'], 'Completed');
+    expect(adapter.captured.last.headers['Idempotency-Key'], isNotEmpty);
+
+    final backups = await client.getBackups();
+    expect(backups.first['fileName'], 'school.obkp');
+  });
 }

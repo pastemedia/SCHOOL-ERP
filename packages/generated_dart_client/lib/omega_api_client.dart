@@ -339,6 +339,40 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  // ---- MFA, Audit & Encrypted Backups ----
+  Future<Map<String, dynamic>> enrollMfa() => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/auth/mfa/enroll');
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> verifyMfa(String totpCode) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/auth/mfa/verify', data: {'totpCode': totpCode});
+        return res.data ?? {};
+      });
+
+  Future<Map<String, dynamic>> verifyAuditChain() => _guard(() async {
+        final res = await _dio.get<Map<String, dynamic>>('/api/v1/audit-events/verify-chain');
+        return res.data ?? {};
+      });
+
+  Future<List<Map<String, dynamic>>> getAuditEvents({int limit = 50}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/audit-events', queryParameters: {'limit': limit});
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> getBackups() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/backups');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> runBackup(String recoveryPassphrase) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>(
+          '/api/v1/backups/run',
+          data: {'recoveryPassphrase': recoveryPassphrase},
+        );
+        return res.data ?? {};
+      });
+
   // ---- Pairing ----
   Future<Map<String, dynamic>> createPairingToken({String? endpoint, String? suggestedLabel, int validMinutes = 10}) =>
       _guard(() async {

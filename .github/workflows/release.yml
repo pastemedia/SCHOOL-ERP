@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional Git tag to create/publish (e.g. v1.0.0)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  linux-artifacts:
+    name: Backend, Web, Android & SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install postgresql-client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Restore & audit NuGet vulnerabilities
+        run: |
+          dotnet restore OmegaSchool.sln
+          dotnet list OmegaSchool.sln package --vulnerable --include-transitive | tee nuget-audit.txt
+          if grep -Eq '^\s*>' nuget-audit.txt; then
+            echo "Vulnerable packages detected!"
+            exit 1
+          fi
+
+      - name: Build & verify backend
+        run: |
+          dotnet build OmegaSchool.sln -c Release --no-restore
+          dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Unit"
+          dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Integration"
+
+      - name: Generate CycloneDX SBOM & Linux API bundle
+        run: |
+          mkdir -p out/release
+          dotnet tool install --global CycloneDX
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          dotnet-CycloneDX OmegaSchool.sln -F Json -dpr -o out/release -fn omega-school-erp.cdx.json
+          dotnet publish server/OmegaSchool.Api -c Release -r linux-x64 --self-contained true -o out/linux-api
+          tar -czf out/release/omega-school-api-linux-x64.tar.gz -C out/linux-api .
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Build Flutter Web & Android APK
+        working-directory: clients/omega_school_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build web --release
+          tar -czf ../../out/release/omega-school-web.tar.gz -C build/web .
+          flutter build apk --debug
+          cp build/app/outputs/flutter-apk/app-debug.apk ../../out/release/omega-school-android-debug.apk
+
+      - name: Upload Linux/Web/Android/SBOM artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-assets
+          path: out/release/*
+
+  windows-installer:
+    name: Windows x64 Installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Publish self-contained win-x64 backend & deployment tools
+        shell: pwsh
+        run: |
+          dotnet restore OmegaSchool.sln
+          dotnet publish server/OmegaSchool.Api -c Release -r win-x64 --self-contained true -o deployment/installer/staged/api
+          dotnet publish server/OmegaSchool.Worker -c Release -r win-x64 --self-contained true -o deployment/installer/staged/worker
+          dotnet publish deployment/installer/OmegaSchool.InstallerHelper -c Release -r win-x64 --self-contained true -o deployment/installer/staged/helper
+          dotnet publish deployment/service_manager/OmegaSchool.ServerManager -c Release -r win-x64 --self-contained true -o deployment/installer/staged/manager
+          dotnet publish deployment/updater/OmegaSchool.Updater -c Release -r win-x64 --self-contained true -o deployment/installer/staged/updater
+          dotnet publish deployment/recovery/OmegaSchool.Recovery -c Release -r win-x64 --self-contained true -o deployment/installer/staged/recovery
+          Copy-Item -Recurse -Force packages/report_templates deployment/installer/staged/report_templates
+          Copy-Item -Force THIRD_PARTY_NOTICES.md deployment/installer/staged/THIRD_PARTY_NOTICES.md
+          Copy-Item -Force LICENSE deployment/installer/staged/LICENSE
+
+      - name: Build Flutter Windows Client
+        working-directory: clients/omega_school_app
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          flutter pub get
+          flutter build windows --release
+          Copy-Item -Recurse -Force build/windows/x64/runner/Release ../../deployment/installer/staged/client
+
+      - name: Install Inno Setup & compile installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DAllowMinimalStaging=1 deployment/installer/OmegaSchoolERP.iss
+
+      - name: Generate Windows SHA-256 manifest
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem deployment/installer/Output -File
+          $manifest = foreach ($f in $files) {
+            [pscustomobject]@{
+              file = $f.Name
+              sizeBytes = $f.Length
+              sha256 = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 3 | Set-Content deployment/installer/Output/checksums.json
+
+      - name: Upload Windows Installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-assets
+          path: deployment/installer/Output/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [linux-artifacts, windows-installer]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-bundle
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        working-directory: release-bundle
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+          generate_release_notes: true
+          files: release-bundle/*

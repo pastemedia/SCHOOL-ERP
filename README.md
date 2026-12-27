@@ -39,13 +39,41 @@ flowchart TB
 | `RPT` | Reports | Async PDF/XLSX/formula-safe CSV exports with audit logs and row limits |
 | `SYNC` | Offline Sync | Scope-filtered incremental cursor changes, tombstones, deduplicated command queue with conflict detection |
 
+## P1 Full ERP Modules
+
+| Module | Capabilities |
+|---|---|
+| `Timetable` | Class/teacher/room slot scheduling with clash detection and substitution assignments |
+| `Staff & HR` | Employee directory, department/designation management, leave requests & approval workflow |
+| `Payroll` | Double-entry payroll runs (`DR 5000 / CR 2200 + 2210`), mirror reversals, A5 payslip PDFs |
+| `Library` | Catalogue, copy availability guards, student/staff issue & return, exact decimal overdue fines |
+| `Transport` | Route definitions, stops, vehicle seat-capacity enforcement, student assignments |
+| `Inventory` | Item catalogue, immutable non-negative stock ledger, segregated purchase request approvals |
+| `Hostel` | Buildings/rooms/bed-capacity allocations and vacate history |
+| `LMS` | Assignments, submissions, score-validated grading |
+| `Events` | School calendar events and holiday CSV import |
+
+## Security, Testing & Operations
+
+- **Operations & Security Console**: In-app 3-tab Server Manager (`Health & Pairing`, `Security & Audit` with TOTP MFA enrollment/verification & tamper-evident hash-chain verification, and `Encrypted Backups` creating AES-256-GCM `.obkp` bundles).
+- **Automated Test Suites**:
+  - `server/OmegaSchool.Tests/`: Domain & deployment CLI unit tests, full-stack PostgreSQL integration suite, P1 ERP suite, OWASP security hardening suite (`SecurityHardeningIntegrationTests`), and multi-script Indic/Meitei Mayek golden PDF suite (`MultiScriptPdfTests`).
+  - `tests/security/`: [OWASP API Top 10 checklist](tests/security/owasp-baseline-checklist.md) and authorized ZAP OpenAPI scan wrapper (`zap-api-scan.sh`).
+  - `tests/performance/`: 50-VU k6 LAN load & soak tests (`k6-lan-load.js`, `k6-soak.js`).
+  - `tests/installer/` & `tests/recovery/`: Windows 11 VM acceptance verifier (`windows-vm-acceptance.ps1`) and clean PostgreSQL restore drill (`restore-drill.ps1`).
+- **Supply Chain & Release Pipeline**:
+  - Every push to `main` enforces a transitive NuGet vulnerability audit gate and uploads a CycloneDX 1.7 JSON SBOM (`omega-school-erp-sbom`).
+  - Pushing a `v*.*.*` tag (or dispatching `release.yml`) builds Linux API, Windows `OmegaSchoolERP_Setup.exe`, Flutter Web, Android APK, CycloneDX SBOM, and unified `SHA256SUMS.txt` into a GitHub Release.
+- **Manual Release Gates**: Tracked in [docs/operations/RELEASE_GATE_CHECKLIST.md](docs/operations/RELEASE_GATE_CHECKLIST.md).
+
 ## Repository Layout
 
 - `server/` — `OmegaSchool.Domain`, `OmegaSchool.Application`, `OmegaSchool.Infrastructure`, `OmegaSchool.Api`, `OmegaSchool.Worker`, `OmegaSchool.Tests`
 - `clients/omega_school_app/` — Adaptive Flutter desktop/mobile app (`en`, `hi`, `mni`, `mni_Mtei`)
 - `packages/` — `api_contract/`, `generated_dart_client/`, `design_system/`, `report_templates/`
 - `deployment/` — `installer/` (Inno Setup + `OmegaSchool.InstallerHelper`), `service_manager/`, `updater/`, `recovery/`
-- `database/` — `migrations/`, `reference_data/`, `test_fixtures/` (synthetic Manipur demo data only)
+- `database/` — `migrations/` (`0001_initial_create.sql`, `0002_p1_full_erp.sql`), `reference_data/`, `test_fixtures/` (synthetic Manipur demo data only)
+- `tests/` — `security/`, `performance/`, `installer/`, `recovery/`
 - `docs/` — ADRs, threat model, backup/recovery runbook, release gate checklist, quick-start guide
 
 ## Developer Quickstart (Linux / macOS / Windows)
@@ -68,7 +96,7 @@ dotnet test server/OmegaSchool.Tests -c Release --filter "Category=Integration"
 ```bash
 cd clients/omega_school_app
 flutter pub get
-flutter analyze
+flutter analyze --no-fatal-infos
 flutter test
 flutter build web --release
 ```

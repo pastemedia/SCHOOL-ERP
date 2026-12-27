@@ -186,4 +186,51 @@ void main() {
     }
     tester.view.resetPhysicalSize();
   });
+
+  testWidgets('ServerManagerScreen supports Health, Security & Audit, and Encrypted Backups tabs', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final container = ProviderContainer(overrides: [
+      secureVaultProvider.overrideWithValue(SecureVault(useMemoryOnly: true)),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appSessionProvider.notifier).enterDemoWorkspace(roles: ['SchoolAdmin', 'Principal']);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: OmegaTheme.light(),
+          localizationsDelegates: const [
+            AppLocalizations.delegate,
+            FallbackMaterialLocalizationsDelegate(),
+            FallbackCupertinoLocalizationsDelegate(),
+          ],
+          home: const Scaffold(body: ServerManagerScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Health & Pairing'), findsOneWidget);
+    expect(find.text('Security & Audit'), findsOneWidget);
+    expect(find.text('Encrypted Backups'), findsOneWidget);
+
+    await tester.tap(find.text('Security & Audit'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Enroll TOTP MFA'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('JBSWY3DPEHPK3PXP'), findsWidgets);
+
+    await tester.tap(find.text('Verify Hash Chain'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Chain Intact'), findsOneWidget);
+
+    await tester.tap(find.text('Encrypted Backups'));
+    await tester.pumpAndSettle();
+    expect(find.text('Create Encrypted Portable Backup (.obkp)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
