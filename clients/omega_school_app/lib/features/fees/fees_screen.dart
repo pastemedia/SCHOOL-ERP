@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_api_client/omega_api_client.dart';
 import 'package:omega_design_system/omega_design_system.dart';
 
+import '../../core/workflow_form.dart';
 import '../../core/files/file_saver.dart';
 import '../../core/state/app_state.dart';
 
@@ -397,6 +398,62 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
   }
 
+  Future<void> _createPlan() async {
+    final years = _isLive
+        ? _academicYears.where((y) => y['isArchived'] != true).toList()
+        : <RecordMap>[{'id': 'demo-year', 'code': 'Demo year'}];
+    final heads = _feeHeads.where((h) => h['isActive'] != false).toList();
+    if (years.isEmpty || heads.isEmpty) {
+      setState(() => _statusMsg = 'Add an open academic year and active fee head first.');
+      return;
+    }
+    try {
+      final grades = _isLive
+          ? await ref.read(appSessionProvider.notifier).client!.getGradeLevels()
+          : <RecordMap>[{'id': 'demo-grade', 'name': 'Grade 1'}];
+      if (!mounted) return;
+      final data = <String, dynamic>{'billingFrequency': 'Monthly'};
+      final amounts = <String, int>{};
+      final ok = await editWorkflow(context, 'Monthly fee plan', Icons.receipt_long_outlined, [
+        requiredValue('Plan name', (v) => data['name'] = v),
+        recordChoice('Academic year', years, (y) => y['code'].toString(), (v) => data['academicYearId'] = v),
+        recordChoice('Grade (blank for all grades)', grades, (g) => g['name'].toString(),
+            (v) => data['gradeLevelId'] = v.isEmpty ? null : v, optional: true),
+        const Text('Enter at least one amount. Leave unused fees blank.'),
+        for (final head in heads)
+          TextFormField(
+            decoration: InputDecoration(labelText: "${head['name']}", prefixText: '₹ '),
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            textInputAction: TextInputAction.next,
+            onChanged: (v) => amounts[head['id'].toString()] = parsePaise(v) ?? 0,
+            validator: (v) {
+              if ((v ?? '').trim().isNotEmpty && (parsePaise(v!) ?? 0) <= 0) {
+                return 'Enter a positive amount with up to two decimal places';
+              }
+              if (head == heads.last && !amounts.values.any((v) => v > 0)) return 'Enter at least one fee';
+              return null;
+            },
+          ),
+      ], action: 'Create plan');
+      if (!ok || !mounted) return;
+      data['rules'] = [
+        for (final e in amounts.entries)
+          if (e.value > 0) {'feeHeadId': e.key, 'amount': e.value / 100},
+      ];
+      final plan = _isLive
+          ? await ref.read(appSessionProvider.notifier).client!.createFeePlan(data)
+          : {...data, 'id': 'demo-plan-${_feePlans.length}'};
+      if (mounted) {
+        setState(() {
+        _feePlans = [..._feePlans, plan];
+        _statusMsg = 'Fee plan created.';
+      });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Could not create fee plan: $e');
+    }
+  }
+
   Future<void> _runInvoicesDialog() async {
     if (_isLive && (_feePlans.isEmpty || _academicYears.isEmpty)) {
       setState(() => _statusMsg = 'Create a fee plan and academic year first.');
@@ -405,7 +462,6 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     final periodCtrl = TextEditingController(text: DateTime.now().toIso8601String().substring(0, 7));
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 15)).toIso8601String().substring(0, 10));
     String? planId = _feePlans.isNotEmpty ? _feePlans.first['id'].toString() : null;
-    String? yearId = _academicYears.isNotEmpty ? _academicYears.first['id'].toString() : null;
     bool previewOnly = true;
 
     final ok = await showModuleDialog<bool>(
@@ -417,21 +473,13 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (_academicYears.isNotEmpty)
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: yearId,
-                    decoration: const InputDecoration(labelText: 'Academic Year'),
-                    items: _academicYears.map((y) => DropdownMenuItem(value: y['id'].toString(), child: Text('${y['code']}'))).toList(),
-                    onChanged: (v) => setModal(() => yearId = v),
-                  ),
                 if (_feePlans.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
                     isExpanded: true,
                     initialValue: planId,
                     decoration: const InputDecoration(labelText: 'Fee Plan'),
-                    items: _feePlans.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text('${p['name']}'))).toList(),
+                    items: _feePlans.map((p) => DropdownMenuItem(value: p['id'].toString(), child: Text("${p['name']} • ${_academicYears.where((y) => y['id'] == p['academicYearId']).firstOrNull?['code'] ?? (_isLive ? 'Unknown year' : 'Demo')}"))).toList(),
                     onChanged: (v) => setModal(() => planId = v),
                   ),
                 ],
@@ -466,14 +514,18 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
     }
     try {
       final res = await ref.read(appSessionProvider.notifier).client!.runInvoiceBatch({
-        'academicYearId': yearId,
+        'academicYearId': _feePlans.firstWhere((p) => p['id'].toString() == planId)['academicYearId'],
         'feePlanId': planId,
         'billingPeriod': period,
         'dueDate': due,
         'previewOnly': previewOnly,
       });
-      await _loadAll();
-      if (mounted) setState(() => _statusMsg = 'Invoice run: created ${res['createdInvoices'] ?? res['eligibleStudents'] ?? 0} invoice(s).');
+      if (!previewOnly) await _loadAll();
+      if (mounted) {
+        setState(() => _statusMsg = previewOnly
+          ? "Preview • ${res['eligibleEnrolments']} invoices • ₹${res['estimatedTotal']}"
+          : "Posted ${res['createdInvoices']} invoices • ₹${res['totalPosted']}");
+      }
     } catch (e) {
       if (mounted) setState(() => _statusMsg = 'Invoice run failed: $e');
     }
@@ -1265,11 +1317,19 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                               trailing: Wrap(
                                 spacing: 8,
                                 children: [
+                                  if (session.hasAnyRole(['SchoolAdmin', 'Principal', 'Accountant'])) ...[
+                                  OutlinedButton.icon(onPressed: _createPlan, icon: const Icon(Icons.receipt_long_outlined), label: const Text('New plan')),
                                   OutlinedButton.icon(onPressed: _addFeeHeadDialog, icon: const Icon(Icons.add, size: 16), label: const Text('Add Head')),
                                   FilledButton.icon(onPressed: _runInvoicesDialog, icon: const Icon(Icons.playlist_add_check, size: 16), label: const Text('Run Invoices')),
+                                  ],
                                 ],
                               ),
                             ),
+                            ..._feePlans.map((plan) => ModuleRecord(
+                              leading: const Icon(Icons.receipt_long_outlined),
+                              title: Text(plan['name'].toString()),
+                              subtitle: Text("${plan['billingFrequency']} • ${(plan['rules'] as List?)?.length ?? 0} fee heads"),
+                            )),
                             ..._feeHeads.map((h) => ModuleRecord(
                                   dense: true,
                                   leading: const Icon(Icons.label_outline),

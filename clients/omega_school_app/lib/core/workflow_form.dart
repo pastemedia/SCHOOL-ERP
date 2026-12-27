@@ -69,10 +69,12 @@ Widget requiredValue(String label, ValueChanged<String> save) => TextFormField(
 /// Validate INR input before the numeric JSON boundary. Keep calculations in paise.
 int? parsePaise(String input) {
   final parts = input.trim().split('.');
-  if (parts.length > 2 || !RegExp(r'^[0-9]{1,12}$').hasMatch(parts.first))
+  if (parts.length > 2 || !RegExp(r'^[0-9]{1,12}$').hasMatch(parts.first)) {
     return null;
-  if (parts.length == 2 && !RegExp(r'^[0-9]{1,2}$').hasMatch(parts.last))
+  }
+  if (parts.length == 2 && !RegExp(r'^[0-9]{1,2}$').hasMatch(parts.last)) {
     return null;
+  }
   return int.parse(parts.first) * 100 +
       (parts.length == 2 ? int.parse(parts.last.padRight(2, '0')) : 0);
 }

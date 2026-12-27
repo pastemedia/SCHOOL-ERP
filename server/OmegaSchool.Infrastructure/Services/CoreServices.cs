@@ -338,6 +338,7 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            psi.ArgumentList.Add($"--user-data-dir={Path.Combine(tempDir, "profile")}");
             psi.ArgumentList.Add("--headless=new");
             psi.ArgumentList.Add("--disable-gpu");
             psi.ArgumentList.Add("--no-sandbox");
@@ -350,11 +351,22 @@ public sealed class ChromiumPdfRenderer : IPdfRenderer
 
             using var proc = System.Diagnostics.Process.Start(psi)
                 ?? throw new InvalidOperationException("Failed to launch Chromium process.");
-            await proc.WaitForExitAsync(cts.Token);
-
-            if (!File.Exists(pdfFile))
+            var stdout = proc.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderr = proc.StandardError.ReadToEndAsync(cts.Token);
+            try
             {
-                var err = await proc.StandardError.ReadToEndAsync(ct);
+                await proc.WaitForExitAsync(cts.Token);
+                await Task.WhenAll(stdout, stderr);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+                throw;
+            }
+
+            if (proc.ExitCode != 0 || !File.Exists(pdfFile))
+            {
+                var err = await stderr;
                 throw new InvalidOperationException($"PDF generation failed (exit {proc.ExitCode}): {err}");
             }
 

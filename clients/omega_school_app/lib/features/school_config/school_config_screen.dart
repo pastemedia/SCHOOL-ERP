@@ -501,10 +501,12 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
     }
     try {
       final saved = _isLive ? await ref.read(appSessionProvider.notifier).client!.createTeacherAssignment(data) : data;
-      if (mounted) setState(() {
+      if (mounted) {
+        setState(() {
         _assignments = [..._assignments,saved];
         _message = 'Teacher assigned.';
       });
+      }
     } catch (e) {
       if (mounted) setState(() => _message = 'Assignment failed: $e');
     }

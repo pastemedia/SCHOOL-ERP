@@ -200,6 +200,19 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         planResp.EnsureSuccessStatusCode();
         var planId = (await planResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
+        async Task CheckPreview(int expected)
+        {
+            var response = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
+            {
+                academicYearId = yearId, feePlanId = planId, billingPeriod = "2026-04",
+                dueDate = "2026-04-10", previewOnly = true
+            });
+            response.EnsureSuccessStatusCode();
+            var preview = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(expected, preview.GetProperty("eligibleEnrolments").GetInt32());
+            Assert.Equal(expected * 2500m, preview.GetProperty("estimatedTotal").GetDecimal());
+        }
+        await CheckPreview(4);
         var invRun = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
         {
             academicYearId = yearId,
@@ -212,6 +225,7 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var invRunBody = await invRun.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(4, invRunBody.GetProperty("createdInvoices").GetInt32());
 
+        await CheckPreview(0);
         // Verify duplicate invoice run creates ZERO duplicate invoices
         var invRunDup = await _client.PostAsJsonAsync("/api/v1/fees/invoice-runs", new
         {

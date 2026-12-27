@@ -70,6 +70,18 @@ public static class FeesAndFinanceEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
 
+            if (string.IsNullOrWhiteSpace(req.Name) || string.IsNullOrWhiteSpace(req.BillingFrequency) ||
+                req.Rules is not { Length: > 0 } || req.Rules.Any(r => r is null || r.DueDayOfMonth is < 1 or > 28 ||
+                    r.Amount <= 0 || decimal.Round(r.Amount, 2) != r.Amount))
+                throw DomainException.Validation("Provide a plan name, billing frequency and valid fee rules.");
+            var ids = req.Rules.Select(r => r.FeeHeadId).Distinct().ToArray();
+            if (ids.Length != req.Rules.Length || await db.FeeHeads.CountAsync(h =>
+                h.SchoolId == current.SchoolId && h.IsActive && ids.Contains(h.Id)) != ids.Length)
+                throw DomainException.Validation("Choose distinct active fee heads in this school.");
+            if (!await db.AcademicYears.AnyAsync(y => y.SchoolId == current.SchoolId && y.Id == req.AcademicYearId && !y.IsArchived) ||
+                (req.GradeLevelId is Guid grade && !await db.GradeLevels.AnyAsync(g => g.SchoolId == current.SchoolId && g.Id == grade)))
+                throw DomainException.Validation("Select an open year and a valid grade.");
+
             var plan = new FeePlan
             {
                 SchoolId = current.SchoolId,
@@ -105,6 +117,12 @@ public static class FeesAndFinanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant, RoleNames.Cashier))
                 throw DomainException.Forbidden();
 
+            if (string.IsNullOrWhiteSpace(req.Reason) || req.FlatAmount.HasValue == req.Percentage.HasValue ||
+                req.Percentage is <= 0 or > 100 || req.FlatAmount is <= 0 ||
+                !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
+                    e.Id == req.EnrolmentId && e.IsActive) ||
+                !await db.FeeHeads.AnyAsync(h => h.SchoolId == current.SchoolId && h.Id == req.FeeHeadId && h.IsActive))
+                throw DomainException.Validation("Choose a valid enrolment, fee head and either a positive amount or percentage up to 100.");
             var conc = new Concession
             {
                 SchoolId = current.SchoolId,
@@ -238,20 +256,34 @@ public static class FeesAndFinanceEndpoints
                 .FirstOrDefaultAsync(p => p.Id == req.FeePlanId && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("FeePlan", req.FeePlanId);
 
-            var enrolmentsQuery = db.Enrolments.Where(e => e.SchoolId == current.SchoolId && e.AcademicYearId == req.AcademicYearId && e.IsActive);
-            if (plan.GradeLevelId is not null) enrolmentsQuery = enrolmentsQuery.Where(e => e.GradeLevelId == plan.GradeLevelId.Value);
-            var enrolments = await enrolmentsQuery.ToListAsync();
-
-            if (req.PreviewOnly)
-            {
-                var estimated = enrolments.Count * plan.Rules.Sum(r => r.Amount);
-                return Results.Ok(new { previewOnly = true, eligibleEnrolments = enrolments.Count, estimatedTotal = estimated });
-            }
+            if (plan.AcademicYearId != req.AcademicYearId || !await db.AcademicYears.AnyAsync(y =>
+                y.SchoolId == current.SchoolId && y.Id == req.AcademicYearId && !y.IsArchived))
+                throw DomainException.Validation("The plan must belong to the selected open year.");
+            if (!DateOnly.TryParseExact(req.BillingPeriod + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _))
+                throw DomainException.Validation("Enter a billing period in YYYY-MM format.");
 
             await using var tx = await db.Database.BeginTransactionAsync();
-            var period = await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
-            var receivables = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
-            var incomeAcc = await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeIncome);
+            if (!req.PreviewOnly)
+            {
+                var batch = $"invoice:{current.SchoolId}:{req.BillingPeriod}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({batch}))");
+            }
+            var enrolmentsQuery = db.Enrolments.AsNoTracking().Where(e => e.SchoolId == current.SchoolId && e.AcademicYearId == req.AcademicYearId && e.IsActive);
+            if (plan.GradeLevelId is not null) enrolmentsQuery = enrolmentsQuery.Where(e => e.GradeLevelId == plan.GradeLevelId.Value);
+            var enrolments = await enrolmentsQuery.Select(e => new { e.Id, e.StudentId }).ToListAsync();
+            var enrolled = enrolmentsQuery.Select(e => e.Id);
+            var billed = (await db.InvoiceLines.Where(l => l.SchoolId == current.SchoolId &&
+                l.BillingPeriod == req.BillingPeriod && enrolled.Contains(l.EnrolmentId))
+                .Select(l => new { l.EnrolmentId, l.FeeHeadId }).ToListAsync())
+                .Select(l => (l.EnrolmentId, l.FeeHeadId)).ToHashSet();
+            var concessions = (await db.Concessions.AsNoTracking().Where(c => c.SchoolId == current.SchoolId &&
+                c.Status == ApprovalStatus.Approved && enrolled.Contains(c.EnrolmentId))
+                .OrderByDescending(c => c.DecidedAtUtc).ThenBy(c => c.Id).ToListAsync())
+                .ToLookup(c => (c.EnrolmentId, c.FeeHeadId));
+            var period = req.PreviewOnly ? null : await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
+            var receivables = req.PreviewOnly ? null : await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeReceivables);
+            var incomeAcc = req.PreviewOnly ? null : await db.Accounts.FirstAsync(a => a.SchoolId == current.SchoolId && a.Code == DefaultAccountCodes.FeeIncome);
             var feeHeads = await db.FeeHeads.Where(h => h.SchoolId == current.SchoolId).ToDictionaryAsync(h => h.Id);
 
             var createdInvoices = 0;
@@ -261,12 +293,8 @@ public static class FeesAndFinanceEndpoints
                 var linesToAdd = new List<InvoiceLine>();
                 foreach (var rule in plan.Rules)
                 {
-                    var exists = await db.InvoiceLines.AnyAsync(l =>
-                        l.EnrolmentId == e.Id && l.FeeHeadId == rule.FeeHeadId && l.BillingPeriod == req.BillingPeriod);
-                    if (exists) continue;
-
-                    var concession = await db.Concessions.FirstOrDefaultAsync(c =>
-                        c.EnrolmentId == e.Id && c.FeeHeadId == rule.FeeHeadId && c.Status == ApprovalStatus.Approved);
+                    if (billed.Contains((e.Id, rule.FeeHeadId))) continue;
+                    var concession = concessions[(e.Id, rule.FeeHeadId)].FirstOrDefault();
                     var concAmount = 0m;
                     if (concession is not null)
                     {
@@ -289,6 +317,12 @@ public static class FeesAndFinanceEndpoints
                 }
 
                 if (linesToAdd.Count == 0) continue;
+                if (req.PreviewOnly)
+                {
+                    createdInvoices++;
+                    totalPosted += linesToAdd.Sum(line => line.Amount - line.ConcessionAmount);
+                    continue;
+                }
 
                 var inv = new Invoice
                 {
@@ -312,15 +346,15 @@ public static class FeesAndFinanceEndpoints
                 {
                     var jrn = Journal.CreatePosted(
                         current.SchoolId,
-                        period,
+                        period!,
                         await numbering.NextAsync(current.SchoolId, "journal"),
                         "Invoice",
                         inv.Id,
                         $"Invoice {inv.InvoiceNumber} ({req.BillingPeriod})",
                         current.UserId,
                         [
-                            (receivables.Id, netTotal, 0m, $"AR {inv.InvoiceNumber}"),
-                            (incomeAcc.Id, 0m, netTotal, $"Fee Income {inv.InvoiceNumber}")
+                            (receivables!.Id, netTotal, 0m, $"AR {inv.InvoiceNumber}"),
+                            (incomeAcc!.Id, 0m, netTotal, $"Fee Income {inv.InvoiceNumber}")
                         ]);
                     db.Journals.Add(jrn);
                     inv.PostedJournalId = jrn.Id;
@@ -331,6 +365,8 @@ public static class FeesAndFinanceEndpoints
                 createdInvoices++;
             }
 
+            if (req.PreviewOnly)
+                return Results.Ok(new { previewOnly = true, eligibleEnrolments = createdInvoices, estimatedTotal = totalPosted });
             await db.SaveChangesAsync();
             await tx.CommitAsync();
             await audit.RecordAsync("InvoiceRunCompleted", "FeePlan", plan.Id.ToString(), detailsRedacted: new { createdInvoices, totalPosted });
