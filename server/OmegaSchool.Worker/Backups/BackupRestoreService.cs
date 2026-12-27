@@ -392,8 +392,15 @@ public sealed class BackupRestoreService
 
     private static string ResolvePgTool(string toolName)
     {
-        var bundled = Path.Combine(AppContext.BaseDirectory, "pgsql", "bin", OperatingSystem.IsWindows() ? $"{toolName}.exe" : toolName);
+        var exeName = OperatingSystem.IsWindows() ? $"{toolName}.exe" : toolName;
+        var overrideDir = Environment.GetEnvironmentVariable("OMEGA_PG_BIN_DIR");
+        if (!string.IsNullOrWhiteSpace(overrideDir))
+        {
+            var custom = Path.Combine(overrideDir, exeName);
+            if (File.Exists(custom)) return custom;
+        }
+        var bundled = Path.Combine(AppContext.BaseDirectory, "pgsql", "bin", exeName);
         if (File.Exists(bundled)) return bundled;
-        return OperatingSystem.IsWindows() ? $"{toolName}.exe" : toolName;
+        return exeName;
     }
 }

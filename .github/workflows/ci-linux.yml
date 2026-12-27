@@ -73,6 +73,7 @@ jobs:
         run: |
           dart pub get
           dart analyze
+          dart test
 
       - name: App dependencies & checks
         working-directory: clients/omega_school_app

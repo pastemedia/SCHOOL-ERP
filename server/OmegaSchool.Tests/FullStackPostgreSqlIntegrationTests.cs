@@ -34,7 +34,8 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         _dataDir = Path.Combine(Path.GetTempPath(), $"omega-int-data-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_dataDir);
 
-        _pg = new PostgreSqlBuilder("postgres:16-alpine")
+        var pgMajor = DetectPgClientMajorVersion();
+        _pg = new PostgreSqlBuilder($"postgres:{pgMajor}-alpine")
             .WithDatabase("omega_school_test")
             .WithUsername("postgres")
             .WithPassword("postgres")
@@ -68,6 +69,33 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         await _factory.DisposeAsync();
         await _pg.DisposeAsync();
         if (Directory.Exists(_dataDir)) Directory.Delete(_dataDir, recursive: true);
+    }
+
+    private static int DetectPgClientMajorVersion()
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = OperatingSystem.IsWindows() ? "pg_dump.exe" : "pg_dump",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            psi.ArgumentList.Add("--version");
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is null) return 16;
+            var output = proc.StandardOutput.ReadToEnd();
+            proc.WaitForExit(5000);
+            var match = System.Text.RegularExpressions.Regex.Match(output, @"(\d+)\.\d+");
+            if (match.Success && int.TryParse(match.Groups[1].Value, out var major) && major >= 14)
+            {
+                return major;
+            }
+        }
+        catch { /* fallback to PostgreSQL 16 */ }
+        return 16;
     }
 
     private async Task<(string AdminToken, Guid SchoolId, Guid YearId, Guid AdminUserId)> BootstrapSchoolAsync()
