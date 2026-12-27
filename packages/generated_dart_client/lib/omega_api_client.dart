@@ -1273,6 +1273,16 @@ class OmegaApiClient {
       });
 
   // ---- Attachments ----
+  Future<String> uploadHomeworkPdf(Uint8List bytes, {bool response = false}) => _guard(() async {
+        final data = FormData.fromMap({
+          'ownerResourceType': response ? 'HomeworkResponse' : 'Homework',
+          'file': MultipartFile.fromBytes(bytes, filename: 'homework.pdf',
+              contentType: DioMediaType.parse('application/pdf')),
+        });
+        final result = await _dio.post<Map<String, dynamic>>('/api/v1/attachments', data: data);
+        return result.data!['id'] as String;
+      });
+
   Future<Uint8List> downloadAttachment(String id) => _downloadBytes('/api/v1/attachments/$id');
 
   // ---- Service-Scoped & Ad-Hoc Billing ----

@@ -6,6 +6,32 @@ class QuizQuestion {
   int? correct;
   int marks = 1;
 
+  static QuizQuestion? fromBank(Map<String, dynamic> source) {
+    final prompt = source['Prompt'] ?? source['prompt'];
+    final choices = source['Options'] ?? source['options'];
+    final key = source['CorrectOptionIndex'] ?? source['correctOptionIndex'];
+    final points = source['Marks'] ?? source['marks'];
+    if (prompt is! String ||
+        choices is! List ||
+        choices.length != 4 ||
+        choices.any((v) => v is! String) ||
+        key is! int ||
+        key < 0 ||
+        key >= 4 ||
+        points is! num ||
+        points < 1 ||
+        points > 10000 ||
+        points != points.toInt()) {
+      return null;
+    }
+    final question = QuizQuestion()
+      ..prompt = prompt
+      ..correct = key
+      ..marks = points.toInt();
+    question.options.setAll(0, choices.cast<String>());
+    return question;
+  }
+
   Map<String, dynamic> toJson(int number, {bool includeKey = true}) => {
         'number': number,
         'prompt': prompt.trim(),

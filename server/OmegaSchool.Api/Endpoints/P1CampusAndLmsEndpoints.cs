@@ -29,8 +29,8 @@ public sealed record CreateBuildingRequest(string Name, string GenderCategory = 
 public sealed record CreateHostelRoomRequest(Guid BuildingId, string RoomNumber, int BedCapacity, decimal MonthlyFee);
 public sealed record CreateHostelAllocationRequest(Guid RoomId, Guid StudentId, int BedNumber);
 
-public sealed record CreateAssignmentRequest(Guid SectionId, Guid SubjectId, string Title, string Description, DateOnly DueDate, decimal MaxScore = 100m);
-public sealed record SubmitAssignmentRequest(Guid StudentId, string ResponseText);
+public sealed record CreateAssignmentRequest(Guid SectionId, Guid SubjectId, string Title, string Description, DateOnly DueDate, decimal MaxScore = 100m, Guid? AttachmentId = null);
+public sealed record SubmitAssignmentRequest(Guid StudentId, string ResponseText, Guid? AttachmentId = null);
 public sealed record GradeSubmissionRequest(decimal Score, string? Feedback = null);
 
 public static class P1CampusAndLmsEndpoints
@@ -483,8 +483,13 @@ public static class P1CampusAndLmsEndpoints
                 !await db.Sections.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SectionId) ||
                 !await db.Subjects.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.SubjectId && s.IsActive))
                 throw DomainException.Validation("Select an active subject, section and title.");
+            if (req.AttachmentId is Guid attachment && !await db.Attachments.AnyAsync(a =>
+                a.SchoolId == current.SchoolId && a.Id == attachment && a.CreatedBy == current.UserId &&
+                a.OwnerResourceType == "Homework" && a.ContentType == "application/pdf"))
+                throw DomainException.Validation("Choose your own PDF attachment.");
             var a = new Assignment
             {
+                AttachmentId = req.AttachmentId,
                 SchoolId = current.SchoolId,
                 SectionId = req.SectionId,
                 SubjectId = req.SubjectId,
@@ -533,6 +538,7 @@ public static class P1CampusAndLmsEndpoints
                         sub.StudentId,
                         studentName = st.FullName,
                         admissionNumber = st.AdmissionNumber,
+                        sub.AttachmentId,
                         sub.ResponseText,
                         sub.Status,
                         sub.Score,
@@ -556,8 +562,13 @@ public static class P1CampusAndLmsEndpoints
                 || !await db.Enrolments.AnyAsync(e => e.SchoolId == current.SchoolId && e.StudentId == req.StudentId &&
                     e.SectionId == assignment.SectionId && e.IsActive)) throw DomainException.Forbidden();
             if (string.IsNullOrWhiteSpace(req.ResponseText)) throw DomainException.Validation("Enter a response.");
+            if (req.AttachmentId is Guid attachment && !await db.Attachments.AnyAsync(a =>
+                a.SchoolId == current.SchoolId && a.Id == attachment && a.CreatedBy == current.UserId &&
+                a.OwnerResourceType == "HomeworkResponse" && a.ContentType == "application/pdf"))
+                throw DomainException.Validation("Choose your own PDF attachment.");
             var sub = new AssignmentSubmission
             {
+                AttachmentId = req.AttachmentId,
                 SchoolId = current.SchoolId,
                 AssignmentId = assignment.Id,
                 StudentId = req.StudentId,

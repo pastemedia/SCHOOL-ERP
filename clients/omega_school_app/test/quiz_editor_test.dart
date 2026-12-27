@@ -3,6 +3,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:omega_school_app/features/p1_erp/quiz_editor.dart';
 
 void main() {
+  test('Bank requires a key and copies choices without changing the source',
+      () {
+    final source = QuizQuestion()
+      ..prompt = 'Choose one'
+      ..correct = 0
+      ..marks = 3;
+    source.options.setAll(0, ['One', 'Two', 'Three', 'Four']);
+    expect(QuizQuestion.fromBank(source.toJson(1, includeKey: false)), isNull);
+    final copy = QuizQuestion.fromBank(source.toJson(1))!;
+    copy.options[0] = 'Changed';
+    expect(source.options[0], 'One');
+    expect(copy.correct, 0);
+    expect(copy.marks, 3);
+  });
+
   testWidgets(
       'Adding and removing questions preserves choices and hides the answer key',
       (tester) async {

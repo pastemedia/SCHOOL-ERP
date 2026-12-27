@@ -277,20 +277,13 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
-            if (!current.IsInAnyRole(
-                RoleNames.SchoolAdmin,
-                RoleNames.Principal,
-                RoleNames.AdmissionClerk,
-                RoleNames.Teacher,
-                RoleNames.Accountant,
-                RoleNames.Cashier,
-                RoleNames.Librarian,
-                RoleNames.TransportClerk))
-            {
-                throw DomainException.Forbidden();
-            }
+            var staff = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk,
+                RoleNames.Teacher, RoleNames.Accountant, RoleNames.Cashier, RoleNames.Librarian, RoleNames.TransportClerk);
+            if (!staff && !current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)) throw DomainException.Forbidden();
             if (!request.HasFormContentType) throw DomainException.Validation("Multipart form upload required.");
             var form = await request.ReadFormAsync();
+            var owner = form["ownerResourceType"].FirstOrDefault() ?? "General";
+            if (!staff && owner != "HomeworkResponse") throw DomainException.Forbidden();
             var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault()
                 ?? throw DomainException.Validation("Missing 'file' field.");
 
@@ -305,7 +298,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 ContentType = mime,
                 SizeBytes = size,
                 Sha256 = sha,
-                OwnerResourceType = form["ownerResourceType"].FirstOrDefault() ?? "General",
+                OwnerResourceType = owner,
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             };
@@ -336,7 +329,29 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 RoleNames.TransportClerk,
                 RoleNames.Auditor);
 
-            if (string.Equals(att.OwnerResourceType, "QuestionPaper", StringComparison.OrdinalIgnoreCase))
+            if (att.OwnerResourceType is "Homework" or "HomeworkResponse")
+            {
+                var resources = db.Assignments.AsNoTracking().Where(a => a.SchoolId == current.SchoolId);
+                if (att.OwnerResourceType == "Homework") resources = resources.Where(a => a.AttachmentId == id);
+                else resources = resources.Where(a => db.AssignmentSubmissions.Any(sub =>
+                    sub.SchoolId == current.SchoolId && sub.AssignmentId == a.Id && sub.AttachmentId == id));
+                if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
+                {
+                    var teacher = current.IsInRole(RoleNames.Teacher) && await resources.AnyAsync(a =>
+                        db.TeacherAssignments.Any(t => t.SchoolId == current.SchoolId && t.TeacherUserId == current.UserId &&
+                            t.IsActive && t.SectionId == a.SectionId && (t.SubjectId == a.SubjectId || t.IsClassTeacher)));
+                    if (!teacher)
+                    {
+                        if (!current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student)) throw DomainException.Forbidden();
+                        var ids = (await authz.GetAuthorizedStudentIdsAsync()).ToList();
+                        if (!await resources.AnyAsync(a => db.Enrolments.Any(e => e.IsActive && e.SchoolId == current.SchoolId &&
+                            e.SectionId == a.SectionId && ids.Contains(e.StudentId) && (att.OwnerResourceType == "Homework" ||
+                                db.AssignmentSubmissions.Any(sub => sub.SchoolId == current.SchoolId && sub.AssignmentId == a.Id &&
+                                    sub.AttachmentId == id && sub.StudentId == e.StudentId))))) throw DomainException.Forbidden();
+                    }
+                }
+            }
+            else if (string.Equals(att.OwnerResourceType, "QuestionPaper", StringComparison.OrdinalIgnoreCase))
             {
                 var isPaperStaff = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Teacher, RoleNames.Auditor);
                 if (!isPaperStaff)
@@ -1130,7 +1145,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             if (req.AttachmentId is not null)
             {
                 var attExists = await db.Attachments.AsNoTracking()
-                    .AnyAsync(a => a.Id == req.AttachmentId.Value && a.SchoolId == current.SchoolId);
+                    .AnyAsync(a => a.Id == req.AttachmentId.Value && a.SchoolId == current.SchoolId && a.OwnerResourceType == "QuestionPaper");
                 if (!attExists)
                     throw DomainException.NotFound("Attachment", req.AttachmentId.Value);
             }

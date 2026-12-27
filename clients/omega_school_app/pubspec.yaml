@@ -21,6 +21,7 @@ dependencies:
     path: ../../packages/design_system
   omega_api_client:
     path: ../../packages/generated_dart_client
+  file_picker: ^10.3.10
 
 dev_dependencies:
   flutter_test:

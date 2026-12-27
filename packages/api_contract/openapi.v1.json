@@ -4830,6 +4830,13 @@
             ],
             "format": "double",
             "default": 100
+          },
+          "attachmentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -6788,6 +6795,13 @@
           },
           "responseText": {
             "type": "string"
+          },
+          "attachmentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },

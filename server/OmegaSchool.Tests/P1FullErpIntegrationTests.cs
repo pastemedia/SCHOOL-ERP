@@ -763,6 +763,24 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         SetBearer(g2Login.GetProperty("accessToken").GetString()!);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(bookUrl)).StatusCode);
 
+        SetBearer(g1Tok);
+        using (var homework = new MultipartFormDataContent())
+        {
+            var pdf = new ByteArrayContent(samplePdf);
+            pdf.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            homework.Add(pdf, "file", "response.pdf");
+            homework.Add(new StringContent("HomeworkResponse"), "ownerResourceType");
+            var upload = await _client.PostAsync("/api/v1/attachments", homework);
+            upload.EnsureSuccessStatusCode();
+            var fileId = (await upload.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            var response = await _client.PostAsJsonAsync($"/api/v1/lms/assignments/{assignId}/submissions",
+                new { studentId = studentAId, responseText = "Additional work", attachmentId = fileId });
+            response.EnsureSuccessStatusCode();
+            Assert.Equal(samplePdf, await _client.GetByteArrayAsync($"/api/v1/attachments/{fileId}"));
+            SetBearer(g2Login.GetProperty("accessToken").GetString()!);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync($"/api/v1/attachments/{fileId}")).StatusCode);
+        }
+
         // 11a. Tally XML export (staff allowed, balanced signed vouchers, Guardian forbidden)
         SetBearer(g1Tok);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync("/api/v1/finance/exports/tally-xml")).StatusCode);

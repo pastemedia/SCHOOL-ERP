@@ -1,3 +1,5 @@
+import 'package:file_picker/file_picker.dart';
+import '../../core/files/file_saver.dart';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import '../../core/workflow_form.dart';
@@ -90,7 +92,31 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
     }
   }
 
+  Future<PlatformFile?> _pickPdf(BuildContext ctx) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(type:FileType.custom,allowedExtensions:['pdf'],withData:true);
+      final pdf = result?.files.single;
+      if (pdf == null) return null;
+      if (pdf.bytes == null || pdf.size > 10 * 1024 * 1024) throw const FormatException('Choose a PDF up to 10 MB');
+      return pdf;
+    } catch (e) {
+      if (ctx.mounted) ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(content:Text('File unavailable: $e')));
+      return null;
+    }
+  }
+
+  Future<void> _savePdf(String id) async {
+    try {
+      final bytes = await ref.read(appSessionProvider.notifier).client!.downloadAttachment(id);
+      final result = await saveExportBytes(fileName:'homework-$id.pdf',bytes:bytes);
+      if (mounted) setState(() => _statusMsg = result);
+    } catch(e) {
+      if (mounted) setState(() => _statusMsg = 'Download failed: $e');
+    }
+  }
+
   Future<void> _createAssignmentDialog() async {
+    PlatformFile? pdf;
     final titleCtrl = TextEditingController();
     final descCtrl = TextEditingController();
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
@@ -131,6 +157,11 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                   ),
                 ],
                 const SizedBox(height: 8),
+                if (_isLive) TextButton.icon(icon:const Icon(Icons.attach_file),label:Text(pdf?.name ?? 'Attach PDF • up to 10 MB'),
+                  onPressed:() async {
+                    final picked = await _pickPdf(ctx);
+                    if (ctx.mounted && picked != null) setModal(() => pdf = picked);
+                  }),
                 ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 const SizedBox(height: 8),
                 TextField(textInputAction: TextInputAction.next, controller: maxCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Max Score')),
@@ -150,13 +181,18 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
       'title': titleCtrl.text.trim(),
       'description': descCtrl.text.trim(),
       'dueDate': dueCtrl.text.trim(),
-      'maxScore': double.tryParse(maxCtrl.text.trim()) ?? 25,
+      'maxScore': double.tryParse(maxCtrl.text.trim()),
     };
     titleCtrl.dispose();
     descCtrl.dispose();
     dueCtrl.dispose();
     maxCtrl.dispose();
     if (ok != true || (payload['title'] as String).isEmpty || !mounted) return;
+    final maximum = payload['maxScore'] as double?;
+    if (maximum == null || !maximum.isFinite || maximum <= 0) {
+      setState(() => _statusMsg = 'Enter a positive maximum score.');
+      return;
+    }
     if (!_isLive) {
       setState(() {
         _assignments = [{'id': 'lm-${_assignments.length + 1}', ...payload}, ..._assignments];
@@ -165,7 +201,9 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
       return;
     }
     try {
-      await ref.read(appSessionProvider.notifier).client!.createLmsAssignment(payload);
+      final api = ref.read(appSessionProvider.notifier).client!;
+      if (pdf != null) payload['attachmentId'] = await api.uploadHomeworkPdf(pdf!.bytes!);
+      await api.createLmsAssignment(payload);
       await _load();
       if (mounted) setState(() => _statusMsg = 'Published "${payload['title']}".');
     } catch (e) {
@@ -215,12 +253,16 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  Text(assignment['description']?.toString() ?? ''),
+                  if (assignment['attachmentId'] != null)
+                    TextButton.icon(onPressed:()=>_savePdf(assignment['attachmentId']),icon:const Icon(Icons.download),label:const Text('Save worksheet PDF')),
                   if (isParentOrStudent) ...[
                     Align(
                       alignment: Alignment.centerLeft,
                       child: FilledButton.icon(
                         onPressed: () async {
                           String? studentId = _linkedStudents.isNotEmpty ? _linkedStudents.first.id : null;
+                          PlatformFile? responsePdf;
                           final respCtrl = TextEditingController();
                           String? err;
                           final submit = await showModuleDialog<bool>(
@@ -243,6 +285,11 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                                       ),
                                       const SizedBox(height: 8),
                                     ],
+                                    if (_isLive) TextButton.icon(icon:const Icon(Icons.attach_file),
+                                      label:Text(responsePdf?.name ?? 'Attach PDF • up to 10 MB'),onPressed:() async {
+                                        final picked = await _pickPdf(sCtx);
+                                        if (sCtx.mounted && picked != null) setSubModal(() => responsePdf = picked);
+                                      }),
                                     TextField(
                                       controller: respCtrl,
                                       maxLines: 4,
@@ -287,12 +334,14 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                             return;
                           }
                           try {
-                            await ref.read(appSessionProvider.notifier).client!.submitLmsAssignment(assignId, {
+                            final api = ref.read(appSessionProvider.notifier).client!;
+                            await api.submitLmsAssignment(assignId, {
+                              if (responsePdf != null) 'attachmentId':await api.uploadHomeworkPdf(responsePdf!.bytes!,response:true),
                               'studentId': studentId,
                               'responseText': responseText,
                             });
                             final updated = await ref.read(appSessionProvider.notifier).client!.getLmsSubmissions(assignId);
-                            setModal(() => submissions = updated);
+                            if (ctx.mounted) setModal(() => submissions = updated);
                             if (mounted) setState(() => _statusMsg = 'Submitted homework for "${assignment['title']}".');
                           } catch (e) {
                             if (mounted) setState(() => _statusMsg = 'Submission failed: $e');
@@ -312,6 +361,7 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                         return Card(
                           margin: const EdgeInsets.only(bottom: 8),
                           child: ModuleRecord(
+                            leading:s['attachmentId'] == null ? null : IconButton(tooltip:'Save submission PDF',icon:const Icon(Icons.download),onPressed:()=>_savePdf(s['attachmentId'])),
                             title: Text('${s['admissionNumber'] ?? ''} • ${s['studentName'] ?? 'Student'}'),
                             subtitle: Text(
                               '${s['responseText'] ?? ''}\n'
@@ -406,6 +456,17 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
   Future<void> _createAssessmentDialog() async {
     final titleCtrl = TextEditingController();
     final form = GlobalKey<FormState>();
+    final bank = <(String,QuizQuestion)>[];
+    for (final assessment in _assessments) {
+      try {
+        final raw = jsonDecode(assessment['questionsJson']?.toString() ?? '[]');
+        if (raw is! List) continue;
+        for (final record in raw.whereType<RecordMap>()) {
+          final q = QuizQuestion.fromBank(record);
+          if (q != null) bank.add((assessment['title'].toString(),q));
+        }
+      } on FormatException { continue; }
+    }
     final questions = [QuizQuestion()];
     final wtCtrl = TextEditingController(text: '10');
     final dueCtrl = TextEditingController(text: DateTime.now().add(const Duration(days: 7)).toIso8601String().substring(0, 10));
@@ -464,6 +525,21 @@ class _LmsScreenState extends ConsumerState<LmsScreen> {
                 const SizedBox(height: 8),
                 ModuleDateField(controller: dueCtrl, label: 'Due Date'),
                 const SizedBox(height: 10),
+                if (bank.isNotEmpty) DropdownMenu<(String,QuizQuestion)>(
+                  expandedInsets:EdgeInsets.zero,enableFilter:true,menuHeight:240,
+                  label:const Text('Reuse a question'),leadingIcon:const Icon(Icons.search),
+                  dropdownMenuEntries:[for (final item in bank)
+                    DropdownMenuEntry(value:item,label:'${item.$1} • ${item.$2.prompt}')],
+                  onSelected:(item) {
+                    if (item == null) return;
+                    setModal(() {
+                      final first = questions.first;
+                      if (questions.length == 1 && first.prompt.isEmpty && first.options.every((v)=>v.isEmpty) && first.correct == null) {
+                        questions.clear();
+                      }
+                      questions.add(QuizQuestion.fromBank(item.$2.toJson(1))!);
+                    });
+                  }),
                 QuizEditor(items: questions, refresh: () => setModal(() {})),
               ],
             ),
