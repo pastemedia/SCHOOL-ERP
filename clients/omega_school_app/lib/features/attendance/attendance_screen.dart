@@ -150,6 +150,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
   }
 
   int _rosterRequest = 0;
+  int _sessionVersion = 0;
 
   Future<void> _loadRoster() async {
     if (!_isLive || _selectedSectionId == null) return;
@@ -187,6 +188,7 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       }
       if (!mounted || request != _rosterRequest) return;
       setState(() {
+        _sessionVersion = (session?['rowVersion'] as num?)?.toInt() ?? 0;
         _roster = rawRoster
             .map((r) {
               final eid = r['id']?.toString() ?? '';
@@ -470,30 +472,25 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
       return;
     }
 
+    final batch = {
+      'academicYearId': selectedSec['academicYearId'],
+      'sectionId': selectedSec['id'],
+      'sessionDate': _dateCtrl.text.trim(),
+      'sessionSlot': _slot,
+      'items': itemsPayload,
+    };
     if (session.isOffline || !_isLive) {
-      await notifier.enqueueOfflineAttendanceDraft({
-        'sectionId': selectedSec['id'],
-        'academicYearId': selectedSec['academicYearId'],
-        'sessionDate': _dateCtrl.text.trim(),
-        'sessionSlot': _slot,
-        'items': itemsPayload,
-      });
+      await notifier.enqueueOfflineAttendanceDraft(batch, baseVersion: _sessionVersion);
       if (mounted) {
-        setState(() => _statusMsg = session.isOffline
-            ? 'Queued ${_roster.length} offline attendance mark(s) persistently (pending server confirmation).'
-            : 'Saved ${_roster.length} attendance draft mark(s) to local queue (demo preview).');
+        setState(() => _statusMsg = session.isDemoMode
+          ? 'Attendance draft saved for this demo session.'
+          : 'Attendance queued. Sync to confirm it on the server.');
       }
       return;
     }
 
     try {
-      final res = await notifier.client!.saveAttendanceBatch({
-        'academicYearId': selectedSec['academicYearId'],
-        'sectionId': selectedSec['id'],
-        'sessionDate': _dateCtrl.text.trim(),
-        'sessionSlot': _slot,
-        'items': itemsPayload,
-      });
+      final res = await notifier.client!.saveAttendanceBatch({...batch, 'baseVersion': _sessionVersion});
       await _loadRoster();
       if (mounted) {
         setState(() => _statusMsg = 'Saved ${res['recordCount'] ?? itemsPayload.length} attendance record(s) atomically to server.');
@@ -692,11 +689,13 @@ class _AttendanceScreenState extends ConsumerState<AttendanceScreen> {
                       ),
                     ),
                     onChanged: (_) {
-                      if (_isLive) setState(() {
+                      if (_isLive) {
+                        setState(() {
                         _rosterRequest++;
                         _roster = [];
                         _loading = false;
                       });
+                      }
                     },
                     onSubmitted: (_) => _loadRoster(),
                   ),

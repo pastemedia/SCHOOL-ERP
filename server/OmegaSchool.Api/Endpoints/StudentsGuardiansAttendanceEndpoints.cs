@@ -36,7 +36,7 @@ public sealed record CreateGuardianRequest(string FullName, string? Phone, strin
 public sealed record LinkGuardianRequest(Guid StudentId, string Relationship, bool IsPrimary = false, bool IsEmergencyContact = false, bool CanViewAcademic = true, bool CanViewFinance = true);
 
 public sealed record AttendanceItemDto(Guid EnrolmentId, Guid StudentId, AttendanceStatus Status, string? Remarks = null);
-public sealed record AttendanceBatchRequest(Guid AcademicYearId, Guid SectionId, DateOnly SessionDate, string SessionSlot, AttendanceItemDto[] Items);
+public sealed record AttendanceBatchRequest(Guid AcademicYearId, Guid SectionId, DateOnly SessionDate, string SessionSlot, AttendanceItemDto[] Items, long? BaseVersion = null);
 public sealed record CorrectAttendanceRequest(AttendanceStatus NewStatus, string Reason);
 
 public sealed record UpsertBiometricDeviceRequest(
@@ -466,10 +466,15 @@ public static class StudentsGuardiansAttendanceEndpoints
             var slot = string.IsNullOrWhiteSpace(req.SessionSlot) ? "Morning" : req.SessionSlot.Trim();
 
             await using var tx = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            if (!await EnrolmentGuard.ValidRosterAsync(db, current.SchoolId, req))
+                throw DomainException.Validation("Attendance must match the active class roster.");
             var session = await db.AttendanceSessions
                 .Include(s => s.Records)
                 .FirstOrDefaultAsync(s => s.SectionId == req.SectionId && s.SessionDate == req.SessionDate && s.SessionSlot == slot);
 
+            if (req.BaseVersion.HasValue && req.BaseVersion != (session?.RowVersion ?? 0))
+                throw DomainException.Conflict("Attendance changed. Reload the roster before saving.");
             if (session is null)
             {
                 session = new AttendanceSession
@@ -491,6 +496,9 @@ public static class StudentsGuardiansAttendanceEndpoints
                 throw DomainException.Conflict("Attendance session is locked. Use audited correction endpoint.");
             }
 
+            session.SubmittedByUserId = current.UserId;
+            session.SubmittedAtUtc = DateTimeOffset.UtcNow;
+            session.UpdatedBy = current.UserId;
             foreach (var item in req.Items.DistinctBy(i => i.EnrolmentId))
             {
                 var existing = session.Records.FirstOrDefault(r => r.EnrolmentId == item.EnrolmentId);
@@ -1454,6 +1462,18 @@ internal static class EnrolmentGuard
     {
         var key = $"roster:{schoolId}";
         return db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({key}))");
+    }
+
+    internal static async Task<bool> ValidRosterAsync(OmegaSchoolDbContext db, Guid schoolId, AttendanceBatchRequest batch)
+    {
+        if (batch.Items is null || batch.Items.Any(i => i is null || !Enum.IsDefined(i.Status)) ||
+            batch.Items.Select(i => i.EnrolmentId).Distinct().Count() != batch.Items.Length) return false;
+        var roster = await db.Enrolments.AsNoTracking().Where(e => e.SchoolId == schoolId && e.IsActive &&
+            e.SectionId == batch.SectionId && e.AcademicYearId == batch.AcademicYearId)
+            .Select(e => new { e.Id, e.StudentId }).ToDictionaryAsync(e => e.Id, e => e.StudentId);
+        if (batch.Items.Length == 0)
+            return roster.Count == 0 && await db.Sections.AnyAsync(s => s.Id == batch.SectionId && s.AcademicYearId == batch.AcademicYearId && s.SchoolId == schoolId);
+        return batch.Items.All(i => roster.TryGetValue(i.EnrolmentId, out var sid) && sid == i.StudentId);
     }
 
     internal static async Task RequireSeatsAsync(OmegaSchoolDbContext db, Guid schoolId,

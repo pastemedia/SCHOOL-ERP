@@ -403,6 +403,15 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         sConflict.EnsureSuccessStatusCode();
         Assert.Equal("Conflict", (await sConflict.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
 
+        var retriedConflict = await _client.PostAsJsonAsync("/api/v1/sync/commands", staleSyncPayload);
+        Assert.Equal("Conflict", (await retriedConflict.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results")[0].GetProperty("status").GetString());
+        var invalidAttendance = await _client.PostAsJsonAsync("/api/v1/attendance/batch", new
+        {
+            academicYearId = yearId, sectionId, sessionDate = "2026-04-03", sessionSlot = "Morning",
+            items = new[] { new { enrolmentId = enrolmentAId, studentId = Guid.NewGuid(), status = 0 } }
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, invalidAttendance.StatusCode);
+
         // Stale scopeHash MUST trigger fullResyncRequired
         var scopeChange = await _client.GetFromJsonAsync<JsonElement>("/api/v1/sync/changes?cursor=0&scopeHash=stale_role_hash");
         Assert.True(scopeChange.GetProperty("fullResyncRequired").GetBoolean());

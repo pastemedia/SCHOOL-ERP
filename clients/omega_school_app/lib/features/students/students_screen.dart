@@ -96,7 +96,9 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     String from = '';
     if (!await editWorkflow(context, 'Promote students', Icons.school_outlined, [
       recordChoice('Current section', _sections, _sectionName, (v) => from = v),
-    ], action: 'Load class') || !mounted) return;
+    ], action: 'Load class') || !mounted) {
+      return;
+    }
     final source = _sections.firstWhere((s) => s['id'] == from);
     final year = _years.firstWhere((y) => y['id'] == source['academicYearId']);
     final later = _years.where((y) => y['isArchived'] != true &&
@@ -146,7 +148,9 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
         const Text('This closes current enrolments immediately and preserves their history.'),
         for (final student in roster.where((s) => selected.contains(s.id)))
           Text('${student.admissionNumber} • ${student.fullName}'),
-      ], action: 'Promote') || !mounted) return;
+      ], action: 'Promote') || !mounted) {
+        return;
+      }
       final result = await client.promoteEnrolments({
         'fromAcademicYearId': source['academicYearId'], 'fromSectionId': from,
         'toAcademicYearId': target['academicYearId'], 'toGradeLevelId': target['gradeLevelId'],

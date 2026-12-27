@@ -235,7 +235,19 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
                 isOffline: session.isOffline,
                 pendingCommands: session.pendingSyncCount,
                 lastSyncLabel: session.lastSyncLabel,
-                onSyncPressed: () => ref.read(appSessionProvider.notifier).runLiveSync(),
+                onSyncPressed: () async {
+                  try {
+                    final result = await ref.read(appSessionProvider.notifier).runLiveSync();
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+                      '${result.accepted} accepted • ${ref.read(appSessionProvider).conflictSyncCount} need review on the dashboard')));
+                  } catch (_) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Sync interrupted. Check your connection and retry.')));
+                    }
+                  }
+                },
               ),
               actions: [
                 if (MediaQuery.sizeOf(context).width >= 960)

@@ -200,8 +200,8 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     await vault.write('access_token', tokens.accessToken);
     await vault.write('refresh_token', tokens.refreshToken);
 
-    await cache.loadFromPersistence();
     final me = await c.getMe();
+    await cache.openFor(me['schoolId']?.toString() ?? tokens.schoolId ?? '', me['userId']?.toString() ?? tokens.userId ?? '');
     final roles = (me['roles'] as List<dynamic>? ?? tokens.roles).map((e) => e.toString()).toList();
     state = state.copyWith(
       isPaired: true,
@@ -253,6 +253,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     await vault.write('access_token', tokens.accessToken);
     await vault.write('refresh_token', tokens.refreshToken);
 
+    await cache.openFor(tokens.schoolId ?? '', tokens.userId ?? '');
     state = state.copyWith(
       isPaired: true,
       isAuthenticated: true,
@@ -270,28 +271,37 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
 
   Future<void> enqueueOfflineAttendanceDraft(Map<String, dynamic> payload, {int baseVersion = 0}) async {
     cache.enqueue(PendingSyncCommand(commandType: 'AttendanceBatch', baseVersion: baseVersion, payload: payload));
-    await cache.saveToPersistence();
+    if (!state.isDemoMode) await cache.saveToPersistence();
     state = state.copyWith(
       pendingSyncCount: cache.pendingCount,
       conflictSyncCount: cache.conflictCount,
     );
   }
 
-  Future<SyncRunResult> runLiveSync() async {
-    if (state.isDemoMode || client == null || state.isOffline) {
-      return const SyncRunResult();
-    }
+  Future<SyncRunResult>? _running;
+
+  Future<SyncRunResult> runLiveSync() =>
+      _running ??= _sync().whenComplete(() => _running = null);
+
+  Future<void> removeReviewedDraft(String id) async {
+    cache.markAccepted(id);
+    if (!state.isDemoMode) await cache.saveToPersistence();
+    state = state.copyWith(pendingSyncCount: cache.pendingCount, conflictSyncCount: cache.conflictCount);
+  }
+
+  Future<SyncRunResult> _sync() async {
+    if (state.isDemoMode || client == null || state.isOffline) return const SyncRunResult();
     final engine = SyncEngine(cache: cache, api: client!);
     final devId = state.deviceId.isNotEmpty ? state.deviceId : '00000000-0000-0000-0000-000000000001';
-    final res = await engine.runSync(devId);
-    await cache.saveToPersistence();
-    final now = DateTime.now();
-    state = state.copyWith(
-      pendingSyncCount: cache.pendingCount,
-      conflictSyncCount: cache.conflictCount,
-      lastSyncLabel: '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}',
-    );
-    return res;
+    try {
+      final res = await engine.runSync(devId);
+      await cache.saveToPersistence();
+      final now = DateTime.now();
+      state = state.copyWith(lastSyncLabel: '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}');
+      return res;
+    } finally {
+      state = state.copyWith(pendingSyncCount: cache.pendingCount, conflictSyncCount: cache.conflictCount);
+    }
   }
 
   Future<void> tryRestoreSession() async {
@@ -310,7 +320,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     c.setTokens(accessToken, refreshToken);
     try {
       final me = await c.getMe();
-      await cache.loadFromPersistence();
+      await cache.openFor(me['schoolId']?.toString() ?? '', me['userId']?.toString() ?? '');
       client = c;
       final roles = (me['roles'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
       state = state.copyWith(
@@ -336,6 +346,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
   Future<void> logout() async {
+    try { await _running; } catch (_) { /* Explicit logout still clears the device. */ }
     try {
       await client?.logout();
     } catch (_) {}

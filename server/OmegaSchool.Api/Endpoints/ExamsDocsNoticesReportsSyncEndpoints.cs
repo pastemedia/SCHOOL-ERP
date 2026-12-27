@@ -924,7 +924,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                 .ToList();
 
             var nextCursor = entries.Count > 0 ? entries.Max(e => e.SequenceId) : cursor;
-            return Results.Ok(new { fullResyncRequired = false, scopeHash = currentScopeHash, cursor = nextCursor, changes = filtered });
+            return Results.Ok(new { fullResyncRequired = false, scopeHash = currentScopeHash, cursor = nextCursor, hasMore = entries.Count == 500, changes = filtered });
         });
 
         api.MapPost("/sync/commands", async (SyncCommandsRequest req, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IChangeFeedWriter feed) =>
@@ -932,27 +932,46 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             authz.EnsureNotAuditorWrite();
             var results = new List<object>();
 
-            foreach (var cmd in req.Commands.Take(100))
+            if (req.Commands is not { Length: > 0 and <= 100 } ||
+                req.Commands.Select(c => c.ClientCommandId).Distinct().Count() != req.Commands.Length)
+                throw DomainException.Validation("Send 1 to 100 distinct commands.");
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            await EnrolmentGuard.LockAsync(db, current.SchoolId);
+            var commandIds = req.Commands.Select(c => c.ClientCommandId).ToArray();
+            var processed = await db.ProcessedSyncCommands.AsNoTracking().Where(p =>
+                p.SchoolId == current.SchoolId && commandIds.Contains(p.ClientCommandId)).ToDictionaryAsync(p => p.ClientCommandId);
+            foreach (var cmd in req.Commands)
             {
-                var already = await db.ProcessedSyncCommands.AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.SchoolId == current.SchoolId && p.ClientCommandId == cmd.ClientCommandId);
-                if (already is not null)
+                if (processed.TryGetValue(cmd.ClientCommandId, out var already))
                 {
-                    results.Add(new { clientCommandId = cmd.ClientCommandId, status = "DuplicateAccepted", cachedResponse = already.ResponseJson });
+                    if (already.UserId != current.UserId || already.DeviceId != req.DeviceId || already.CommandType != cmd.CommandType)
+                        throw DomainException.Forbidden();
+                    results.Add(new { clientCommandId = cmd.ClientCommandId,
+                        status = already.Status == "Accepted" ? "DuplicateAccepted" : already.Status,
+                        cachedResponse = already.ResponseJson });
                     continue;
                 }
 
                 if (cmd.CommandType == "AttendanceBatch")
                 {
-                    var sectionId = cmd.Payload.GetProperty("sectionId").GetGuid();
+                    AttendanceBatchRequest? batch;
+                    try { batch = cmd.Payload.Deserialize<AttendanceBatchRequest>(JsonSerializerOptions.Web); }
+                    catch (JsonException) { batch = null; }
+                    if (batch is null || batch.SectionId == Guid.Empty || batch.SessionDate == default)
+                    {
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Rejected", reason = "InvalidAttendance" });
+                        continue;
+                    }
+                    var sectionId = batch.SectionId;
                     await authz.EnsureCanAccessSectionAsync(sectionId, requireWrite: true);
-                    var sessionDate = DateOnly.Parse(cmd.Payload.GetProperty("sessionDate").GetString()!);
-                    var academicYearId = cmd.Payload.GetProperty("academicYearId").GetGuid();
-                    var sessionSlot = cmd.Payload.TryGetProperty("sessionSlot", out var slotProp)
-                        && slotProp.ValueKind == JsonValueKind.String
-                        && !string.IsNullOrWhiteSpace(slotProp.GetString())
-                        ? slotProp.GetString()!.Trim()
-                        : "Morning";
+                    if (!await EnrolmentGuard.ValidRosterAsync(db, current.SchoolId, batch))
+                    {
+                        results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Rejected", reason = "RosterMismatch" });
+                        continue;
+                    }
+                    var sessionDate = batch.SessionDate;
+                    var academicYearId = batch.AcademicYearId;
+                    var sessionSlot = string.IsNullOrWhiteSpace(batch.SessionSlot) ? "Morning" : batch.SessionSlot.Trim();
 
                     var session = await db.AttendanceSessions.Include(s => s.Records)
                         .FirstOrDefaultAsync(s => s.SchoolId == current.SchoolId && s.SectionId == sectionId && s.SessionDate == sessionDate && s.SessionSlot == sessionSlot);
@@ -974,7 +993,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         continue;
                     }
 
-                    if (session is not null && cmd.BaseVersion > 0 && session.RowVersion != cmd.BaseVersion)
+                    if (session is not null && session.RowVersion != cmd.BaseVersion)
                     {
                         var conflictResp = JsonSerializer.Serialize(new { reason = "VersionConflict", serverVersion = session.RowVersion });
                         results.Add(new { clientCommandId = cmd.ClientCommandId, status = "Conflict", serverVersion = session.RowVersion });
@@ -1008,31 +1027,31 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
                         db.AttendanceSessions.Add(session);
                     }
 
-                    if (cmd.Payload.TryGetProperty("items", out var items))
+                    session.SubmittedByUserId = current.UserId;
+                    session.SubmittedAtUtc = DateTimeOffset.UtcNow;
+                    session.UpdatedBy = current.UserId;
+                    foreach (var item in batch.Items)
                     {
-                        foreach (var it in items.EnumerateArray())
+                        var enrolId = item.EnrolmentId;
+                        var studentId = item.StudentId;
+                        var status = item.Status;
+                        var rec = session.Records.FirstOrDefault(r => r.EnrolmentId == enrolId);
+                        if (rec is null)
                         {
-                            var enrolId = it.GetProperty("enrolmentId").GetGuid();
-                            var studentId = it.GetProperty("studentId").GetGuid();
-                            var status = (AttendanceStatus)it.GetProperty("status").GetInt32();
-                            var rec = session.Records.FirstOrDefault(r => r.EnrolmentId == enrolId);
-                            if (rec is null)
+                            session.Records.Add(new AttendanceRecord
                             {
-                                session.Records.Add(new AttendanceRecord
-                                {
-                                    SchoolId = current.SchoolId,
-                                    AttendanceSessionId = session.Id,
-                                    EnrolmentId = enrolId,
-                                    StudentId = studentId,
-                                    Status = status,
-                                    CreatedBy = current.UserId,
-                                    UpdatedBy = current.UserId
-                                });
-                            }
-                            else
-                            {
-                                rec.Status = status;
-                            }
+                                SchoolId = current.SchoolId,
+                                AttendanceSessionId = session.Id,
+                                EnrolmentId = enrolId,
+                                StudentId = studentId,
+                                Status = status,
+                                CreatedBy = current.UserId,
+                                UpdatedBy = current.UserId
+                            });
+                        }
+                        else
+                        {
+                            rec.Status = status;
                         }
                     }
 
@@ -1060,6 +1079,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             }
 
             await db.SaveChangesAsync();
+            await transaction.CommitAsync();
             return Results.Ok(new { results });
         });
 
