@@ -81,6 +81,9 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
             using var blocked = await remote.PostAsJsonAsync("/api/v1/" + route, new { });
             Assert.Equal(HttpStatusCode.NotFound, blocked.StatusCode);
         }
+        var readiness = await remote.GetStringAsync("/api/v1/health/ready");
+        Assert.Contains("\"remote\":true", readiness);
+        Assert.DoesNotContain("lastBackup", readiness);
         using var health = await remote.GetAsync("/api/v1/health/live");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
         Assert.True(health.Headers.CacheControl?.NoStore == true);

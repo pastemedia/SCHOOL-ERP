@@ -3,7 +3,7 @@
 ; Build on Windows:
 ;   ISCC.exe deployment\installer\OmegaSchoolERP.iss
 #define MyAppName "Omega School ERP"
-#define MyAppVersion "1.7.0"
+#define MyAppVersion "1.8.0"
 #define MyAppPublisher "Omega"
 #define MyAppExeName "omega_school_app.exe"
 
@@ -42,6 +42,7 @@ Source: "staged\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "staged\client\*"; DestDir: "{app}\client"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: client
 Source: "staged\api\*"; DestDir: "{app}\api"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\worker\*"; DestDir: "{app}\worker"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
+Source: "scripts\Connect-SchoolTunnel.ps1"; DestDir: "{app}\helper"; Flags: ignoreversion; Components: server
 Source: "staged\helper\*"; DestDir: "{app}\helper"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\manager\*"; DestDir: "{app}\manager"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server
 Source: "staged\updater\*"; DestDir: "{app}\updater"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: server

@@ -62,7 +62,7 @@ public static class AuthAndPairingEndpoints
         {
             var canConnect = await db.Database.CanConnectAsync();
             if (requestContext.Items.ContainsKey("RemoteSchoolRequest"))
-                return Results.Json(new { status = canConnect ? "ready" : "unhealthy" }, statusCode: canConnect ? 200 : 503);
+                return Results.Json(new { status = canConnect ? "ready" : "unhealthy", remote = true }, statusCode: canConnect ? 200 : 503);
             var lastBackup = canConnect
                 ? await db.BackupRuns.OrderByDescending(b => b.CompletedAtUtc).Select(b => new { b.CompletedAtUtc, b.IsVerified, b.Status }).FirstOrDefaultAsync()
                 : null;

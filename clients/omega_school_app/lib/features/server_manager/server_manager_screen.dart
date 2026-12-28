@@ -113,6 +113,9 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => RemoteAccessWizard(
         initialHost: saved,
+        localAdmin: !session.isDemoMode && session.isAuthenticated &&
+            session.serverEndpoint == 'https://127.0.0.1:54800' &&
+            session.hasAnyRole(['SchoolAdmin', 'Principal']),
         verified: (host) { vault.write(key, host); },
         issue: (address) async {
           if (api == null || session.isDemoMode || !mounted ||

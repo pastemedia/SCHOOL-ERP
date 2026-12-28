@@ -1,5 +1,7 @@
 # Run only on disposable Windows CI machines. No school is bootstrapped.
 $ErrorActionPreference = 'Stop'
+& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy RemoteSigned -File "$PSScriptRoot\test-school-tunnel.ps1"
+if ($LASTEXITCODE -ne 0) { throw "Cloudflare automation checks failed" }
 $root = Resolve-Path "$PSScriptRoot\..\staged"
 $data = Join-Path $env:RUNNER_TEMP "omega-test-$([guid]::NewGuid())"
 $helper = Join-Path $root 'helper\OmegaSchool.InstallerHelper.exe'

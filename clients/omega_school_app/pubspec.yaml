@@ -1,7 +1,7 @@
 name: omega_school_app
 description: Cross-platform adaptive client for Omega School ERP (Windows, Android, iOS, Web)
 publish_to: none
-version: 1.7.0+9
+version: 1.8.0+10
 
 environment:
   sdk: ">=3.4.0 <4.0.0"

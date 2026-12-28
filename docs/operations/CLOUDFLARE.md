@@ -1,0 +1,17 @@
+# Remote school access (1.8)
+
+Automatic setup runs on the installed Windows school server. Back up and update the server and clients together. Use an active Cloudflare DNS zone, a new subdomain and a short-lived API token. Domain fees, Cloudflare usage limits and school privacy rules still apply. This publishes a login endpoint on the internet. Decide whether your school permits public access before continuing.
+
+1. Complete school bootstrap locally. Enable MFA for administrators. Sign in at https://127.0.0.1:54800 as a SchoolAdmin or Principal. In Server Manager open Health & Pairing → Cloudflare setup.
+2. Enter an unused name such as erp.school.org. Select **Create Cloudflare API token**. Grant Account Cloudflare Tunnel Edit for the school account and Zone Read plus DNS Edit for the school zone. The token must be able to read tunnel state and DNS records. Use an expiry. Keep it out of chat, screenshots and support logs.
+3. Review the publication notice and choose **Install, configure DNS and test**. Approve Windows elevation. Paste the token only into the hidden Windows prompt. The setup uses a pinned Windows x64 connector download and creates an automatic Cloudflared service. It keeps the connector credential in the administrator and SYSTEM restricted helper directory. The management token is used in memory only. Clear clipboard history and revoke the management token after setup.
+4. The wizard checks HTTPS from the school PC through the published hostname. It compares the local certificate fingerprint and checks database readiness and forwarding safeguards. If DNS or certificate provisioning takes longer, use **Retry remote test**. Sign back in and choose **Test an existing tunnel** to run the checks again. A failed test can leave a live route. Remove the proxied DNS record immediately if the destination is unexpected.
+5. Pair each device privately with a new code. Use mobile data to test one staff, one student and one guardian account. Confirm each account can access only authorized records. This off-network test is separate from the automated probe.
+
+## Recovery and removal
+
+* Setup refuses a conflicting DNS record, an unrelated Windows Cloudflared service or a tunnel owned by another installation. Use the manual wizard for shared infrastructure. Review any existing records or services with the school administrator.
+* For retry, keep the same hostname and installation. A partial setup may leave a tunnel, connector or DNS record. The local school.json identifies the tunnel for retries. If it is missing, review the account before creating anything else.
+* For origin errors check the school service, TLS certificate and cloudflare-origin.pem in ProgramData/Omega/SchoolERP/config. The service must have outbound access to Cloudflare (port 7844) and HTTPS. Do not open inbound ports or disable TLS verification.
+* To shut down access remove the exact published DNS record and tunnel route first. Stop the dedicated Cloudflared service, revoke the connector credential and delete the dedicated tunnel in Cloudflare. Have Windows IT remove only the service and protected connector folder created by this installation. Uninstalling the ERP alone does not remove Cloudflare resources.
+* The connector is pinned to release 2026.12.2. Review Cloudflare security advisories and coordinate updates with school IT. The wizard will refuse an unexpected binary hash.
