@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +28,7 @@ void main() {
       'Network failure preserves the refresh token, recovery rotates it, revocation clears it',
       () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final loopback = 'http://127.0.0.1:${server.port}';
     addTearDown(() => server.close(force: true));
     var phase = 'outage';
     server.listen((r) async {
@@ -54,11 +56,14 @@ void main() {
       await r.response.close();
     });
     final vault = SecureVault(useMemoryOnly: true);
-    final session =
-        AppSessionNotifier(cache: LocalOfflineCache(), vault: vault);
+    final session = AppSessionNotifier(
+        transportFactory: () => Dio(BaseOptions(baseUrl: loopback)),
+        cache: LocalOfflineCache(),
+        vault: vault);
     addTearDown(session.dispose);
-    await vault.write('server_endpoint', 'http://127.0.0.1:${server.port}');
+    await vault.write('server_endpoint', 'https://erp.school.org');
     await vault.write('device_id', 'phone');
+    await vault.write('cert_pin', 'a' * 64);
     await vault.write('access_token', 'expired');
     await vault.write('refresh_token', 'original');
     await session.checkConnection(startup: true);
@@ -71,7 +76,8 @@ void main() {
     phase = 'revoked';
     await session.checkConnection();
     expect(session.state.isAuthenticated, isFalse);
-    expect(await vault.read('device_id'), isNull);
+    expect(await vault.read('device_id'), 'phone');
+    expect(await vault.read('access_token'), isNull);
     expect(await vault.read('refresh_token'), isNull);
   });
 }

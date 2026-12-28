@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -111,7 +112,8 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
 
-  AppSessionNotifier({required this.cache, required this.vault}) : super(const AppSessionState());
+  final Dio Function()? transportFactory;
+  AppSessionNotifier({required this.cache, required this.vault, this.transportFactory}) : super(const AppSessionState());
 
   void setLocale(Locale locale) {
     state = state.copyWith(locale: locale);
@@ -200,6 +202,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     final epoch = _epoch;
     return OmegaApiClient(
         baseUrl: endpoint,
+        dio: transportFactory?.call(),
         certPinSha256: (certPin ?? '').isEmpty ? installedPin(endpoint) : certPin,
         onTokensRefreshed: (tokens) async {
           if (epoch != _epoch) return;
@@ -406,7 +409,6 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     final revoked = rejection.code == 'DEVICE_REVOKED';
     if (revoked) {
       await logout(contactServer: false);
-      await forgetSchool(endpoint);
       return;
     }
     // A rejected legacy session requires sign-in, not removal of school pairing or drafts.
@@ -483,7 +485,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     final schools = await vault.read(_profilesKey);
     await vault.clearAll();
     if (schools != null) await vault.write(_profilesKey, schools);
-    if (contactServer && state.deviceId.isNotEmpty && state.certPinSha256.isNotEmpty) {
+    if (state.deviceId.isNotEmpty && state.certPinSha256.isNotEmpty) {
       await vault.write('server_endpoint',state.serverEndpoint);
       await vault.write('device_id',state.deviceId);
       await vault.write('cert_pin',state.certPinSha256);

@@ -31,3 +31,7 @@ Update the school server and client together. Pair each remote device once and s
 The app keeps the school and credentials in platform-protected storage. On startup it checks the school before showing records. A temporary outage can leave the sign-in screen visible. Leave the app open for automatic retry or reopen it after reconnecting. Manual sign-out clears local account data but retains school pairing. Use Forget School on a shared device. Account suspension, account expiry and token reuse protection still apply.
 
 In Server Manager, revoke a lost device under Health & Pairing. The server rejects its next authenticated API request even with an unexpired access token. The app checks on resume and each minute in the foreground. An offline device cannot receive revocation until it reconnects. The app clears local account data, including unsynced drafts, after confirmed device revocation. Protect the device with a screen lock.
+
+### Restore a recovered device
+
+In Server Manager → Health & Pairing → Paired Devices, verify the device and choose Restore. Only a school administrator or principal can restore a device registered to their school. The action is audited. The user must sign in again, including MFA if required. Previous access and refresh tokens stay invalid. Updated apps retain the pairing after revocation. If an older client removed it, or someone used Forget School or cleared app data, issue a new QR code. Restoration cannot recover deleted local drafts.

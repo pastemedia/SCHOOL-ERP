@@ -160,24 +160,35 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     }
   }
 
-  Future<void> _revokeDevice(String id, String name) async {
+  Future<void> _changeDevice(String id, String name, {bool restore = false}) async {
     final ok = await confirmDestructiveDialog(
       context,
-      title: 'Revoke Paired Device',
-      message: 'Revoke "$name"? It will be signed out and its cached data purged on next reconnect.',
-      confirmLabel: 'Revoke',
+      title: restore ? 'Restore device access?' : 'Revoke Paired Device',
+      message: restore
+          ? 'Allow "$name" to sign in again? Previous sessions will stay signed out.'
+          : 'Revoke "$name"? It will be signed out and its cached data purged on next reconnect.',
+      confirmLabel: restore ? 'Restore' : 'Revoke',
     );
     if (!ok || !mounted) return;
     final notifier = ref.read(appSessionProvider.notifier);
     if (ref.read(appSessionProvider).isDemoMode || notifier.client == null) {
       setState(() {
-        _devices = _devices.map((d) => d['id'] == id ? {...d, 'isActive': false} : d).toList();
-        _statusMsg = 'Revoked $name (demo).';
+        _devices = _devices.map((d) => d['id'] == id ? {...d, 'isActive': restore, 'revokedAtUtc': null} : d).toList();
+        _statusMsg = restore ? 'Restored $name (demo).' : 'Revoked $name (demo).';
       });
       return;
     }
-    await notifier.client!.revokePairedDevice(id);
-    await _load();
+    try {
+      if (restore) {
+        await notifier.client!.restorePairedDevice(id);
+      } else {
+        await notifier.client!.revokePairedDevice(id);
+      }
+      if (mounted) await _load();
+    } catch (_) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to update access. Refresh and try again.')));
+    }
   }
 
   Future<void> _enrollMfa() async {
@@ -421,9 +432,12 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                     title: Text('${d['deviceName']} (${d['platform']})'),
                     subtitle: Text(d['isActive'] == false || d['revokedAtUtc'] != null ? 'Revoked' : 'Active'),
                     trailing: d['isActive'] == false || d['revokedAtUtc'] != null
-                        ? null
+                        ? TextButton(
+                            onPressed: () => _changeDevice(d['id'].toString(), d['deviceName'].toString(), restore: true),
+                            child: const Text('Restore'),
+                          )
                         : TextButton(
-                            onPressed: () => _revokeDevice(d['id'].toString(), d['deviceName'].toString()),
+                            onPressed: () => _changeDevice(d['id'].toString(), d['deviceName'].toString()),
                             child: const Text('Revoke', style: TextStyle(color: OmegaTheme.dangerRed)),
                           ),
                   )),

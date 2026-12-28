@@ -102,11 +102,15 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var raw = principal.FindFirst("device_id")?.Value;
                 if (raw == null) return;
                 var db = context.HttpContext.RequestServices.GetRequiredService<OmegaSchoolDbContext>();
-                if (!Guid.TryParse(raw, out var device) ||
+                if (!Guid.TryParse(principal.FindFirst("session_family")?.Value, out var family) ||
+                    !Guid.TryParse(raw, out var device) ||
                     !Guid.TryParse(principal.FindFirst("school_id")?.Value, out var school) ||
                     !Guid.TryParse(principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var user) ||
                     !await db.PairedDevices.AsNoTracking().AnyAsync(d =>
                         d.Id == device && d.SchoolId == school && d.RevokedAtUtc == null &&
+                        db.RefreshSessions.Any(s => s.FamilyId == family && s.DeviceId == device &&
+                            s.UserId == user && s.SchoolId == school && s.RevokedAtUtc == null &&
+                            s.ExpiresAtUtc > DateTimeOffset.UtcNow) &&
                         db.Users.Any(u => u.Id == user && u.SchoolId == school && u.IsActive &&
                             (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow)),
                         context.HttpContext.RequestAborted))

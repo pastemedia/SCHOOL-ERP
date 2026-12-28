@@ -295,6 +295,22 @@ public sealed class SecurityHardeningIntegrationTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.Unauthorized, revokedLogin.StatusCode);
 
+        var restore = await _client.PostAsync($"/api/v1/pairing/devices/{deviceId}/restore", null);
+        Assert.Equal(HttpStatusCode.OK, restore.StatusCode);
+        SetBearer(deviceAccess);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/v1/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.PostAsJsonAsync("/api/v1/auth/refresh",
+            new { refreshToken = devRefresh })).StatusCode);
+        var fresh = await _client.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            userNameOrEmail = "secadmin@omega.test", password = "Password123",
+            totpCode = ComputeTotp(secretBase32), deviceId
+        });
+        Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
+        SetBearer((await fresh.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/me")).StatusCode);
+        SetBearer(rotJson.GetProperty("accessToken").GetString()!);
+
         // 5. Malicious file upload blocking & valid SHA-256 verification
         using (var exeForm = BuildUploadContent("dropper.exe", "application/octet-stream", Encoding.ASCII.GetBytes("MZ\x90\x00fake")))
         {

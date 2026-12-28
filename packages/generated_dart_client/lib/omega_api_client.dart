@@ -462,6 +462,10 @@ class OmegaApiClient {
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 
+  Future<void> restorePairedDevice(String id) => _guard(() async {
+        await _dio.post('/api/v1/pairing/devices/$id/restore');
+      });
+
   Future<void> revokePairedDevice(String id) => _guard(() async {
         await _dio.post('/api/v1/pairing/devices/$id/revoke');
       });

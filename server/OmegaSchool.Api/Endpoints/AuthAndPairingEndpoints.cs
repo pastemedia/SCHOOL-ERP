@@ -325,7 +325,7 @@ public static class AuthAndPairingEndpoints
                 var dev = await db.PairedDevices.FirstOrDefaultAsync(d => d.Id == req.DeviceId && d.SchoolId == user.SchoolId);
                 if (dev is null || !dev.IsActive)
                 {
-                    return Results.Json(new { code = "DEVICE_REVOKED", message = "Device has been revoked. Please re-pair." }, statusCode: 401);
+                    return Results.Json(new { code = "DEVICE_REVOKED", message = "Device access revoked. Ask your school administrator to restore access." }, statusCode: 401);
                 }
                 dev.UserId = user.Id;
                 dev.LastSeenAtUtc = DateTimeOffset.UtcNow;
@@ -334,12 +334,14 @@ public static class AuthAndPairingEndpoints
             user.LastLoginAtUtc = DateTimeOffset.UtcNow;
             await userManager.UpdateAsync(user);
 
-            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, req.DeviceId);
+            var family = Guid.CreateVersion7();
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, req.DeviceId, familyId: family);
             var rawRefresh = CryptoHelpers.GenerateSecureToken(48);
             db.RefreshSessions.Add(new RefreshSession
             {
                 SchoolId = user.SchoolId,
                 UserId = user.Id,
+                FamilyId = family,
                 DeviceId = req.DeviceId,
                 TokenHash = CryptoHelpers.Sha256Hex(rawRefresh),
                 ExpiresAtUtc = req.DeviceId.HasValue ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddDays(14),
@@ -423,7 +425,7 @@ public static class AuthAndPairingEndpoints
             await db.SaveChangesAsync();
 
             var roles = await userManager.GetRolesAsync(user);
-            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, session.DeviceId);
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, session.DeviceId, familyId: session.FamilyId);
             return Results.Ok(new
             {
                 accessToken,
@@ -846,6 +848,25 @@ public static class AuthAndPairingEndpoints
                 certPinSha256 = token.CertPinSha256
             });
         }).AllowAnonymous().RequireRateLimiting("pairing");
+
+        api.MapPost("/pairing/devices/{id:guid}/restore", async (
+            Guid id, ICurrentUserContext current, OmegaSchoolDbContext db, IAuditService audit) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal))
+                throw DomainException.Forbidden();
+
+            var device = await db.PairedDevices.SingleOrDefaultAsync(d =>
+                d.Id == id && d.SchoolId == current.SchoolId)
+                ?? throw DomainException.NotFound("PairedDevice", id);
+            if (!device.IsActive)
+            {
+                device.RevokedAtUtc = null;
+                device.RevokedReason = null;
+                await db.SaveChangesAsync();
+                await audit.RecordAsync("DeviceRestored", "PairedDevice", id.ToString());
+            }
+            return Results.Ok(new { restored = true, deviceId = id });
+        }).RequireAuthorization();
 
         // Revoke paired device
         api.MapPost("/pairing/devices/{id:guid}/revoke", async (

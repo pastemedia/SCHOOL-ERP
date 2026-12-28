@@ -127,7 +127,7 @@ public sealed class JwtTokenService
         string userName,
         IEnumerable<string> roles,
         Guid? deviceId = null,
-        int lifetimeMinutes = 30)
+        int lifetimeMinutes = 30, Guid? familyId = null)
     {
         var now = DateTimeOffset.UtcNow;
         var expires = now.AddMinutes(lifetimeMinutes);
@@ -142,6 +142,7 @@ public sealed class JwtTokenService
 
         if (deviceId is not null)
         {
+            if (familyId.HasValue) claims.Add(new Claim("session_family", familyId.Value.ToString()));
             claims.Add(new Claim("device_id", deviceId.Value.ToString()));
         }
 
