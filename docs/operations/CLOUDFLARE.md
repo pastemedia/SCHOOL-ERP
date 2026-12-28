@@ -35,3 +35,9 @@ In Server Manager, revoke a lost device under Health & Pairing. The server rejec
 ### Restore a recovered device
 
 In Server Manager → Health & Pairing → Paired Devices, verify the device and choose Restore. Only a school administrator or principal can restore a device registered to their school. The action is audited. The user must sign in again, including MFA if required. Previous access and refresh tokens stay invalid. Updated apps retain the pairing after revocation. If an older client removed it, or someone used Forget School or cleared app data, issue a new QR code. Restoration cannot recover deleted local drafts.
+
+### Camera and restart checks
+
+Choose Pair QR → Scan school QR. On Windows, allow desktop camera access in Windows Privacy settings, center the QR and choose Read QR code. On Android, grant camera permission and hold the code in view. Verify the displayed HTTPS address before approving. Open QR image remains available if a camera is unavailable.
+
+The Device access workflow uses a disposable, synthetic school on a temporary Quick Tunnel. It exercises the app session code after an Android emulator reboot and a full Windows process restart. No production database, pairing codes or school credentials are used. For hardware acceptance, pair a test account on each device using a fresh QR per device, reboot and unlock, switch to an external network and check that the same school opens without a password. Revoke, verify the next request fails, then restore and require fresh sign-in.

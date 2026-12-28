@@ -1,3 +1,4 @@
+import 'webcam_stub.dart' if (dart.library.io) 'webcam.dart';
 import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -8,7 +9,7 @@ import '../../core/network/lan_discovery.dart';
 
 bool get supportsPairCamera =>
     !kIsWeb &&
-    [TargetPlatform.android, TargetPlatform.iOS]
+    [TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows]
         .contains(defaultTargetPlatform);
 
 QrPairingPayload validateSchoolCode(String raw) {
@@ -120,6 +121,13 @@ class _PairCameraState extends State<PairCamera> {
       }
       return;
     }
+    try {
+      validateSchoolCode(codes.single.rawValue!.trim());
+    } on FormatException {
+      const hint = 'Invalid or expired school QR. Try a new code.';
+      if (error != hint) setState(() => error = hint);
+      return;
+    }
     done = true;
     Navigator.pop(context, codes.single.rawValue);
   }
@@ -128,24 +136,34 @@ class _PairCameraState extends State<PairCamera> {
   Widget build(BuildContext context) => Scaffold(
       appBar: AppBar(title: const Text('Scan school QR')),
       body: SafeArea(
-          child: Column(children: [
-        Expanded(
-            child: MobileScanner(
-                onDetect: detect,
-                errorBuilder: (context, e) => Center(
-                    child: Padding(
-                        padding: const EdgeInsets.all(24),
-                        child:
-                            Column(mainAxisSize: MainAxisSize.min, children: [
-                          const Text(
-                              'Camera unavailable. Allow camera access in settings or open a QR image instead.'),
-                          OutlinedButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text('Back to pairing'))
-                        ]))))),
-        Padding(
-            padding: const EdgeInsets.all(18),
-            child: Text(error ??
-                'Center the one-time QR from your school. You will confirm the address before connecting.'))
-      ])));
+          child: defaultTargetPlatform == TargetPlatform.windows
+              ? SchoolWebcam(decode: (bytes) async {
+                  final code =
+                      await decodeSchoolImage(Uint8List.fromList(bytes));
+                  validateSchoolCode(code);
+                  return code;
+                })
+              : Column(children: [
+                  Expanded(
+                      child: MobileScanner(
+                          onDetect: detect,
+                          errorBuilder: (context, e) => Center(
+                              child: Padding(
+                                  padding: const EdgeInsets.all(24),
+                                  child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Text(
+                                            'Camera unavailable. Allow camera access in settings or open a QR image instead.'),
+                                        OutlinedButton(
+                                            onPressed: () =>
+                                                Navigator.pop(context),
+                                            child:
+                                                const Text('Back to pairing'))
+                                      ]))))),
+                  Padding(
+                      padding: const EdgeInsets.all(18),
+                      child: Text(error ??
+                          'Center the one-time QR from your school. You will confirm the address before connecting.'))
+                ])));
 }

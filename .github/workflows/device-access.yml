@@ -39,4 +39,10 @@ jobs:
           api-level: 34
           arch: x86_64
           working-directory: clients/omega_school_app
-          script: flutter test integration_test/access_test.dart -d emulator-5554 --dart-define=DISPOSABLE_DEVICE=true
+          script: |
+            flutter test integration_test/access_test.dart -d emulator-5554 --dart-define=DISPOSABLE_DEVICE=true
+            python3 tool/tunnel_probe.py
+      - name: Check Windows process restart via Cloudflare
+        if: runner.os == 'Windows'
+        working-directory: clients/omega_school_app
+        run: python tool/tunnel_probe.py
