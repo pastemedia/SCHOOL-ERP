@@ -1,0 +1,12 @@
+{
+  "state": "Manipur",
+  "approval": "",
+  "from": "YYYY-MM",
+  "through": "YYYY-MM",
+  "rules": [
+    {"name": "EPF", "kind": "percentage", "rate": "", "ceiling": "", "round": "nearest"},
+    {"name": "ESI", "kind": "percentage", "rate": "", "ceiling": null, "round": "up"},
+    {"name": "PT", "kind": "slabs", "bands": [["0", ""]]},
+    {"name": "TDS", "kind": "approved"}
+  ]
+}

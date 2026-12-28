@@ -30,6 +30,10 @@ def prepare(source, output):
         if ref in resources:
             raise ValueError("Duplicate resource")
         resources[ref] = node
+    tree = None
+    if org.find(".//{*}sequencing") is not None:
+        from sequencing import activity_tree
+        tree = activity_tree(org)
     activities = {}
     catalog = ET.Element("manifest")
     section = ET.SubElement(ET.SubElement(catalog, "organizations"), "organization")
@@ -46,16 +50,25 @@ def prepare(source, output):
                 or source not in file.parents or not file.is_file()
                 or not 1 <= len(title) <= 180 or len(activities) >= 100):
             raise ValueError("Check lesson title, package size and launch path.")
+        params = item.get("parameters", "").lstrip("?&")
+        if params:
+            query = "&".join(filter(None, [parsed.query, params]))
+            path = parsed._replace(query=query).geturl()
         key = hashlib.sha256(raw + str(len(activities)).encode()).hexdigest()[:24]
-        activities[key] = {"title": title, "path": "content/" + path}
+        activities[key] = {"title": title, "path": "content/" + path,
+                           "identifier": item.get("identifier"), "sequenced": tree is not None,
+                           "launch": item.findtext("{*}dataFromLMS", ""),
+                           "mastery": item.findtext("{*}masteryscore", "")}
         ET.SubElement(ET.SubElement(section, "item", identifierref=key), "title").text = title
         ET.SubElement(links, "resource", identifier=key, href="player.html#" + key)
     if not activities:
         raise ValueError("No launchable lessons found.")
     output.mkdir(parents=True)
     shutil.copytree(source, output / "content")
-    for name in ["player.html", "player.js", "runtime.js"]:
+    for name in ["player.html", "player.js", "runtime.js", "adapter.js", "scorm-again.min.js", "scorm-again.LICENSE"]:
         shutil.copyfile(Path(__file__).with_name(name), output / name)
+    if tree:
+        (output / "sequence.json").write_text(json.dumps(tree), encoding="utf-8")
     (output / "activities.json").write_text(json.dumps(activities), encoding="utf-8")
     ET.ElementTree(catalog).write(output / "imsmanifest.xml", encoding="utf-8")
     return len(activities)

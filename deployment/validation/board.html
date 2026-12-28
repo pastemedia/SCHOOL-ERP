@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel check · Omega School</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:clamp(12px,3vw,40px);max-width:1200px;background:#f0f6fa;color:#132f46;font:17px/1.45 system-ui}
+h1{letter-spacing:-.04em;margin:0;font-size:clamp(30px,4vw,48px)}
+section,header,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+header,footer{justify-content:space-between}label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+input,button,select{border:1px solid #8299ab;background:white;border-radius:10px;color:inherit;padding:10px 14px;font:inherit;min-height:48px;max-width:100%}
+button{cursor:pointer;font-weight:600}button.primary{background:#095b59;color:white;border-color:transparent}
+:focus-visible{outline:4px solid #de7418;outline-offset:3px}
+canvas{display:block;border-radius:16px;width:100%;height:clamp(240px,40vh,640px);touch-action:none;cursor:crosshair;background-color:#10283e;background-image:radial-gradient(#416582 1px,transparent 1px);background-size:22px 22px}
+output{display:block;margin:12px 0;font-variant-numeric:tabular-nums;font-weight:600;color:#095b59}
+#manual{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:12px}
+#manual label{background:white;border-radius:12px;padding:14px;justify-content:space-between}
+small{color:#476178}
+</style>
+<header><h1>Panel check</h1><small>Omega School · Local diagnostics</small></header>
+<form>
+<section>
+<label>Brand <select id="brand"><option>BenQ</option><option>MAXHUB</option><option>Teachmint</option><option>ATVI</option><option>Samsung</option></select></label>
+<label>Model and firmware <input id="model" required maxlength="80" pattern=".*\S.*" placeholder="Enter both versions"></label>
+</section>
+<p>Draw to each corner with a pen, then two fingers together. Check for gaps and stray marks. Enter the model before testing. Changing the device resets results. Resizing clears the ink. The report excludes drawings.</p>
+<canvas aria-label="Drawing surface for touch, pen and mouse testing"></canvas>
+<output id="metrics"></output>
+<footer><button type="button" id="reset">Reset readings</button><button type="button" id="expand">Full screen</button></footer>
+<h2>Classroom checks</h2>
+<p>Run each task in the ERP on this panel. Leave untested items open. Use synthetic data only.</p>
+<section id="manual"></section>
+<footer><small id="status" role="status"></small><button class="primary">Export report</button></footer>
+</form>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const tasks=["Stylus and palm rejection","Multi-touch and edge accuracy","Undo and redo by keyboard","Save and reopen after reboot","Cast to panel and blank screen","Reconnect after Wi-Fi loss","Revoke access and restore","Confirm audio and video sync"];
+for(const task of tasks){
+  const label=document.createElement("label");
+  label.textContent=task;
+  const select=document.createElement("select");
+  for(const result of ["Untested","Pass","Fail","Unsupported"])select.add(new Option(result));
+  label.append(select);
+  $("manual").append(label);
+}
+const canvas=document.querySelector("canvas"), ctx=canvas.getContext("2d"), points=new Map();
+let peak, inputs, cancelled;
+function refresh(){
+  $("metrics").textContent="Peak touches "+peak+" · Interrupted "+cancelled+" · Input "+(Array.from(inputs).join(", ")||"waiting");
+}
+function size(){
+  points.clear();
+  canvas.width=canvas.clientWidth*devicePixelRatio;
+  canvas.height=canvas.clientHeight*devicePixelRatio;
+  ctx.scale(devicePixelRatio,devicePixelRatio);
+  ctx.lineCap="round";
+}
+function reset(){
+  size();peak=0;cancelled=0;inputs=new Set();refresh();
+}
+window.addEventListener("resize",size);
+$("reset").onclick=reset;
+function newPanel(){
+  reset();
+  for(const field of document.querySelectorAll("#manual select"))field.selectedIndex=0;
+  $("status").textContent="";
+}
+$("brand").onchange=()=>{$("model").value="";newPanel();};
+$("model").onchange=newPanel;
+reset();
+function draw(e){
+  const rect=canvas.getBoundingClientRect();
+  const x=e.clientX-rect.left,y=e.clientY-rect.top;
+  const prev=points.get(e.pointerId);
+  if(!prev && e.type!=="pointerdown")return;
+  ctx.beginPath();
+  ctx.moveTo(prev?prev.x:x-.1,prev?prev.y:y);
+  ctx.lineTo(x,y);
+  ctx.strokeStyle=e.pointerType==="pen"?"#ffcf67":"#65eddb";
+  ctx.lineWidth=e.pointerType==="pen"?2+6*e.pressure:5;
+  ctx.stroke();
+  points.set(e.pointerId,{x,y,type:e.pointerType});
+}
+canvas.onpointerdown=e=>{
+  canvas.setPointerCapture(e.pointerId);
+  draw(e);inputs.add(e.pointerType);
+  peak=Math.max(peak,Array.from(points.values()).filter(p=>p.type==="touch").length);
+  refresh();
+};
+canvas.onpointermove=draw;
+canvas.onpointerup=canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+  if(points.delete(e.pointerId) && e.type==="pointercancel"){cancelled++;refresh();}
+};
+$("expand").onclick=async()=>{
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  }catch{$("status").textContent="Full screen unavailable. Use the panel controls.";}
+};
+document.onfullscreenchange=()=>{$("expand").textContent=document.fullscreenElement?"Exit full screen":"Full screen";};
+document.querySelector("form").onsubmit=e=>{
+  e.preventDefault();
+  const checks=Array.from(document.querySelectorAll("#manual select"),s=>s.value);
+  const report={time:new Date().toISOString(),brand:$("brand").value,model:$("model").value,
+    viewport:[innerWidth,innerHeight],pixelRatio:devicePixelRatio,peakTouches:peak,
+    inputs:Array.from(inputs),cancelled,operatorChecks:Object.fromEntries(tasks.map((t,i)=>[t,checks[i]]))};
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:"application/json"}));
+  link.download="panel-"+report.brand+".json";link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  $("status").textContent=checks.filter(c=>c==="Untested").length+" untested · Check downloads for the report.";
+};
+</script>
+</html>
