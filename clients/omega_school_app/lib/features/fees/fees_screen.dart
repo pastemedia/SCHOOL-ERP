@@ -107,6 +107,22 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   List<RecordMap> _refunds = [];
 
+  final _checking = <String>{};
+  Future<void> _checkPayment(String id) async {
+    if (_checking.contains(id)) return;
+    setState(() => _checking.add(id));
+    String message;
+    try {
+      final result = await ref.read(appSessionProvider.notifier).client!.verifyProviderPayment(id);
+      message = "${result['mode']} • ${result['matches'] == true ? 'Payment and refunds match' : 'Mismatch. Review Razorpay and the ledger.'} • ${result['checkedAtUtc']}";
+    } catch (_) {
+      message = 'Verification unavailable. Check school payment settings and connectivity.';
+    }
+    if (!mounted) return;
+    setState(() => _checking.remove(id));
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(message)));
+  }
+
   Future<void> _refund(RecordMap order, {bool confirm = false}) async {
     var reason = '';
     final available = parsePaise((order['refundableAmount'] ?? order['amount']).toString()) ?? 0;
@@ -1450,14 +1466,21 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                     style: TextStyle(fontSize: 12, color: Color(0xFF475569))),
                               )
                             else
-                              ..._onlineOrders.take(15).map((o) {
+                              ..._onlineOrders.map((o) {
                                 final isCaptured = o['status'] == 'Captured';
                                 return ModuleRecord(
                                   dense: true,
                                   leading: Icon(isCaptured ? Icons.check_circle_outline : Icons.pending_outlined,
                                       color: isCaptured ? OmegaTheme.secondaryTeal : OmegaTheme.primaryNavy),
                                   title: Text('${o['orderNumber']} • ${formatInr((o['amount'] as num?) ?? 0)}'),
-                                  subtitle: Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
+                                  subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children:[
+                                    Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
+                                    if (_isLive && o['provider']=='Razorpay' && (isCaptured || o['status']=='Refunded') &&
+                                        session.hasAnyRole(['SchoolAdmin','Principal','Accountant']))
+                                      TextButton.icon(icon:const Icon(Icons.verified_outlined),
+                                        label:Text(_checking.contains(o['id']) ? 'Checking…' : 'Verify with Razorpay'),
+                                        onPressed:_checking.contains(o['id']) ? null : () => _checkPayment(o['id'])),
+                                  ]),
                                   trailing: o['status'] == 'Refunded' ? const Text('Refunded') : isCaptured
                                       ? _isLive && session.hasAnyRole(['SchoolAdmin','Principal','Accountant','Cashier']) &&
                                           !_refunds.any((r) => r['paymentId'] == o['paymentId'] && (r['status'] == 0 || r['status'] == 'Pending'))

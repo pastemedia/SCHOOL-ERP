@@ -1522,6 +1522,11 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
+  Future<Map<String, dynamic>> verifyProviderPayment(String id) => _guard(() async {
+    final result = await _dio.post<Map<String, dynamic>>('/api/v1/fees/online-orders/$id/verify');
+    return result.data!;
+  });
+
   Future<List<Map<String, dynamic>>> getOnlinePaymentOrders({String? studentId, String? status}) => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/fees/online-orders', queryParameters: {
           if (studentId != null && studentId.isNotEmpty) 'studentId': studentId,

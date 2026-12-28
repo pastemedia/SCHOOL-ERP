@@ -2050,6 +2050,29 @@
         }
       }
     },
+    "/api/v1/fees/online-orders/{id}/verify": {
+      "post": {
+        "tags": [
+          "OmegaSchool.Api"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/v1/fees/online-orders/{id}/reconcile": {
       "post": {
         "tags": [

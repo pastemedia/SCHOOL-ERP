@@ -952,6 +952,17 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal("reconciled", goodWhJson.GetProperty("status").GetString());
         Assert.Equal(1500m, goodWhJson.GetProperty("amount").GetDecimal());
 
+        async Task<bool> VerifyProvider()
+        {
+            var id = order1Json.GetProperty("id").GetGuid();
+            var check = await _client.PostAsync($"/api/v1/fees/online-orders/{id}/verify", null);
+            check.EnsureSuccessStatusCode();
+            var result = await check.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Sandbox", result.GetProperty("mode").GetString());
+            return result.GetProperty("matches").GetBoolean();
+        }
+        Assert.True(await VerifyProvider());
+
         // Duplicate webhook replay must be idempotent
         using var replayWhReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
         {
@@ -987,6 +998,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
         SetBearer(adminToken);
 
+        Assert.False(await VerifyProvider());
         var partialOrders = await _client.GetFromJsonAsync<JsonElement[]>("/api/v1/fees/online-orders");
         var partialOrder = partialOrders!.Single(o => o.GetProperty("providerOrderId").GetString() == order1ProviderId);
         Assert.Equal(1000m, partialOrder.GetProperty("refundableAmount").GetDecimal());
@@ -1182,6 +1194,14 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get)
+            {
+                Assert.Equal("https://api.razorpay.com/v1/payments/pay_rzp_m12_001", request.RequestUri!.AbsoluteUri);
+                Assert.Equal("Basic", request.Headers.Authorization!.Scheme);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new {
+                    id = "pay_rzp_m12_001", order_id = "order_testverified", currency = "INR",
+                    amount = 150000, amount_refunded = 0, status = "captured", captured = true }) };
+            }
             Assert.Equal("https://api.razorpay.com/v1/orders", request.RequestUri!.AbsoluteUri);
             Assert.Equal("Basic", request.Headers.Authorization!.Scheme);
             var data = await request.Content!.ReadFromJsonAsync<JsonElement>(ct);

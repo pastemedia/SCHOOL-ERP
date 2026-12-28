@@ -80,3 +80,32 @@ jobs:
         with:
           name: omega-school-erp-windows-x64
           path: deployment/installer/Output/*
+
+  stage-offline:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: windows-build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: omega-school-erp-windows-x64
+          path: package
+      - name: Stage matching installer for offline signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target=$(gh release view self-1.14.0 -R "$GITHUB_REPOSITORY" --json targetCommitish,isDraft --jq 'select(.isDraft)|.targetCommitish' || true)
+          if [[ "$target" != "$GITHUB_SHA" ]]; then exit 0; fi
+          python3 - <<'PY'
+          import json, hashlib, pathlib
+          exe, = pathlib.Path('package').glob('*.exe')
+          entries = json.loads(pathlib.Path('package/checksums.json').read_text(encoding='utf-8-sig'))
+          record, = [r for r in (entries if isinstance(entries, list) else [entries]) if r['file']==exe.name]
+          with exe.open('rb') as f:
+              assert record['sha256']==hashlib.file_digest(f,'sha256').hexdigest()
+          exe.rename('intermediate.exe')
+          PY
+          gh release upload self-1.14.0 intermediate.exe -R "$GITHUB_REPOSITORY"

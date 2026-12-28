@@ -43,18 +43,18 @@ jobs:
           openssl x509 -in public.pem -checkend 86400 -noout
           openssl x509 -in public.pem -outform der | cmp - public.der
           printf '%s' "$DELTA" | base64 -d > signature.delta
-          test "$(gh release view self-1.13.1 -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+          test "$(gh release view self-1.14.0 -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
       - name: Fetch original and verify signed package
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq xdelta3 osslsigncode
           if [[ "$PLATFORM" == windows ]]; then
-            gh release download pilot-1.13.1 -R "$GITHUB_REPOSITORY" -p Omega-School-1.13.1-Setup.exe -O original
-            file=Omega-School-1.13.1-SelfSigned.exe
+            gh release download self-1.14.0 -R "$GITHUB_REPOSITORY" -p intermediate.exe -O original
+            file=Omega-School-1.14.0-SelfSigned.exe
           else
-            gh release download self-1.13.1 -R "$GITHUB_REPOSITORY" -p intermediate.apk -O original
-            file=Omega-School-1.13.1-Release.apk
+            gh release download self-1.14.0 -R "$GITHUB_REPOSITORY" -p intermediate.apk -O original
+            file=Omega-School-1.14.0-Release.apk
           fi
           echo "$SOURCE  original" | sha256sum -c -
           xdelta3 -d -s original signature.delta "$file"
@@ -69,4 +69,4 @@ jobs:
             cert=Omega-School-android.cer
           fi
           cp public.der "$cert"
-          gh release upload self-1.13.1 -R "$GITHUB_REPOSITORY" "$file" "$cert"
+          gh release upload self-1.14.0 -R "$GITHUB_REPOSITORY" "$file" "$cert"

@@ -1430,6 +1430,27 @@ public static class FeesAndFinanceEndpoints
             });
         });
 
+        api.MapPost("/fees/online-orders/{id:guid}/verify", async (Guid id, ICurrentUserContext current,
+            OmegaSchoolDbContext db, RazorpayOrders gateway, IAuditService audit, CancellationToken ct) =>
+        {
+            if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Accountant, RoleNames.Principal) ||
+                current.IsInRole(RoleNames.Auditor)) throw DomainException.Forbidden();
+            var order = await db.OnlinePaymentOrders.AsNoTracking().SingleOrDefaultAsync(o =>
+                o.Id == id && o.SchoolId == current.SchoolId && o.Provider == "Razorpay", ct);
+            if (order?.PaymentId == null || order.Status is not (OnlinePaymentStatus.Captured or OnlinePaymentStatus.Refunded))
+                throw DomainException.Validation("Select a reconciled Razorpay payment.");
+            var cfg = await db.PaymentGatewayConfigs.AsNoTracking().SingleOrDefaultAsync(c =>
+                c.SchoolId == current.SchoolId && c.Provider == "Razorpay" && c.IsEnabled, ct);
+            if (live == sandbox || cfg == null || cfg.IsLiveMode != live)
+                throw DomainException.Validation("Enable exactly one matching payment mode.");
+            var refunds = await db.Refunds.Where(r => r.SchoolId == current.SchoolId && r.PaymentId == order.PaymentId &&
+                r.Status == ApprovalStatus.Approved).SumAsync(r => r.Amount, ct);
+            var matches = await gateway.VerifyAsync(cfg, order, refunds, ct);
+            await audit.RecordAsync(matches ? "ProviderPaymentMatched" : "ProviderPaymentMismatch",
+                "OnlinePaymentOrder", id.ToString(), detailsRedacted: new { live, matches });
+            return Results.Ok(new { matches, mode = live ? "Live" : "Sandbox", checkedAtUtc = DateTimeOffset.UtcNow });
+        });
+
         api.MapGet("/fees/online-orders", async (
             Guid? studentId,
             string? status,

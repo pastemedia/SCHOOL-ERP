@@ -58,6 +58,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(gh release view self-1.13.1 --json isDraft --jq .isDraft)" = true
+          test "$(gh release view self-1.14.0 --json isDraft --jq .isDraft)" = true
           cp clients/omega_school_app/build/app/outputs/flutter-apk/app-release.apk "$RUNNER_TEMP/intermediate.apk"
-          gh release upload self-1.13.1 "$RUNNER_TEMP/intermediate.apk"
+          gh release upload self-1.14.0 "$RUNNER_TEMP/intermediate.apk"

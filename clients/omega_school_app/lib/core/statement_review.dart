@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 
 typedef StatementEntry = ({String reference, int paise});
@@ -8,6 +9,47 @@ int? _paise(String value) {
   final magnitude = int.parse(parts.first) * 100 +
       (parts.length == 1 ? 0 : int.parse(parts.last.padRight(2, '0')));
   return value.startsWith('-') ? -magnitude : magnitude;
+}
+
+List<StatementEntry> payrollReferenceRows(Map<String, dynamic> run) {
+  final results = <StatementEntry>[];
+  var gross = 0, deductions = 0, net = 0;
+  int amount(dynamic n) {
+    final value = _paise(n.toString().replaceAll(',', ''));
+    if (value == null || value < 0)
+      throw const FormatException('Check payroll amounts');
+    return value;
+  }
+
+  for (final slip in run['payslips'] as List) {
+    final employee = (slip['employeeCodeSnapshot'] as String?)?.trim() ?? '';
+    if (employee.isEmpty) throw const FormatException('Missing employee code');
+    final pay = amount(slip['basicPay']) + amount(slip['totalAllowances']);
+    final takeHome = amount(slip['netPay']);
+    var withheld = 0;
+    for (final component in jsonDecode(slip['breakdownJson'] ?? '[]') as List) {
+      if (component['type'] != 'Deduction') continue;
+      final paise = amount(component['amount']);
+      withheld += paise;
+      results.add((reference: '$employee/${component["name"]}', paise: paise));
+    }
+    if (withheld != amount(slip['totalDeductions']) ||
+        pay - withheld != takeHome) {
+      throw FormatException('Payslip totals do not reconcile for $employee');
+    }
+    gross += pay;
+    net += takeHome;
+    deductions += withheld;
+    results.add((reference: '$employee/GROSS', paise: pay));
+    results.add((reference: '$employee/NET', paise: takeHome));
+  }
+  if (results.isEmpty ||
+      gross != amount(run['totalGross']) ||
+      net != amount(run['totalNet']) ||
+      deductions != amount(run['totalDeductions'])) {
+    throw const FormatException('Payroll run and employee totals differ');
+  }
+  return results;
 }
 
 List<StatementEntry> ledgerRows(

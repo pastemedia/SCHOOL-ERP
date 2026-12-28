@@ -395,6 +395,12 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                                       onPressed: () => reviewStatement(context,
                                         'Use employee codes and independently calculated net pay for this period.',
                                         () => ledgerRows((r['payslips'] as List).cast<Map<String,dynamic>>(), 'employeeCodeSnapshot','netPay'))),
+                                  if (_isLive && canPost)
+                                    OutlinedButton.icon(icon: const Icon(Icons.fact_check_outlined),
+                                      label: const Text('Validate deductions'),
+                                      onPressed: () => reviewStatement(context,
+                                        'Compare ${r["payPeriodCode"]} with the approved payroll register. Include employee code/GROSS, code/NET and code/deduction name for every deduction, e.g. EMP01/EPF. Check applicable rates and eligibility independently.',
+                                        () => payrollReferenceRows(r))),
                                   Text('Gross: ${formatInr((r['totalGross'] as num?) ?? 0)}'),
                                   Text('Deductions: ${formatInr((r['totalDeductions'] as num?) ?? 0)}'),
                                   Text('Net: ${formatInr((r['totalNet'] as num?) ?? 0)}', style: const TextStyle(fontWeight: FontWeight.w700)),
