@@ -44,7 +44,7 @@ jobs:
           flutter pub get
           log="$RUNNER_TEMP/fixture-build.log"
           if ! bash ../../deployment/signing/sign-android.sh > "$log" 2>&1; then
-            tail -100 "$log" | grep -v 'https://' | tail -40 | while IFS= read -r line; do
+            tr '\r' '\n' < "$log" | grep -vE 'https://|^\[=|^\[ +\]|^ *$' | tail -9 | tac | while IFS= read -r line; do
               printf '::error title=Disposable fixture::%s\n' "${line//%/%25}"
             done
             exit 1
