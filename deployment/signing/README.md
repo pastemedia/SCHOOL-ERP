@@ -25,4 +25,12 @@ Compare the displayed fingerprints against publisher records. Either option can 
 
 Run [Release](https://github.com/pastemedia/SCHOOL-ERP/actions/workflows/release.yml) on main with the tag blank for a validation build. Confirm the APK certificate SHA-256, Windows publisher, timestamp, package versions and checksums. Test upgrades from an installed production build on spare devices. A debug APK signed by another key cannot update in place. Protect outstanding work before switching builds. Use a new version tag when publishing.
 
-The Signing validation workflow uses a short-lived synthetic key only. No APK from that job is uploaded. A passing fixture run does not establish production publisher identity.
+## Self-signed distribution
+
+The 1.13.1 self-signed packages use separate, persistent Windows and Android keys held offline. These keys do not grant public publisher trust. The standard Release workflow still requires configured repository credentials and a trusted Windows publisher. Never install a downloaded publisher certificate as a trusted root or turn off Windows protections. Confirm fingerprints through a trusted channel.
+
+The manual Signing validation workflow uses a disposable Android build key. Only explicit offline staging on main places an intermediate APK in the existing unpublished 1.13.1 draft. Never distribute that intermediate file. The final APK is signed offline with the persistent Android key. The Windows input is the checksum-verified installer from pilot-1.13.1.
+
+The Verify offline signatures workflow is specific to this version. It takes a public DER certificate, the SHA-256 hashes of both the original and signed files, and a base64 VCDIFF delta between the two. Generate the delta only from the public packages with xdelta3. Do not include private material. The workflow verifies both hashes and the signature before uploading the result. Compare the resulting GitHub asset digests with the offline files, remove the intermediate APK and confirm that only the final executables and public certificates remain before publishing.
+
+Keep the private keys and passwords in separate protected backups. Android requires the same signing identity to update in place. Always sync offline work before replacing a debug installation. Test on spare devices with synthetic data first.
