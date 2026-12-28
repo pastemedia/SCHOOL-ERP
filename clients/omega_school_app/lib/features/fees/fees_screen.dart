@@ -1,3 +1,4 @@
+import '../../core/statement_review.dart';
 import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
@@ -108,11 +109,22 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
 
   Future<void> _refund(RecordMap order, {bool confirm = false}) async {
     var reason = '';
-    final ok = await editWorkflow(context, confirm ? 'Confirm full refund' : 'Request full refund', Icons.undo, [
+    final available = parsePaise((order['refundableAmount'] ?? order['amount']).toString()) ?? 0;
+    var amount = available;
+    final ok = await editWorkflow(context, confirm ? 'Confirm refund' : 'Request refund', Icons.undo, [
       Text("${order['orderNumber']} • ₹${order['amount']} • ${order['providerPaymentId']}"),
+      if (!confirm) TextFormField(
+        initialValue: (available/100).toStringAsFixed(2),
+        decoration: const InputDecoration(labelText:'Refund amount (INR)'),
+        keyboardType: const TextInputType.numberWithOptions(decimal:true),
+        validator:(v) {
+          final n = parsePaise(v ?? '') ?? 0;
+          return n <= 0 || n > available ? 'Enter up to ₹${(available/100).toStringAsFixed(2)}' : null;
+        },
+        onSaved:(v) => amount = parsePaise(v!)!),
       if (confirm) Text("Request reason: ${order['reason']}"),
-      Text(confirm ? 'Verify the provider has returned the money. Posting voids the receipt and reopens the invoice. No funds are sent.' :
-          'Submit the full refund through the provider after this request. Razorpay requires a signed processed event before independent review.'),
+      Text(confirm ? 'Verify the provider has returned the money. Posting restores the invoice balance by this amount. Only a full reversal voids the receipt. No funds are sent.' :
+          'Submit this exact amount through the provider after this request. Razorpay requires a signed processed event before independent review.'),
       requiredValue(confirm ? 'Provider refund reference' : 'Reason', (v) => reason = v),
     ], action: confirm ? 'Post refund' : 'Request');
     if (!ok || !mounted) return;
@@ -121,7 +133,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       if (confirm) {
         await client.confirmRefund(order['id'], reason);
       } else {
-        await client.requestRefund({'paymentId':order['paymentId'],'amount':order['amount'],'reason':reason});
+        await client.requestRefund({'paymentId':order['paymentId'],'amount':amount/100,'reason':reason});
       }
       if (mounted) await _loadAll();
     } catch (e) {
@@ -1416,6 +1428,16 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                 ],
                               ),
                             ),
+                            if (_isLive && session.hasAnyRole(['Principal','SchoolAdmin','Accountant','Auditor']))
+                              OutlinedButton.icon(
+                                icon: const Icon(Icons.compare_arrows),
+                                label: const Text('Compare settlements'),
+                                onPressed: () => reviewStatement(context,
+                                  'Use provider payment references for gross receipts and refund references for negative posted refunds. Limited to the loaded orders and refunds (up to 200 each).',
+                                  () => [
+                                    ...ledgerRows(_onlineOrders.where((o) => ['Captured','Refunded'].contains(o['status'])), 'providerPaymentId','amount'),
+                                    ...ledgerRows(_refunds.where((r) => r['status'] == 1 || r['status'] == 'Approved'), 'providerRefundId','amount', debit: true)
+                                  ])),
                             for (final r in _refunds.where((r) => r['status'] == 0 || r['status'] == 'Pending'))
                               ModuleRecord(title:Text("Refund request • ${r['orderNumber']} • ₹${r['amount']}"),
                                 subtitle:Text("${r['reason']}\n${r['provider']} • ${r['providerState'] ?? 'Requested'} ${r['providerRefundId'] ?? ''}"),
@@ -1438,7 +1460,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                                   subtitle: Text('${o['provider']} • ${o['status']}${o['providerPaymentId'] != null ? ' • Ref ${o['providerPaymentId']}' : ''}'),
                                   trailing: o['status'] == 'Refunded' ? const Text('Refunded') : isCaptured
                                       ? _isLive && session.hasAnyRole(['SchoolAdmin','Principal','Accountant','Cashier']) &&
-                                          !_refunds.any((r) => r['paymentId'] == o['paymentId'])
+                                          !_refunds.any((r) => r['paymentId'] == o['paymentId'] && (r['status'] == 0 || r['status'] == 'Pending'))
                                         ? TextButton(onPressed:() => _refund(o),child:const Text('Request refund'))
                                         : const Text('Reconciled')
                                       : o['provider'] == 'Razorpay' ? null : OutlinedButton(

@@ -29,6 +29,32 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
     private HttpClient _client = null!;
     private const string BootstrapToken = "TEST_BOOTSTRAP_SECRET_2026";
     [Fact]
+    public async Task ConcurrentSchoolReads_CompleteWithoutErrors()
+    {
+        var (admin, _, _, _) = await BootstrapSchoolAsync();
+        SetBearer(admin);
+        string[] routes = ["me", "notices", "sync/changes?cursor=0", "students?pageSize=25", "chat/rooms"];
+        async Task<double> Read(int index)
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            using var response = await _client.GetAsync("/api/v1/" + routes[index % routes.Length]);
+            response.EnsureSuccessStatusCode();
+            Assert.NotEmpty(await response.Content.ReadAsByteArrayAsync());
+            return watch.Elapsed.TotalMilliseconds;
+        }
+        // Keep CI short. Set OMEGA_READ_BENCHMARK=1 for a larger synthetic run.
+        var full = Environment.GetEnvironmentVariable("OMEGA_READ_BENCHMARK") == "1";
+        var samples = new List<double>();
+        for (int batch = 0; batch <= (full ? 20 : 1); batch++)
+        {
+            var results = await Task.WhenAll(Enumerable.Range(0, 50).Select(Read));
+            if (batch > 0) samples.AddRange(results);
+        }
+        samples.Sort();
+        Console.WriteLine($"School reads: {samples.Count}, concurrency 50, p50 {samples[samples.Count/2]:F1} ms, p95 {samples[(int)Math.Ceiling(samples.Count*.95)-1]:F1} ms, maximum {samples.Last():F1} ms");
+    }
+
+    [Fact]
     public async Task StaffChat_RestrictsMembershipAndKeepsDirectMessagesPrivate()
     {
         var (admin, school, year, adminId) = await BootstrapSchoolAsync();

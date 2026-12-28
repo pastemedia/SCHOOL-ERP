@@ -962,7 +962,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal("already_reconciled", replayJson.GetProperty("status").GetString());
 
         var refundResponse = await _client.PostAsJsonAsync("/api/v1/fees/refunds", new {
-            paymentId = goodWhJson.GetProperty("paymentId").GetGuid(), amount = 1500m, reason = "Course cancelled" });
+            paymentId = goodWhJson.GetProperty("paymentId").GetGuid(), amount = 500m, reason = "Course cancelled" });
         refundResponse.EnsureSuccessStatusCode();
         var refundId = (await refundResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var postRefund = $"/api/v1/fees/refunds/{refundId}/approve";
@@ -970,10 +970,10 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
         SetBearer(approver.GetProperty("accessToken").GetString()!);
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
-        async Task<HttpResponseMessage> NotifyRefund(string state, long amount)
+        async Task<HttpResponseMessage> NotifyRefund(string state, long amount, string reference = "rfnd_001")
         {
             var body = JsonSerializer.Serialize(new { @event = "refund." + state, payload = new {
-                refund = new { entity = new { id = "rfnd_001", payment_id = "pay_rzp_m12_001", currency = "INR", amount, status = state } } } });
+                refund = new { entity = new { id = reference, payment_id = "pay_rzp_m12_001", currency = "INR", amount, status = state } } } });
             using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
                 { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
             request.Headers.Add("X-Razorpay-Signature", Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
@@ -981,10 +981,26 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             return await anonClient.SendAsync(request);
         }
         Assert.Equal(HttpStatusCode.BadRequest, (await NotifyRefund("processed", 1500)).StatusCode);
-        (await NotifyRefund("processed", 150000)).EnsureSuccessStatusCode();
-        (await NotifyRefund("processed", 150000)).EnsureSuccessStatusCode();
+        (await NotifyRefund("processed", 50000)).EnsureSuccessStatusCode();
+        (await NotifyRefund("processed", 50000)).EnsureSuccessStatusCode();
         (await _client.PostAsJsonAsync(postRefund, confirmation)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        SetBearer(adminToken);
+
+        var partialOrders = await _client.GetFromJsonAsync<JsonElement[]>("/api/v1/fees/online-orders");
+        var partialOrder = partialOrders!.Single(o => o.GetProperty("providerOrderId").GetString() == order1ProviderId);
+        Assert.Equal(1000m, partialOrder.GetProperty("refundableAmount").GetDecimal());
+        var paidId = goodWhJson.GetProperty("paymentId").GetGuid();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync("/api/v1/fees/refunds",
+            new { paymentId = paidId, amount = 1000.01m, reason = "Excess" })).StatusCode);
+        var remainder = await _client.PostAsJsonAsync("/api/v1/fees/refunds",
+            new { paymentId = paidId, amount = 1000m, reason = "Remaining credit" });
+        remainder.EnsureSuccessStatusCode();
+        var remainingRefundId = (await remainder.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        (await NotifyRefund("processed", 50000)).EnsureSuccessStatusCode();
+        (await NotifyRefund("processed", 100000, "rfnd_002")).EnsureSuccessStatusCode();
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
+        (await _client.PostAsJsonAsync($"/api/v1/fees/refunds/{remainingRefundId}/approve", new { reason = "rfnd_002" })).EnsureSuccessStatusCode();
         SetBearer(adminToken);
 
         // Manual UTR reconciliation on order 2

@@ -1,3 +1,4 @@
+import '../../core/statement_review.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -388,6 +389,12 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                                 spacing: 20,
                                 runSpacing: 8,
                                 children: [
+                                  if (_isLive && canPost)
+                                    OutlinedButton.icon(icon: const Icon(Icons.compare_arrows),
+                                      label: const Text('Check net pay'),
+                                      onPressed: () => reviewStatement(context,
+                                        'Use employee codes and independently calculated net pay for this period.',
+                                        () => ledgerRows((r['payslips'] as List).cast<Map<String,dynamic>>(), 'employeeCodeSnapshot','netPay'))),
                                   Text('Gross: ${formatInr((r['totalGross'] as num?) ?? 0)}'),
                                   Text('Deductions: ${formatInr((r['totalDeductions'] as num?) ?? 0)}'),
                                   Text('Net: ${formatInr((r['totalNet'] as num?) ?? 0)}', style: const TextStyle(fontWeight: FontWeight.w700)),

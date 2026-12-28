@@ -550,11 +550,14 @@ public static class FeesAndFinanceEndpoints
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({req.PaymentId.ToString()}))");
             var order = await db.OnlinePaymentOrders.SingleOrDefaultAsync(o => o.SchoolId == current.SchoolId &&
                 o.PaymentId == req.PaymentId && o.Status == OnlinePaymentStatus.Captured);
-            if (order == null || order.Amount != req.Amount || string.IsNullOrWhiteSpace(req.Reason))
-                throw DomainException.Validation("Select a captured order for full refund and supply a reason.");
-            if (await db.Refunds.AnyAsync(r => r.PaymentId == req.PaymentId && r.SchoolId == current.SchoolId && r.Status != ApprovalStatus.Rejected))
-                throw DomainException.Conflict("This payment already has a refund request.");
-            var refund = new Refund { SchoolId = current.SchoolId, StudentId = order.StudentId, Amount = order.Amount,
+            if (order == null || req.Amount <= 0 || decimal.Round(req.Amount, 2) != req.Amount || string.IsNullOrWhiteSpace(req.Reason))
+                throw DomainException.Validation("Select a captured payment, enter a positive refund in rupees and paise and supply a reason.");
+            if (await db.Refunds.AnyAsync(r => r.PaymentId == req.PaymentId && r.SchoolId == current.SchoolId && r.Status == ApprovalStatus.Pending))
+                throw DomainException.Conflict("This payment already has a pending refund.");
+            var posted = await db.Refunds.Where(r => r.SchoolId == current.SchoolId && r.PaymentId == req.PaymentId &&
+                r.Status == ApprovalStatus.Approved).SumAsync(r => r.Amount);
+            if (posted + req.Amount > order.Amount) throw DomainException.Conflict("Amount exceeds remaining payment.");
+            var refund = new Refund { SchoolId = current.SchoolId, StudentId = order.StudentId, Amount = req.Amount,
                 PaymentId = req.PaymentId, Reason = req.Reason.Trim(), RequestedByUserId = current.UserId, CreatedBy = current.UserId };
             db.Refunds.Add(refund);
             await db.SaveChangesAsync();
@@ -588,10 +591,13 @@ public static class FeesAndFinanceEndpoints
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
             var order = await db.OnlinePaymentOrders.SingleOrDefaultAsync(o => o.SchoolId == current.SchoolId && o.PaymentId == id);
             if (order is not null && refund is null) throw DomainException.Conflict("Use the separate online refund approval process.");
+            var complete = true;
             if (refund is not null)
             {
+                var previous = await db.Refunds.Where(r => r.SchoolId == current.SchoolId && r.PaymentId == id &&
+                    r.Status == ApprovalStatus.Approved).SumAsync(r => r.Amount);
                 await db.Entry(refund).ReloadAsync();
-                if (refund.Status != ApprovalStatus.Pending || order?.Status != OnlinePaymentStatus.Captured || refund.Amount != order.Amount)
+                if (refund.Status != ApprovalStatus.Pending || order?.Status != OnlinePaymentStatus.Captured || refund.Amount <= 0 || previous + refund.Amount > order.Amount)
                     throw DomainException.Conflict("This refund cannot be posted.");
                 if (order.Provider == "Razorpay" && (refund.ProviderState != "Processed" ||
                     refund.ProviderRefundId != req.Reason.Trim()))
@@ -602,7 +608,8 @@ public static class FeesAndFinanceEndpoints
                     refund.ProviderRefundId = req.Reason.Trim();
                     refund.ProviderUpdatedAtUtc = DateTimeOffset.UtcNow;
                 }
-                order.Status = OnlinePaymentStatus.Refunded;
+                complete = previous + refund.Amount == order.Amount;
+                if (complete) order.Status = OnlinePaymentStatus.Refunded;
                 order.UpdatedBy = current.UserId;
                 refund.Status = ApprovalStatus.Approved;
                 refund.ApprovedByUserId = current.UserId;
@@ -619,11 +626,22 @@ public static class FeesAndFinanceEndpoints
                 ?? throw DomainException.Validation("Original payment journal not found.");
 
             var period = await EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
-            var reversal = origJournal.CreateMirrorReversal(
-                period,
-                await numbering.NextAsync(current.SchoolId, "journal"),
-                req.Reason.Trim(),
-                current.UserId);
+            var number = await numbering.NextAsync(current.SchoolId, "journal");
+            Journal reversal;
+            if (refund != null && refund.Amount < payment.Amount)
+            {
+                if (payment.Allocations.Count != 1 || payment.Allocations.Single().AllocatedAmount != payment.Amount ||
+                    origJournal.IsReversed || origJournal.Lines.Count != 2 ||
+                    origJournal.Lines.Count(l => l.Debit == payment.Amount) != 1 ||
+                    origJournal.Lines.Count(l => l.Credit == payment.Amount) != 1)
+                    throw DomainException.Conflict("Review the original payment allocations before refunding.");
+                reversal = Journal.CreatePosted(current.SchoolId, period, number, "PartialRefund", refund.Id,
+                    $"Refund against {origJournal.JournalNumber}", current.UserId,
+                    origJournal.Lines.Select(l => (l.AccountId, l.Credit > 0 ? refund.Amount : 0m,
+                        l.Debit > 0 ? refund.Amount : 0m, (string?)req.Reason.Trim())));
+                if (complete) origJournal.IsReversed = true;
+            }
+            else reversal = origJournal.CreateMirrorReversal(period, number, req.Reason.Trim(), current.UserId);
             db.Journals.Add(reversal);
 
             if (refund is not null) refund.PostedJournalId = reversal.Id;
@@ -631,21 +649,24 @@ public static class FeesAndFinanceEndpoints
             {
                 await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({alloc.InvoiceId.ToString()}))");
                 var inv = await db.Invoices.FirstAsync(i => i.Id == alloc.InvoiceId && i.SchoolId == current.SchoolId);
-                inv.ReversePayment(alloc.AllocatedAmount);
+                inv.ReversePayment(refund?.Amount ?? alloc.AllocatedAmount);
             }
 
-            payment.IsReversed = true;
-            payment.ReversalJournalId = reversal.Id;
-            payment.ReversalReason = req.Reason.Trim();
-            if (payment.Receipt is not null)
+            if (complete)
             {
-                payment.Receipt.IsVoided = true;
-                payment.Receipt.VoidReason = req.Reason.Trim();
+                payment.IsReversed = true;
+                payment.ReversalJournalId = reversal.Id;
+                payment.ReversalReason = req.Reason.Trim();
+                if (payment.Receipt is not null)
+                {
+                    payment.Receipt.IsVoided = true;
+                    payment.Receipt.VoidReason = req.Reason.Trim();
+                }
             }
 
             await db.SaveChangesAsync();
             await tx.CommitAsync();
-            await audit.RecordAsync("PaymentReversed", "Payment", payment.Id.ToString(), reason: req.Reason);
+            await audit.RecordAsync(complete ? "PaymentReversed" : "PaymentPartiallyRefunded", "Payment", payment.Id.ToString(), reason: req.Reason);
             if (refund is not null) await audit.RecordAsync("RefundPosted", "Refund", refund.Id.ToString(), reason: req.Reason);
             return Results.Ok(new { payment.Id, payment.IsReversed, reversalJournalId = reversal.Id });
         }
@@ -1445,8 +1466,14 @@ public static class FeesAndFinanceEndpoints
                 q = q.Where(o => o.Status == parsedSt);
             }
             var orders = await q.OrderByDescending(o => o.CreatedAtUtc).Take(200).ToListAsync();
+            var paymentIds = orders.Where(o => o.PaymentId != null).Select(o => o.PaymentId!.Value).ToArray();
+            var refunds = await db.Refunds.Where(r => r.SchoolId == current.SchoolId && paymentIds.Contains(r.PaymentId) &&
+                r.Status == ApprovalStatus.Approved).GroupBy(r => r.PaymentId)
+                .Select(g => new { id = g.Key, amount = g.Sum(r => r.Amount) }).ToDictionaryAsync(x => x.id, x => x.amount);
             return Results.Ok(orders.Select(o => new
             {
+                refundableAmount = o.Status == OnlinePaymentStatus.Captured && o.PaymentId.HasValue
+                    ? o.Amount - refunds.GetValueOrDefault(o.PaymentId.Value) : 0m,
                 o.Id,
                 o.OrderNumber,
                 o.ProviderOrderId,
@@ -1593,15 +1620,20 @@ public static class FeesAndFinanceEndpoints
                 {
                     if (order.PaymentId is not Guid paymentKey || order.Status != OnlinePaymentStatus.Captured ||
                         !entity.TryGetProperty("id", out var reference) || string.IsNullOrWhiteSpace(reference.GetString()) ||
-                        !entity.TryGetProperty("amount", out var minor) || !minor.TryGetInt64(out var paise) || paise != order.Amount * 100 ||
+                        !entity.TryGetProperty("amount", out var minor) || !minor.TryGetInt64(out var paise) || paise <= 0 || paise > order.Amount * 100 ||
                         !entity.TryGetProperty("currency", out var currencyCode) || currencyCode.GetString() != "INR" ||
                         !entity.TryGetProperty("status", out var providerStatus) ||
                         providerStatus.GetString() != (eventType == "refund.created" ? "pending" : eventType[7..]))
-                        return Results.BadRequest(new { error = "Refund details do not match a full payment." });
+                        return Results.BadRequest(new { error = "Refund details do not match the payment." });
                     await using var refundTx = await db.Database.BeginTransactionAsync();
                     await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({paymentKey.ToString()}))");
                     var pending = await db.Refunds.SingleOrDefaultAsync(r => r.SchoolId == order.SchoolId &&
                         r.PaymentId == paymentKey && r.Status == ApprovalStatus.Pending);
+                    if (await db.Refunds.AnyAsync(r => r.SchoolId == order.SchoolId && r.PaymentId == paymentKey &&
+                        r.Status == ApprovalStatus.Approved && r.ProviderRefundId == reference.GetString()))
+                        return Results.Ok(new { status = "already_posted" });
+                    if (pending != null && pending.Amount * 100 != paise)
+                        return Results.BadRequest(new { error = "Amount differs from requested refund." });
                     if (pending == null) return Results.Conflict(new { error = "Request the refund within ERP first." });
                     var refundKey = reference.GetString()!;
                     if (pending.ProviderRefundId != null && pending.ProviderRefundId != refundKey && pending.ProviderState != "Failed")

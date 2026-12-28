@@ -37,4 +37,18 @@ Use a copy of the school ledger. Check that each posting date belongs to exactly
 
 Payroll uses inclusive calendar dates, including weekends. A person must be marked active and their employment dates must overlap the month. Each day covered by one or more approved Unpaid, Leave without pay or LWP records is excluded once. Basic salary and flat components are prorated using paid days divided by calendar days, rounded to paise. Percentage components use the resulting basic pay. Check this policy against contracts before approving runs, especially fixed statutory amounts. A school that uses working days or different deduction rules should hold live payroll. Verify employee dates migrated from earlier versions. Use different accounts for preparation and approval.
 
-For Razorpay, create the ERP request before initiating a full refund in the provider dashboard. Subscribe the configured webhook to refund.created, refund.processed and refund.failed. Review the payment, INR amount, matching provider reference and processed event before a second staff member approves. A processed event alone does not post a reversal. A partial amount is rejected. Check the bank settlement export independently. A UPI intent refund still needs manual bank confirmation. Never interpret a request as a transfer of funds.
+For Razorpay, create the ERP request before initiating a full or partial refund in the provider dashboard. Subscribe the configured webhook to refund.created, refund.processed and refund.failed. Review the payment, INR amount, matching provider reference and processed event before a second staff member approves. A processed event alone does not post a reversal. Each request must match its signed amount. Only one request can be pending per payment. A partial refund preserves the receipt and reopens the refunded invoice balance. A final refund voids the receipt. Check the individual refund journals for the complete history. Check the bank settlement export independently. A UPI intent refund still needs manual bank confirmation. Never interpret a request as a transfer of funds.
+
+## Independent comparisons
+
+From Fees, choose Compare settlements. Paste provider references and signed gross INR amounts from a spreadsheet, excluding headers and thousands separators. Use negative amounts for posted refunds. Bank fees and taxes must be separated from the gross credit before comparison. Check the same period against the latest loaded records. The screen is limited to 200 orders and 200 refunds, so compare older data separately. From Payroll, select Check net pay and paste employee codes and independently calculated net pay. Resolve duplicates, mismatches and missing rows before approving. Neither comparison updates accounts or certifies statutory compliance.
+
+## Concurrent reads
+
+Run the following in a disposable test environment with Docker and the .NET SDK.
+
+```sh
+OMEGA_READ_BENCHMARK=1 dotnet test server/OmegaSchool.Tests --filter FullyQualifiedName~ConcurrentSchoolReads --logger "console;verbosity=detailed"
+```
+
+The in-process HTTP test uses PostgreSQL, a synthetic school and one authenticated administrator. It runs 50 warm-up requests followed by 20 batches of 50 concurrent reads across identity, notices, sync, student list and chat rooms. A run in this workspace measured 267 ms median and 537 ms p95. Run the separate network soak tests with multiple identities and a populated database before estimating capacity for a school.
