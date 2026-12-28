@@ -45,3 +45,33 @@ test("portable attempts validate lesson identity and values",()=>{
   assert.throws(()=>restore(saved({mode:"edit"}),"abc"));
   assert.throws(()=>restore(saved({scaled:"7"}),"abc"));
 });
+test("2004 indexed interaction and objective records survive transfer",()=>{
+  let saved;
+  const api=runtime({},d=>saved=d).API_1484_11;
+  api.Initialize("");
+  assert.equal(api.SetValue("cmi.interactions.1.id","late"),"false");
+  assert.equal(api.SetValue("cmi.interactions.0.id","first"),"true");
+  assert.equal(api.SetValue("cmi.interactions.1.id","first"),"false");
+  assert.equal(api.SetValue("cmi.interactions.0.learner_response","B"),"true");
+  assert.equal(api.SetValue("cmi.interactions.0.result","correct"),"true");
+  assert.equal(api.SetValue("cmi.objectives.0.id","math"),"true");
+  assert.equal(api.SetValue("cmi.objectives.0.score.scaled","1.5"),"false");
+  assert.equal(api.SetValue("cmi.objectives.0.score.scaled",".8"),"true");
+  api.Commit("");
+  const imported=runtime.readAttempt(JSON.stringify({format:1,activity:"a",data:saved}),"a");
+  const resumed=runtime(imported,()=>{}).API_1484_11;
+  resumed.Initialize("");
+  assert.equal(resumed.GetValue("cmi.interactions._count"),"1");
+  assert.equal(resumed.GetValue("cmi.interactions.0.learner_response"),"B");
+  assert.equal(resumed.GetValue("cmi.objectives.0.score.scaled"),".8");
+});
+test("legacy interactions are write only",()=>{
+  const api=runtime({},()=>{}).API;
+  api.LMSInitialize("");
+  assert.equal(api.LMSSetValue("cmi.interactions.0.id","i"),"true");
+  assert.equal(api.LMSSetValue("cmi.interactions.0.student_response","answer"),"true");
+  assert.equal(api.LMSGetValue("cmi.interactions.0.student_response"),"");
+  assert.equal(api.LMSGetLastError(),"404");
+  assert.equal(api.LMSGetValue("cmi.interactions._count"),"1");
+  assert.equal(api.LMSSetValue("cmi.interactions._count","6"),"false");
+});

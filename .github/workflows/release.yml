@@ -122,13 +122,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          set -eu
-          umask 077
-          trap 'rm -f android/key.properties "$RUNNER_TEMP/school.jks"' EXIT
-          printf %s "${KEYSTORE:?}" | base64 -d > "$RUNNER_TEMP/school.jks"
-          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/school.jks" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}" > android/key.properties
-          flutter build apk --release
-          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify build/app/outputs/flutter-apk/app-release.apk
+          bash ../../deployment/signing/sign-android.sh
           cp build/app/outputs/flutter-apk/app-release.apk ../../out/release/omega-school-android.apk
 
       - name: Upload Linux/Web/Android/SBOM artifacts
@@ -203,12 +197,19 @@ jobs:
           try {
             [IO.File]::WriteAllBytes($path,[Convert]::FromBase64String($env:CERT))
             $cert = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:PASSWORD -AsPlainText -Force)
-            if ($cert.Thumbprint -ne $env:EXPECTED) { throw 'Unexpected publisher' }
+            $expected = ($env:EXPECTED -replace '\s','').ToUpperInvariant()
+            if ($expected -notmatch '^[0-9A-F]{40}$' -or $cert.Thumbprint -ne $expected -or !$cert.HasPrivateKey) { throw 'Unexpected publisher or missing private key' }
+            $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (!$tool) { throw 'Windows SDK SignTool missing' }
             $files = Get-ChildItem deployment/installer/Output/*.exe
             if (!$files) { throw 'Installer missing' }
             foreach ($file in $files) {
-              $sig = Set-AuthenticodeSignature $file.FullName $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
-              if ($sig.Status -ne 'Valid' -or (Get-AuthenticodeSignature $file.FullName).Status -ne 'Valid') { throw 'Invalid signature' }
+              & $tool.FullName sign /sha1 $expected /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $file.FullName
+              if ($LASTEXITCODE -ne 0) { throw 'Signing or timestamp failed' }
+              & $tool.FullName verify /pa /all /tw $file.FullName
+              if ($LASTEXITCODE -ne 0) { throw 'Authenticode trust verification failed' }
+              $sig = Get-AuthenticodeSignature $file.FullName
+              if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $expected -or !$sig.TimeStamperCertificate) { throw 'Invalid publisher or timestamp' }
             }
           } finally {
             Remove-Item $path -ErrorAction SilentlyContinue
@@ -249,7 +250,9 @@ jobs:
       - name: Generate unified SHA256SUMS.txt
         working-directory: release-bundle
         run: |
-          sha256sum * > SHA256SUMS.txt
+          sha256sum * > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release

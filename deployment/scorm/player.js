@@ -18,6 +18,8 @@
     element("lesson").textContent = activity.title;
     const summary = () => [snapshot.completion || "Not attempted",snapshot.success,
       snapshot.raw != null ? "Score "+snapshot.raw+(snapshot.max ? " / "+snapshot.max : "") : null,
+      "Interactions "+Object.keys(snapshot).filter(k=>/^cmi\.interactions\.\d+\.id$/.test(k)).length,
+      "Objectives "+Object.keys(snapshot).filter(k=>/^cmi\.objectives\.\d+\.id$/.test(k)).length,
       snapshot.scaled != null ? "Scaled "+snapshot.scaled : null].filter(Boolean).join(" · ");
     let clearing = false;
     const runtime = schoolRuntime(snapshot, data => {
@@ -59,7 +61,7 @@
       if (!file) return;
       event.target.value = "";
       try {
-        if (file.size>512000) throw Error();
+        if (file.size>8388608) throw Error();
         const state = readAttempt(await file.text(),id);
         if (!confirm("Replace progress in this tab with the selected file?")) return;
         sessionStorage.setItem(key,JSON.stringify(state));

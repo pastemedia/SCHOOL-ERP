@@ -1,0 +1,46 @@
+name: Signing validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - deployment/signing/**
+      - .github/workflows/signing-tests.yml
+      - clients/omega_school_app/android/app/build.gradle.kts
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Validate synthetic certificates and reject bad credentials
+        run: |
+          python3 -m venv "$RUNNER_TEMP/validation"
+          source "$RUNNER_TEMP/validation/bin/activate"
+          pip install 'cryptography>=43,<51'
+          python -m unittest discover deployment/signing -v
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Exercise the release signing path with a disposable key
+        working-directory: clients/omega_school_app
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/example.jks"' EXIT
+          export STORE_PASSWORD="$(openssl rand -hex 20)"
+          export KEY_PASSWORD="$STORE_PASSWORD"
+          export KEY_ALIAS="ci-fixture"
+          keytool -genkeypair -keyalg RSA -keysize 2048 -keystore "$RUNNER_TEMP/example.jks" -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD -dname 'CN=Disposable CI fixture' -validity 2
+          export KEYSTORE="$(base64 -w0 "$RUNNER_TEMP/example.jks")"
+          flutter pub get
+          bash ../../deployment/signing/sign-android.sh
+          test ! -e "$RUNNER_TEMP/school.jks"

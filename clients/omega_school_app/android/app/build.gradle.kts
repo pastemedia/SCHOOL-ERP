@@ -32,9 +32,17 @@ android {
     }
 
     val signingFile = rootProject.file("key.properties")
-    if (signingFile.isFile) {
+    val ciStore = System.getenv("OMEGA_ANDROID_STORE")
+    if (ciStore != null || signingFile.isFile) {
         val keys = Properties()
-        signingFile.inputStream().use { keys.load(it) }
+        if (ciStore != null) {
+            keys.setProperty("storeFile", ciStore)
+            keys.setProperty("storePassword", System.getenv("STORE_PASSWORD"))
+            keys.setProperty("keyAlias", System.getenv("KEY_ALIAS"))
+            keys.setProperty("keyPassword", System.getenv("KEY_PASSWORD"))
+        } else {
+            signingFile.inputStream().use { keys.load(it) }
+        }
         signingConfigs {
             create("schoolRelease") {
                 storeFile = rootProject.file(keys.getProperty("storeFile"))
