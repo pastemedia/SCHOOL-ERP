@@ -1,0 +1,91 @@
+name: Verified test packages
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit on main for the tested binaries
+        required: true
+      windows:
+        description: Windows packaging run ID
+        required: true
+      android:
+        description: Linux CI run ID
+        required: true
+      devices:
+        description: Device access run ID
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  verify-and-publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      REVISION: ${{ inputs.revision }}
+      WINDOWS: ${{ inputs.windows }}
+      ANDROID: ${{ inputs.android }}
+      DEVICES: ${{ inputs.devices }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful push builds of the same repository revision
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$REVISION" HEAD
+          check_build() {
+            [[ "$1" =~ ^[0-9]+$ ]]
+            for attempt in {1..60}; do
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1")
+              jq -e --arg sha "$REVISION" --arg workflow ".github/workflows/$2.yml" --arg repo "$GITHUB_REPOSITORY" '
+                .event=="push" and .head_branch=="main" and .head_sha==$sha and .path==$workflow and .head_repository.full_name==$repo' <<<"$run"
+              if [[ $(jq -r .status <<<"$run") == completed ]]; then
+                jq -e '.conclusion=="success"' <<<"$run"
+                return
+              fi
+              sleep 20
+            done
+            exit 1
+          }
+          check_build "$ANDROID" ci-linux
+          check_build "$DEVICES" device-access
+          check_build "$WINDOWS" ci-windows
+      - name: Verify archive hashes and package contents
+        run: |
+          set -euo pipefail
+          fetch_package() {
+            metadata=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/artifacts" | jq -ce --arg name "$2" '
+              [.artifacts[] | select(.name==$name and .expired==false)] | if length==1 then .[0] else error("Missing or duplicate package") end')
+            id=$(jq -r .id <<<"$metadata")
+            digest=$(jq -r .digest <<<"$metadata")
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$3.zip"
+            echo "${digest#sha256:}  $3.zip" | sha256sum -c -
+            unzip -q "$3.zip" -d "$3"
+          }
+          fetch_package "$ANDROID" omega-school-android-debug apk
+          fetch_package "$WINDOWS" omega-school-erp-windows-x64 exe
+          version=$(git show "$REVISION:clients/omega_school_app/pubspec.yaml" | sed -n 's/^version: \([0-9.]*\)+[0-9]*$/\1/p')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir verified
+          git archive --format=zip --output="verified/Omega-SCORM-player-$version.zip" "$REVISION" deployment/scorm
+          node --test deployment/scorm/runtime.test.js
+          apk=$(find apk -name '*.apk' -type f)
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify "$apk"
+          "$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)" dump badging "$apk" > badging
+          grep -F "versionName='$version'" badging
+          python3 .github/scripts/verify-packages.py "$version"
+          cd verified
+          sha256sum Omega-* > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Publish testing files only
+        run: |
+          set -euo pipefail
+          gh release create "pilot-$VERSION" --target "$REVISION" --prerelease --latest=false \
+            --title "Omega School $VERSION • device testing" \
+            --notes "For testing with synthetic data only. The Windows installer has no verified publisher signature. The Android APK is debug signed and may use a different key from prior test builds. Sync unsent work and back up before testing. The SCORM player is hosted separately. Source commit $REVISION. Check the SHA-256 manifest before installation." verified/*
