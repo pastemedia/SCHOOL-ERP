@@ -15,7 +15,45 @@ permissions:
   contents: write
 
 jobs:
+  signing-check:
+    name: Check production signing inputs
+    permissions: {}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Android signing secrets
+        if: always()
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD != '' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS != '' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          missing=0
+          for key in ANDROID_KEYSTORE_BASE64 ANDROID_STORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ "${!key}" != true ]]; then
+              echo "::error title=Missing signing credential::$key is unavailable to the release workflow."
+              missing=1
+            fi
+          done
+          exit "$missing"
+      - name: Check Windows signing secrets
+        if: always()
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 != '' }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD != '' }}
+          WINDOWS_CERT_THUMBPRINT: ${{ secrets.WINDOWS_CERT_THUMBPRINT != '' }}
+        run: |
+          missing=0
+          for key in WINDOWS_PFX_BASE64 WINDOWS_PFX_PASSWORD WINDOWS_CERT_THUMBPRINT; do
+            if [[ "${!key}" != true ]]; then
+              echo "::error title=Missing signing credential::$key is unavailable to the release workflow."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   linux-artifacts:
+    needs: signing-check
     name: Backend, Web, Android & SBOM
     runs-on: ubuntu-latest
     steps:
@@ -100,6 +138,7 @@ jobs:
           path: out/release/*
 
   windows-installer:
+    needs: signing-check
     name: Windows x64 Installer
     runs-on: windows-latest
     steps:
