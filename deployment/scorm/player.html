@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Lesson player · Omega School</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#142c41;background:#edf4fa;font:16px system-ui;display:flex;flex-direction:column;height:100dvh}
+header{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;padding:.75rem 1rem;background:white}
+strong{margin-right:auto}button{border:none;background:#134c85;color:white;font:inherit;font-weight:600;border-radius:10px;min-height:46px;padding:.6rem 1rem;cursor:pointer}
+button:focus-visible{outline:4px solid #e5970d}iframe{border:0;width:100%;flex:1}output{padding:.6rem 1rem;overflow-wrap:anywhere}textarea{width:100%;font:inherit;padding:.7rem}
+</style>
+<header><strong id="lesson">Lesson</strong><button id="save">Save progress</button><button id="copy">Copy result</button><button id="download">Export progress</button><button id="restore">Import progress</button><input type="file" id="file" accept=".json" hidden><button id="reset">Start over</button></header>
+<output id="status" aria-live="polite">Waiting for lesson</output>
+<textarea hidden id="report" readonly aria-label="Result to paste in the assignment"></textarea>
+<iframe title="Lesson activity" id="activity"></iframe>
+<script src="runtime.js"></script>
+<script src="player.js"></script>
+</html>
