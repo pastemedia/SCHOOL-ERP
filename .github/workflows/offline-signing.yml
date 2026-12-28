@@ -1,0 +1,72 @@
+name: Verify offline signatures
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [windows, android]
+        required: true
+      signature_delta:
+        description: Public signature changes only, encoded as base64 VCDIFF
+        required: true
+      signed_hash:
+        description: SHA256 of the offline signed file
+        required: true
+      certificate:
+        description: Base64 public DER certificate, never a private key
+        required: true
+      source_hash:
+        description: SHA256 of the exact input package
+        required: true
+permissions:
+  contents: write
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SOURCE: ${{ inputs.source_hash }}
+      EXPECTED: ${{ inputs.signed_hash }}
+      PLATFORM: ${{ inputs.platform }}
+    steps:
+      - name: Validate public signing data
+        env:
+          DELTA: ${{ inputs.signature_delta }}
+          CERTIFICATE: ${{ inputs.certificate }}
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" =~ ^[0-9a-f]{64}$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s' "$CERTIFICATE" | base64 -d > public.der
+          openssl x509 -inform der -in public.der -out public.pem
+          openssl x509 -in public.pem -checkend 86400 -noout
+          openssl x509 -in public.pem -outform der | cmp - public.der
+          printf '%s' "$DELTA" | base64 -d > signature.delta
+          test "$(gh release view self-1.13.1 -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+      - name: Fetch original and verify signed package
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xdelta3 osslsigncode
+          if [[ "$PLATFORM" == windows ]]; then
+            gh release download pilot-1.13.1 -R "$GITHUB_REPOSITORY" -p Omega-School-1.13.1-Setup.exe -O original
+            file=Omega-School-1.13.1-SelfSigned.exe
+          else
+            gh release download self-1.13.1 -R "$GITHUB_REPOSITORY" -p intermediate.apk -O original
+            file=Omega-School-1.13.1-Release.apk
+          fi
+          echo "$SOURCE  original" | sha256sum -c -
+          xdelta3 -d -s original signature.delta "$file"
+          echo "$EXPECTED  $file" | sha256sum -c -
+          if [[ "$PLATFORM" == windows ]]; then
+            osslsigncode verify -CAfile public.pem -in "$file"
+            cert=Omega-School-publisher.cer
+          else
+            signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+            "$signer" verify --print-certs-pem "$file" > report
+            sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' report | openssl x509 -outform der | cmp - public.der
+            cert=Omega-School-android.cer
+          fi
+          cp public.der "$cert"
+          gh release upload self-1.13.1 -R "$GITHUB_REPOSITORY" "$file" "$cert"
