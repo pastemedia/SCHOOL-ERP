@@ -208,7 +208,11 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       deviceName: deviceName,
       platform: platform,
     );
-    final devId = res['deviceId']?.toString() ?? 'paired-device';
+    final devId = res['deviceId']?.toString();
+    if (devId == null || devId.isEmpty || res['schoolId'] != parsed.instanceId ||
+        res['endpoint'] != parsed.endpoint || res['certPinSha256'] != parsed.certPinSha256) {
+      throw const FormatException('The pairing response does not match this school.');
+    }
     client = c;
     await vault.write('server_endpoint', parsed.endpoint);
     await vault.write('cert_pin', parsed.certPinSha256);

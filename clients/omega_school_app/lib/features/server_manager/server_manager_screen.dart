@@ -103,7 +103,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     }
   }
 
-  Future<void> _remoteAccess() async {
+  Future<void> _remoteAccess({bool pairOnly=false}) async {
     final session = ref.read(appSessionProvider);
     final api = ref.read(appSessionProvider.notifier).client;
     final vault = SecureVault();
@@ -113,6 +113,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => RemoteAccessWizard(
         initialHost: saved,
+        pairOnly: pairOnly,
         localAdmin: !session.isDemoMode && session.isAuthenticated &&
             session.serverEndpoint == 'https://127.0.0.1:54800' &&
             session.hasAnyRole(['SchoolAdmin', 'Principal']),
@@ -393,7 +394,8 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                   children: [
                     FilledButton.icon(onPressed: _generateQr, icon: const Icon(Icons.qr_code_2), label: const Text('Generate Pairing QR')),
                     OutlinedButton.icon(onPressed: _load, icon: const Icon(Icons.refresh), label: const Text('Refresh Health')),
-                    OutlinedButton.icon(onPressed: _remoteAccess, icon: const Icon(Icons.cloud_outlined), label: const Text('Cloudflare setup')),
+                    OutlinedButton.icon(onPressed: () => _remoteAccess(pairOnly: true), icon: const Icon(Icons.qr_code_scanner), label: const Text('Remote pairing QR')),
+                    OutlinedButton.icon(onPressed: () => _remoteAccess(), icon: const Icon(Icons.cloud_outlined), label: const Text('Cloudflare setup')),
                   ],
                 ),
                 if (_qrPngBytes != null) ...[

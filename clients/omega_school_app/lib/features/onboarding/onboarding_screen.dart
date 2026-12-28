@@ -1,3 +1,4 @@
+import 'pairing_scan.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -78,7 +79,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     try {
       final res = await ref.read(appSessionProvider.notifier).probeHealth(ep);
       if (!mounted) return;
-      final bootstrapped = res['bootstrapped'] == true;
+      final bootstrapped = res['bootstrapped'] == true || res['remote'] == true;
       setState(() {
         _statusMessage = bootstrapped
             ? 'School server is online and ready to sign in.'
@@ -159,34 +160,58 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
   }
 
-  Future<void> _pairQr() async {
-    final qr = _qrCtrl.text.trim();
-    if (qr.isEmpty) {
-      setState(() {
-        _statusMessage = 'Paste the pairing QR code text shown in Server Manager first.';
-        _isError = true;
-      });
-      return;
-    }
+  final _pairKey = GlobalKey();
+
+  Future<void> _pairQr({bool camera=false, bool image=false}) async {
+    if(_busy)return;
     setState(() {
       _busy = true;
       _statusMessage = null;
       _isError = false;
     });
+    bool network=false;
     try {
+      final raw=camera?await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder:(_)=>const PairCamera())):
+        image?await chooseSchoolCode():_qrCtrl.text;
+      if(!mounted||raw==null)return;
+      final qr=raw.trim();
+      final school=validateSchoolCode(qr);
+      final approved=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+        title:const Text('Connect to this school?'),
+        content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+          SelectableText(school.endpoint,style:Theme.of(ctx).textTheme.titleMedium),
+          const SizedBox(height:12),
+          const Text('Check the address with your school before pairing. This replaces the selected server. You will still need your own account to sign in.'),
+        ])),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),
+          FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Pair device'))
+        ]));
+      if(!mounted||approved!=true)return;
+      network=true;
       final parsed = await ref.read(appSessionProvider.notifier).redeemPairingQr(
-            qr,
+            qr, platform: Theme.of(context).platform.name,
             deviceName: _deviceNameCtrl.text.trim().isEmpty ? 'Omega Device' : _deviceNameCtrl.text.trim(),
           );
       if (!mounted) return;
+      _qrCtrl.clear();
+      _emailCtrl.clear();
+      _passCtrl.clear();
+      _totpCtrl.clear();
+      _showMfaInput=false;
       _endpointCtrl.text = parsed.endpoint;
+      final tab=_pairKey.currentContext;
+      if(tab!=null && tab.mounted)DefaultTabController.of(tab).animateTo(0);
       setState(() {
-        _statusMessage = 'Device paired securely with ${parsed.endpoint}. You can sign in now.';
+        _statusMessage = 'Device paired with ${parsed.endpoint}. Sign in with your school account.';
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _statusMessage = friendlyErrorMessage(e);
+        _statusMessage = network?'Pairing failed. Check the connection or request a fresh single-use code.':
+            e is FormatException && e.message.contains('expired')?'This pairing code has expired. Request a new code.':
+            'Use a valid school HTTPS pairing QR. For remote access, ask for the QR from Cloudflare setup.';
         _isError = true;
       });
     } finally {
@@ -302,7 +327,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                         ],
                       ),
                       const SizedBox(height: 6),
-                      const Text('Connect to school Wi-Fi to sign in, or explore a demo below.'),
+                      const Text('Use Pair QR to connect remotely or sign in to your school.'),
                       const SizedBox(height: 12),
                       const TabBar(
                         isScrollable: true,
@@ -411,16 +436,22 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                 children: [
                                   const OmegaStepHint(
                                     text:
-                                        'Open Server Manager on the school office PC, copy the one-time QR pairing text, and paste it here.',
+                                        'Use the one-time QR issued by your school. Scan it, open a screenshot or paste the pairing text.',
                                   ),
                                   const SizedBox(height: 10),
                                   TextField(
+                                    key:_pairKey,
                                     controller: _deviceNameCtrl,
                                     decoration:
                                         const InputDecoration(labelText: 'Name for this Device (e.g. Front Desk PC)'),
                                   ),
                                   const SizedBox(height: 10),
+                                  if(supportsPairCamera)
+                                    FilledButton.icon(onPressed:_busy?null:()=>_pairQr(camera:true),icon:const Icon(Icons.qr_code_scanner),label:const Text('Scan school QR')),
+                                  OutlinedButton.icon(onPressed:_busy?null:()=>_pairQr(image:true),icon:const Icon(Icons.image_outlined),label:const Text('Open QR image')),
+                                  const SizedBox(height:10),
                                   TextField(
+                                    enableSuggestions:false,autocorrect:false,
                                     controller: _qrCtrl,
                                     maxLines: 4,
                                     decoration: InputDecoration(
@@ -430,7 +461,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                                   ),
                                   const SizedBox(height: 12),
                                   FilledButton.icon(
-                                    onPressed: _busy ? null : _pairQr,
+                                    onPressed: _busy ? null : () => _pairQr(),
                                     icon: const Icon(Icons.verified_user_outlined),
                                     label: const Text('Verify & Pair Device'),
                                   ),

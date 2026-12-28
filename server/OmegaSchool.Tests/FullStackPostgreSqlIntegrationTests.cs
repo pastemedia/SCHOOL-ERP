@@ -500,13 +500,11 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var pairToken = (await pairGen.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
 
         _client.DefaultRequestHeaders.Authorization = null;
-        var redeem1 = await _client.PostAsJsonAsync("/api/v1/pairing/redeem", new { token = pairToken, deviceName = "Phone 1", platform = "Android", appVersion = "1.0.0" });
-        redeem1.EnsureSuccessStatusCode();
-        var deviceId = (await redeem1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deviceId").GetGuid();
-
-        // Reusing single-use QR token MUST fail
-        var redeem2 = await _client.PostAsJsonAsync("/api/v1/pairing/redeem", new { token = pairToken, deviceName = "Phone 2", platform = "iOS", appVersion = "1.0.0" });
-        Assert.Equal(HttpStatusCode.Unauthorized, redeem2.StatusCode);
+        var pairAttempts = await Task.WhenAll(new[] { "Android", "Windows" }.Select(platform =>
+            _client.PostAsJsonAsync("/api/v1/pairing/redeem", new { token = pairToken, deviceName = platform, platform, appVersion = "1.9.0" })));
+        var accepted = Assert.Single(pairAttempts, r => r.IsSuccessStatusCode);
+        Assert.Single(pairAttempts, r => r.StatusCode == HttpStatusCode.Unauthorized);
+        var deviceId = (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("deviceId").GetGuid();
 
         SetBearer(adminToken);
         var cmdId = Guid.NewGuid();

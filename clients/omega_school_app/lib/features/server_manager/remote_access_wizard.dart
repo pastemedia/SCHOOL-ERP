@@ -31,6 +31,7 @@ String? schoolHostname(String input) {
 class RemoteAccessWizard extends StatefulWidget {
   final Future<Map<String, dynamic>> Function(String endpoint) issue;
   final bool localAdmin;
+  final bool pairOnly;
   final String? initialHost;
   final ValueChanged<String> verified;
   const RemoteAccessWizard(
@@ -38,6 +39,7 @@ class RemoteAccessWizard extends StatefulWidget {
       required this.issue,
       required this.verified,
       this.initialHost,
+      this.pairOnly = false,
       this.localAdmin = false});
 
   @override
@@ -52,7 +54,7 @@ class _RemoteAccessWizardState extends State<RemoteAccessWizard> {
     'Verify and pair'
   ];
   late final input = TextEditingController(text: widget.initialHost);
-  int page = 0;
+  late int page = widget.pairOnly && schoolHostname(widget.initialHost ?? '') != null ? 3 : 0;
   bool busy = false, installed = false, published = false, approved = false;
   String? error, payload;
   Uint8List? code;
@@ -387,7 +389,29 @@ class _RemoteAccessWizardState extends State<RemoteAccessWizard> {
                         if (payload != null) ...[
                           const Text(
                               'Server matched. Give this code privately to one approved person. It expires in about 10 minutes.'),
-                          Image.memory(code!, width: 240, height: 240),
+                          InkWell(
+                              onTap: () => showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => Dialog(
+                                      backgroundColor: Colors.white,
+                                      child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Flexible(
+                                                child: Image.memory(code!,
+                                                    filterQuality:
+                                                        FilterQuality.none)),
+                                            TextButton(
+                                                onPressed: () =>
+                                                    Navigator.pop(ctx),
+                                                child: const Text('Close'))
+                                          ]))),
+                              child: Image.memory(code!,
+                                  width: 280,
+                                  height: 280,
+                                  filterQuality: FilterQuality.none,
+                                  semanticLabel: 'Enlarge pairing QR')),
+                          const Center(child: Text('Tap QR to enlarge')),
                           ExpansionTile(
                               title: const Text('Show pairing text'),
                               children: [
@@ -395,7 +419,7 @@ class _RemoteAccessWizardState extends State<RemoteAccessWizard> {
                                     style: const TextStyle(fontSize: 12)),
                               ]),
                           const Text(
-                              'On the device, turn off school Wi-Fi. Paste the pairing text in the ERP pairing screen and sign in. Check that the account sees only its authorized records. Repeat with a new code for each device.'),
+                              'On the device, turn off school Wi-Fi. Open Pair QR → Scan school QR, confirm the school address and sign in. You can also open a QR image. Check that the account sees only its authorized records. Repeat with a new code for each device.'),
                         ],
                         const Divider(),
                         const Text(

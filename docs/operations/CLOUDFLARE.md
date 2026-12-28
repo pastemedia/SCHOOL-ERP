@@ -1,4 +1,4 @@
-# Remote school access (1.8)
+# Remote school access (1.9)
 
 Automatic setup runs on the installed Windows school server. Back up and update the server and clients together. Use an active Cloudflare DNS zone, a new subdomain and a short-lived API token. Domain fees, Cloudflare usage limits and school privacy rules still apply. This publishes a login endpoint on the internet. Decide whether your school permits public access before continuing.
 
@@ -15,3 +15,11 @@ Automatic setup runs on the installed Windows school server. Back up and update 
 * For origin errors check the school service, TLS certificate and cloudflare-origin.pem in ProgramData/Omega/SchoolERP/config. The service must have outbound access to Cloudflare (port 7844) and HTTPS. Do not open inbound ports or disable TLS verification.
 * To shut down access remove the exact published DNS record and tunnel route first. Stop the dedicated Cloudflared service, revoke the connector credential and delete the dedicated tunnel in Cloudflare. Have Windows IT remove only the service and protected connector folder created by this installation. Uninstalling the ERP alone does not remove Cloudflare resources.
 * The connector is pinned to release 2026.12.2. Review Cloudflare security advisories and coordinate updates with school IT. The wizard will refuse an unexpected binary hash.
+
+## Pair by scanning a QR code
+
+On the local server go to Server Manager → Health & Pairing → Remote pairing QR. With a saved Cloudflare address this opens the verification step. Otherwise complete Cloudflare setup first. Verify the address and issue a separate code for each authorized device. Tap the image to enlarge it. Each code is private and single use, and normally expires after 10 minutes.
+
+On Android, open the ERP app and choose Pair QR → Scan school QR. Allow camera access and center the code. If the code is on the same phone or the camera is unavailable, use Open QR image with a PNG or JPEG of up to 8 MB. Windows users can open the QR image or paste the pairing text. Use a trusted delivery channel and delete the image after pairing.
+
+Check the complete HTTPS address against the address supplied independently by the school. Cancel if it differs. Select Pair device, then sign in with the staff, student or guardian account. Pairing alone grants no account permissions. Test on mobile data with Wi-Fi off. If the code expired or was already used, request a new one. Codes pointing to 127.0.0.1 cannot connect another device to the school.

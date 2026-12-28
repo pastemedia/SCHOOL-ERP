@@ -827,7 +827,15 @@ public static class AuthAndPairingEndpoints
             token.RedeemedAtUtc = DateTimeOffset.UtcNow;
             token.RedeemedDeviceId = device.Id;
             db.PairedDevices.Add(device);
-            await db.SaveChangesAsync();
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // The competing request redeemed the token. EF rolls back this device.
+                return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Pairing code already used. Request a new code." }, statusCode: 401);
+            }
 
             return Results.Ok(new
             {
