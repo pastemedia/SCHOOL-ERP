@@ -42,5 +42,11 @@ jobs:
           keytool -genkeypair -keyalg RSA -keysize 2048 -keystore "$RUNNER_TEMP/example.jks" -alias "$KEY_ALIAS" -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD -dname 'CN=Disposable CI fixture' -validity 2
           export KEYSTORE="$(base64 -w0 "$RUNNER_TEMP/example.jks")"
           flutter pub get
-          bash ../../deployment/signing/sign-android.sh
+          log="$RUNNER_TEMP/fixture-build.log"
+          if ! bash ../../deployment/signing/sign-android.sh > "$log" 2>&1; then
+            tail -100 "$log" | grep -v 'https://' | tail -40 | while IFS= read -r line; do
+              printf '::error title=Disposable fixture::%s\n' "${line//%/%25}"
+            done
+            exit 1
+          fi
           test ! -e "$RUNNER_TEMP/school.jks"
