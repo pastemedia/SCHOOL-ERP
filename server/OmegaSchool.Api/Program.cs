@@ -96,6 +96,22 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         };
         options.Events = new JwtBearerEvents
         {
+            OnTokenValidated = async context =>
+            {
+                var principal = context.Principal!;
+                var raw = principal.FindFirst("device_id")?.Value;
+                if (raw == null) return;
+                var db = context.HttpContext.RequestServices.GetRequiredService<OmegaSchoolDbContext>();
+                if (!Guid.TryParse(raw, out var device) ||
+                    !Guid.TryParse(principal.FindFirst("school_id")?.Value, out var school) ||
+                    !Guid.TryParse(principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var user) ||
+                    !await db.PairedDevices.AsNoTracking().AnyAsync(d =>
+                        d.Id == device && d.SchoolId == school && d.RevokedAtUtc == null &&
+                        db.Users.Any(u => u.Id == user && u.SchoolId == school && u.IsActive &&
+                            (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow)),
+                        context.HttpContext.RequestAborted))
+                    context.Fail("Paired device or account no longer active.");
+            },
             OnMessageReceived = context =>
             {
                 var accessToken = context.Request.Query["access_token"];

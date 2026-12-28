@@ -103,6 +103,13 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   final LocalOfflineCache cache;
   final SecureVault vault;
   OmegaApiClient? client;
+  bool _retryRestore = false, _checking = false;
+  int _epoch = 0;
+  void _cancelRestore() {
+    _retryRestore = false;
+    _epoch++;
+  }
+
 
   AppSessionNotifier({required this.cache, required this.vault}) : super(const AppSessionState());
 
@@ -127,6 +134,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
   void enterDemoWorkspace({required List<String> roles, String userName = 'Demo Admin'}) {
+    _cancelRestore();
     state = state.copyWith(
       isPaired: true,
       isAuthenticated: true,
@@ -158,6 +166,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
   Future<void> selectSchool(String endpoint) async {
+    _cancelRestore();
     final saved = (await _profiles())[endpoint];
     if (state.isAuthenticated || saved == null) throw StateError('Sign out and pair the school first.');
     pairServer(endpoint:endpoint, certPinSha256:saved['pin'], deviceId:saved['device']);
@@ -165,12 +174,13 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
 
   Future<void> forgetSchool(String endpoint) async {
     if (state.isAuthenticated) throw StateError('Sign out first.');
+    _cancelRestore();
     final profiles = (await _profiles())..remove(endpoint);
     await vault.write(_profilesKey, jsonEncode(profiles));
     if (state.serverEndpoint == endpoint) {
       client = null;
       state = AppSessionState(locale:state.locale);
-      for(final key in ['server_endpoint','cert_pin','device_id']) {
+      for(final key in ['server_endpoint','cert_pin','device_id','access_token','refresh_token']) {
         await vault.delete(key);
       }
     }
@@ -186,14 +196,19 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     );
   }
 
-  OmegaApiClient _buildClient(String endpoint, String? certPin) => OmegaApiClient(
+  OmegaApiClient _buildClient(String endpoint, String? certPin) {
+    final epoch = _epoch;
+    return OmegaApiClient(
         baseUrl: endpoint,
         certPinSha256: (certPin ?? '').isEmpty ? installedPin(endpoint) : certPin,
-        onTokensRefreshed: (tokens) {
-          vault.write('access_token', tokens.accessToken);
-          vault.write('refresh_token', tokens.refreshToken);
+        onTokensRefreshed: (tokens) async {
+          if (epoch != _epoch) return;
+          // Persist the new single-use refresh credential first.
+          await vault.write('refresh_token', tokens.refreshToken);
+          if (epoch == _epoch) await vault.write('access_token', tokens.accessToken);
         },
       );
+  }
 
   Future<Map<String, dynamic>> probeHealth(String endpoint) async {
     final c = _buildClient(endpoint, state.certPinSha256);
@@ -201,6 +216,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
   }
 
   Future<QrPairingPayload> redeemPairingQr(String rawJson, {String deviceName = 'Omega Client', String platform = 'CrossPlatform'}) async {
+    _cancelRestore();
     final parsed = QrPairingPayload.parse(rawJson.trim());
     final c = _buildClient(parsed.endpoint, parsed.certPinSha256);
     final res = await c.redeemPairingToken(
@@ -214,6 +230,8 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       throw const FormatException('The pairing response does not match this school.');
     }
     client = c;
+    await vault.delete('refresh_token');
+    await vault.delete('access_token');
     await vault.write('server_endpoint', parsed.endpoint);
     await vault.write('cert_pin', parsed.certPinSha256);
     await vault.write('device_id', devId);
@@ -223,6 +241,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       certPinSha256: parsed.certPinSha256,
       deviceId: devId,
     );
+    await rememberPairing();
     return parsed;
   }
 
@@ -232,17 +251,24 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     required String password,
     String? totpCode,
   }) async {
+    _cancelRestore();
     if (state.isPaired && state.serverEndpoint != endpoint) {
       throw StateError('Select or pair the matching school before signing in.');
     }
     if (!state.isPaired && (await pairedSchools()).contains(endpoint)) await selectSchool(endpoint);
     final c = _buildClient(endpoint, state.certPinSha256);
-    final tokens = await c.login(
-      email.trim(),
-      password,
-      totpCode: totpCode?.trim(),
-      deviceId: state.deviceId.isNotEmpty ? state.deviceId : null,
-    );
+    final AuthTokens tokens;
+    try {
+      tokens = await c.login(
+        email.trim(),
+        password,
+        totpCode: totpCode?.trim(),
+        deviceId: state.deviceId.isNotEmpty ? state.deviceId : null,
+      );
+    } on OmegaApiException catch (e) {
+      if (e.code == 'DEVICE_REVOKED') await _endRejected(e);
+      rethrow;
+    }
     final me = await c.getMe();
     client = c;
     await vault.write('cert_pin', state.certPinSha256);
@@ -282,6 +308,7 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     required String adminEmail,
     required String adminPassword,
   }) async {
+    _cancelRestore();
     final c = _buildClient(endpoint, '');
     final tokens = await c.bootstrapSchool(
       bootstrapToken: bootstrapToken.trim(),
@@ -353,23 +380,70 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     }
   }
 
+  Future<void> checkConnection({bool startup = false}) async {
+    if (_checking) return;
+    _checking = true;
+    try {
+      if (!state.isAuthenticated) {
+        if (startup || _retryRestore) await tryRestoreSession();
+        return;
+      }
+      final c = client;
+      if (state.isDemoMode || c == null || state.deviceId.isEmpty) return;
+      if (c.sessionRejection == null) {
+        try { await c.checkSession(); } catch (_) { /* Retry when online. */ }
+      }
+      if (mounted && identical(client,c) && c.sessionRejection != null) {
+        await _endRejected(c.sessionRejection!);
+      }
+    } finally {
+      _checking = false;
+    }
+  }
+
+  Future<void> _endRejected(OmegaApiException rejection) async {
+    final endpoint = state.serverEndpoint;
+    final revoked = rejection.code == 'DEVICE_REVOKED';
+    if (revoked) {
+      await logout(contactServer: false);
+      await forgetSchool(endpoint);
+      return;
+    }
+    // A rejected legacy session requires sign-in, not removal of school pairing or drafts.
+    _cancelRestore();
+    client = null;
+    await vault.delete('access_token');
+    await vault.delete('refresh_token');
+    cache.clearAll();
+    state = AppSessionState(locale:state.locale, isPaired:state.isPaired,
+      serverEndpoint:endpoint, certPinSha256:state.certPinSha256, deviceId:state.deviceId);
+  }
+
   Future<void> tryRestoreSession() async {
+    final epoch = _epoch;
     final endpoint = await vault.read('server_endpoint');
     final accessToken = await vault.read('access_token');
     final refreshToken = await vault.read('refresh_token');
-    if (endpoint == null || endpoint.isEmpty ||
-        ((accessToken == null || accessToken.isEmpty) &&
-            (refreshToken == null || refreshToken.isEmpty))) {
-      return;
-    }
-
+    if (endpoint == null || endpoint.isEmpty) return;
     final certPin = await vault.read('cert_pin') ?? '';
     final devId = await vault.read('device_id') ?? '';
+    if (!mounted || epoch != _epoch || state.isAuthenticated) return;
+    if (devId.isNotEmpty && certPin.isNotEmpty) {
+      state = state.copyWith(isPaired:true,serverEndpoint:endpoint,
+        certPinSha256:certPin,deviceId:devId);
+      await rememberPairing();
+    }
+    if ((accessToken == null || accessToken.isEmpty) &&
+        (refreshToken == null || refreshToken.isEmpty)) return;
+    if (epoch != _epoch) return;
     final c = _buildClient(endpoint, certPin);
     c.setTokens(accessToken, refreshToken);
     try {
       final me = await c.getMe();
+      if (!mounted || epoch != _epoch) return;
+      _retryRestore = false;
       await cache.openFor(me['schoolId']?.toString() ?? '', me['userId']?.toString() ?? '');
+      if (!mounted || epoch != _epoch) return;
       client = c;
       final roles = (me['roles'] as List<dynamic>? ?? const []).map((e) => e.toString()).toList();
       state = state.copyWith(
@@ -389,22 +463,35 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
         conflictSyncCount: cache.conflictCount,
       );
     } catch (_) {
-      await vault.delete('access_token');
-      await vault.delete('refresh_token');
+      if (!mounted || epoch != _epoch) return;
+      if (c.sessionRejection != null) {
+        await _endRejected(c.sessionRejection!);
+      } else {
+        _retryRestore = true;
+      }
     }
   }
 
-  Future<void> logout() async {
+  Future<void> logout({bool contactServer = true}) async {
+    _cancelRestore();
     try { await _running; } catch (_) { /* Explicit logout still clears the device. */ }
     try {
-      await client?.logout();
+      if (contactServer) await client?.logout();
     } catch (_) {}
     client = null;
     await cache.clearAllAndPersist();
     final schools = await vault.read(_profilesKey);
     await vault.clearAll();
     if (schools != null) await vault.write(_profilesKey, schools);
-    state = AppSessionState(locale: state.locale);
+    if (contactServer && state.deviceId.isNotEmpty && state.certPinSha256.isNotEmpty) {
+      await vault.write('server_endpoint',state.serverEndpoint);
+      await vault.write('device_id',state.deviceId);
+      await vault.write('cert_pin',state.certPinSha256);
+      state = AppSessionState(locale:state.locale, isPaired:true, serverEndpoint:state.serverEndpoint,
+        certPinSha256:state.certPinSha256,deviceId:state.deviceId);
+    } else {
+      state = AppSessionState(locale: state.locale);
+    }
   }
 }
 

@@ -256,15 +256,34 @@ public sealed class SecurityHardeningIntegrationTests : IAsyncLifetime
             deviceId
         });
         Assert.Equal(HttpStatusCode.OK, devLogin.StatusCode);
-        var devRefresh = (await devLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refreshToken").GetString()!;
+        var loginResult = await devLogin.Content.ReadFromJsonAsync<JsonElement>();
+        var devRefresh = loginResult.GetProperty("refreshToken").GetString()!;
+
+        await using (var verification = _factory.Services.CreateAsyncScope())
+        {
+            var store = verification.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+            var tokenHash = CryptoHelpers.Sha256Hex(devRefresh);
+            var pairedSession = await store.RefreshSessions.SingleAsync(x => x.TokenHash == tokenHash);
+            Assert.Equal(DateTimeOffset.MaxValue, pairedSession.ExpiresAtUtc);
+        }
+        var deviceAccess = loginResult.GetProperty("accessToken").GetString()!;
+        SetBearer(deviceAccess);
+        Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync("/api/v1/me")).StatusCode);
+        SetBearer(rotJson.GetProperty("accessToken").GetString()!);
 
         // Revoke device
         var revokeResp = await _client.PostAsync($"/api/v1/pairing/devices/{deviceId}/revoke", content: null);
         Assert.Equal(HttpStatusCode.OK, revokeResp.StatusCode);
 
+        SetBearer(deviceAccess);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/v1/me")).StatusCode);
+        SetBearer(rotJson.GetProperty("accessToken").GetString()!);
+
         // Refresh on revoked device fails
         var revokedRefresh = await _client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = devRefresh });
         Assert.Equal(HttpStatusCode.Unauthorized, revokedRefresh.StatusCode);
+
+        Assert.Contains("DEVICE_REVOKED", await revokedRefresh.Content.ReadAsStringAsync());
 
         // Login on revoked device fails
         var revokedLogin = await _client.PostAsJsonAsync("/api/v1/auth/login", new

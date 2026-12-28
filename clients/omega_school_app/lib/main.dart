@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -40,20 +41,51 @@ class OmegaSchoolApp extends ConsumerStatefulWidget {
   ConsumerState<OmegaSchoolApp> createState() => _OmegaSchoolAppState();
 }
 
-class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(appSessionProvider.notifier).tryRestoreSession();
+class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> with WidgetsBindingObserver {
+  Timer? _monitor;
+  bool _foreground = true;
+
+  void _schedule() {
+    _monitor?.cancel();
+    if (!_foreground || !mounted) return;
+    final session = ref.read(appSessionProvider);
+    if (!session.isPaired || session.deviceId.isEmpty ||
+        (session.isAuthenticated && session.isDemoMode)) return;
+    _monitor = Timer.periodic(const Duration(minutes: 1), (_) {
+      unawaited(ref.read(appSessionProvider.notifier).checkConnection());
     });
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(ref.read(appSessionProvider.notifier).checkConnection(startup:true));
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _schedule();
+    if (_foreground) unawaited(ref.read(appSessionProvider.notifier).checkConnection());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _monitor?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    ref.listen(appSessionProvider.select((s) => (s.deviceId,s.isPaired,s.isAuthenticated)), (_, next) => _schedule());
     final session = ref.watch(appSessionProvider);
 
     return MaterialApp(
+      key: ValueKey(session.isAuthenticated),
       title: 'Omega School ERP',
       debugShowCheckedModeBanner: false,
       theme: session.highContrast ? OmegaTheme.highContrast() : OmegaTheme.light(),

@@ -1,5 +1,6 @@
 library omega_api_client;
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -188,7 +189,8 @@ class OmegaApiClient {
   String? _accessToken;
   String? _refreshToken;
   Future<bool>? _refreshInFlight;
-  void Function(AuthTokens tokens)? onTokensRefreshed;
+  FutureOr<void> Function(AuthTokens tokens)? onTokensRefreshed;
+  OmegaApiException? sessionRejection;
 
   OmegaApiClient({
     required String baseUrl,
@@ -225,7 +227,9 @@ class OmegaApiClient {
             !isAuthPath &&
             _refreshToken != null &&
             _refreshToken!.isNotEmpty) {
-          final refreshedOk = await _refreshSingleFlight();
+          // A concurrent request may have already rotated this access token.
+          final refreshedOk = (err.requestOptions.headers['Authorization'] != 'Bearer $_accessToken' &&
+              _accessToken != null) || await _refreshSingleFlight();
           if (refreshedOk) {
             try {
               err.requestOptions.extra['_authRetried'] = true;
@@ -254,10 +258,20 @@ class OmegaApiClient {
     final future = () async {
       try {
         final refreshed = await refreshSession(tokenToUse);
+        if (_refreshToken != tokenToUse) return false;
         _accessToken = refreshed.accessToken;
         _refreshToken = refreshed.refreshToken;
-        onTokensRefreshed?.call(refreshed);
+        await onTokensRefreshed?.call(refreshed);
         return true;
+      } on OmegaApiException catch (e) {
+        // A connection error, throttling or a gateway failure is not a logout.
+        if (e.statusCode == 401 && (e.code == 'UNAUTHORIZED' || e.code == 'DEVICE_REVOKED') &&
+            _refreshToken == tokenToUse) {
+          sessionRejection = e;
+          _accessToken = null;
+          _refreshToken = null;
+        }
+        return false;
       } catch (_) {
         return false;
       }
@@ -272,6 +286,7 @@ class OmegaApiClient {
   }
 
   void setTokens(String? accessToken, String? refreshToken) {
+    sessionRejection = null;
     _accessToken = accessToken;
     _refreshToken = refreshToken;
   }
@@ -371,6 +386,10 @@ class OmegaApiClient {
       setTokens(null, null);
     }
   }
+
+  Future<void> checkSession() => _guard(() async {
+        await _dio.get<Map<String, dynamic>>('/api/v1/me', queryParameters: {'sessionOnly': 'true'});
+      });
 
   Future<Map<String, dynamic>> getMe() => _guard(() async {
         final res = await _dio.get<Map<String, dynamic>>('/api/v1/me');

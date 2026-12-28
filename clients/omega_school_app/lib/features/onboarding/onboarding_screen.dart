@@ -14,7 +14,7 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 }
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
-  final _endpointCtrl = TextEditingController(text: 'https://127.0.0.1:54800');
+  late final _endpointCtrl = TextEditingController(text: ref.read(appSessionProvider).serverEndpoint);
   final _emailCtrl = TextEditingController(text: 'admin@kvps.test');
   final _passCtrl = TextEditingController();
   final _totpCtrl = TextEditingController();
@@ -270,6 +270,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(appSessionProvider.select((s) => s.isPaired ? s.serverEndpoint : null), (_, endpoint) {
+      if (endpoint != null && _endpointCtrl.text != endpoint) {
+        _endpointCtrl.text = endpoint;
+        _passCtrl.clear();
+        _totpCtrl.clear();
+      }
+    });
     final l10n = AppLocalizations.of(context);
     final session = ref.watch(appSessionProvider);
 

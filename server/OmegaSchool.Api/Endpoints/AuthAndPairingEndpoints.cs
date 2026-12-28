@@ -267,12 +267,15 @@ public static class AuthAndPairingEndpoints
         // Login
         api.MapPost("/auth/login", async (
             LoginRequest req,
+            HttpContext loginContext,
             UserManager<AppUser> userManager,
             OmegaSchoolDbContext db,
             JwtTokenService jwt,
             ICurrentUserContext current,
             ISecretProtector protector) =>
         {
+            if (loginContext.Items.ContainsKey("RemoteSchoolRequest") && req.DeviceId == null)
+                return Results.Json(new { code = "PAIRING_REQUIRED", message = "Pair this device with the school QR before remote sign-in." }, statusCode: 401);
             var user = await userManager.FindByNameAsync(req.UserNameOrEmail)
                        ?? await userManager.FindByEmailAsync(req.UserNameOrEmail);
 
@@ -322,7 +325,7 @@ public static class AuthAndPairingEndpoints
                 var dev = await db.PairedDevices.FirstOrDefaultAsync(d => d.Id == req.DeviceId && d.SchoolId == user.SchoolId);
                 if (dev is null || !dev.IsActive)
                 {
-                    return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Device has been revoked. Please re-pair." }, statusCode: 401);
+                    return Results.Json(new { code = "DEVICE_REVOKED", message = "Device has been revoked. Please re-pair." }, statusCode: 401);
                 }
                 dev.UserId = user.Id;
                 dev.LastSeenAtUtc = DateTimeOffset.UtcNow;
@@ -339,7 +342,7 @@ public static class AuthAndPairingEndpoints
                 UserId = user.Id,
                 DeviceId = req.DeviceId,
                 TokenHash = CryptoHelpers.Sha256Hex(rawRefresh),
-                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+                ExpiresAtUtc = req.DeviceId.HasValue ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddDays(14),
                 CreatedBy = user.Id,
                 UpdatedBy = user.Id
             });
@@ -371,6 +374,10 @@ public static class AuthAndPairingEndpoints
                 return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Invalid refresh token." }, statusCode: 401);
             }
 
+            if (session.DeviceId.HasValue && !await db.PairedDevices.AsNoTracking().AnyAsync(d =>
+                d.Id == session.DeviceId && d.SchoolId == session.SchoolId && d.RevokedAtUtc == null))
+                return Results.Json(new { code = "DEVICE_REVOKED", message = "School administrator revoked this device." }, statusCode: 401);
+
             // Token reuse detection: revoke entire token family
             if (session.RevokedAtUtc is not null)
             {
@@ -391,17 +398,8 @@ public static class AuthAndPairingEndpoints
                 return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Refresh token expired." }, statusCode: 401);
             }
 
-            if (session.DeviceId is not null)
-            {
-                var dev = await db.PairedDevices.AsNoTracking().FirstOrDefaultAsync(d => d.Id == session.DeviceId);
-                if (dev is null || !dev.IsActive)
-                {
-                    return Results.Json(new { code = ErrorCodes.Unauthorized, message = "Paired device was revoked." }, statusCode: 401);
-                }
-            }
-
             var user = await userManager.FindByIdAsync(session.UserId.ToString());
-            if (user is null || !user.IsActive)
+            if (user is null || !user.IsActive || user.AccessExpiresAtUtc <= DateTimeOffset.UtcNow)
             {
                 return Results.Json(new { code = ErrorCodes.Unauthorized, message = "User inactive." }, statusCode: 401);
             }
@@ -414,7 +412,7 @@ public static class AuthAndPairingEndpoints
                 FamilyId = session.FamilyId,
                 DeviceId = session.DeviceId,
                 TokenHash = CryptoHelpers.Sha256Hex(rawNext),
-                ExpiresAtUtc = DateTimeOffset.UtcNow.AddDays(14),
+                ExpiresAtUtc = session.DeviceId.HasValue ? DateTimeOffset.MaxValue : DateTimeOffset.UtcNow.AddDays(14),
                 CreatedBy = session.UserId,
                 UpdatedBy = session.UserId
             };
@@ -722,10 +720,13 @@ public static class AuthAndPairingEndpoints
 
         // Me (identity + effective scopes)
         api.MapGet("/me", async (
+            HttpRequest request,
             ICurrentUserContext current,
             OmegaSchoolDbContext db,
             IResourceAuthorizationService authz) =>
         {
+            // JWT validation already checked the paired device. Avoid loading the roster on each heartbeat.
+            if (request.Query["sessionOnly"] == "true") return Results.Ok(new { active = true });
             var school = await db.Schools.AsNoTracking().FirstOrDefaultAsync(s => s.Id == current.SchoolId);
             var studentIds = await authz.GetAuthorizedStudentIdsAsync();
             var sectionIds = await authz.GetAssignedSectionIdsAsync();

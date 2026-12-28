@@ -23,3 +23,11 @@ On the local server go to Server Manager → Health & Pairing → Remote pairing
 On Android, open the ERP app and choose Pair QR → Scan school QR. Allow camera access and center the code. If the code is on the same phone or the camera is unavailable, use Open QR image with a PNG or JPEG of up to 8 MB. Windows users can open the QR image or paste the pairing text. Use a trusted delivery channel and delete the image after pairing.
 
 Check the complete HTTPS address against the address supplied independently by the school. Cancel if it differs. Select Pair device, then sign in with the staff, student or guardian account. Pairing alone grants no account permissions. Test on mobile data with Wi-Fi off. If the code expired or was already used, request a new one. Codes pointing to 127.0.0.1 cannot connect another device to the school.
+
+## Staying connected after pairing (1.10)
+
+Update the school server and client together. Pair each remote device once and sign in with the school account. New and renewed paired sessions have no scheduled sign-out. Short-lived access tokens still rotate. Previously expired sessions need one sign-in. Unpaired local sessions keep the 14-day refresh limit. Remote sign-in requires a paired device.
+
+The app keeps the school and credentials in platform-protected storage. On startup it checks the school before showing records. A temporary outage can leave the sign-in screen visible. Leave the app open for automatic retry or reopen it after reconnecting. Manual sign-out clears local account data but retains school pairing. Use Forget School on a shared device. Account suspension, account expiry and token reuse protection still apply.
+
+In Server Manager, revoke a lost device under Health & Pairing. The server rejects its next authenticated API request even with an unexpired access token. The app checks on resume and each minute in the foreground. An offline device cannot receive revocation until it reconnects. The app clears local account data, including unsynced drafts, after confirmed device revocation. Protect the device with a screen lock.
