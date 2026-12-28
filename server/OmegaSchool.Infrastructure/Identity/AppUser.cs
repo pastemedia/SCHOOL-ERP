@@ -6,6 +6,7 @@ public class AppUser : IdentityUser<Guid>
 {
     public Guid SchoolId { get; set; }
     public string FullName { get; set; } = string.Empty;
+    public int AccessVersion { get; set; }
     public bool IsActive { get; set; } = true;
     public bool MfaEnabled { get; set; }
     public string? TotpSecretProtected { get; set; }

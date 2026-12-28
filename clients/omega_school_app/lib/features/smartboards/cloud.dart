@@ -309,7 +309,7 @@ class _LibraryState extends State<_Library> {
                                 "Send ${cmd.substring(6)} to ${x['asset']} in ${x['room']}? This may interrupt a class. Verify device status before retrying.")) {
                           return;
                         }
-                        if (!context.mounted) return;
+                        if (!mounted) return;
                         if (cmd == 'revoke' &&
                             !await _confirm(context,
                                 "Remove ${x['asset']} and invalidate its link?")) {

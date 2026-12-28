@@ -184,6 +184,19 @@ class ReportJobDto {
 
 /// Typed HTTP client for Omega School ERP `/api/v1`.
 class OmegaApiClient {
+  Future<List<Map<String, dynamic>>> deliveryStatus() => _guard(() async =>
+      (await _dio.get<List<dynamic>>('/api/v1/access/delivery')).data!.cast<Map<String, dynamic>>());
+
+  Future<Map<String,dynamic>> accessLinks() => _guard(() async =>
+      (await _dio.get<Map<String,dynamic>>('/api/v1/access/links')).data!);
+  Future<void> changeAccess(String section,String id,Map<String,dynamic> body) => _guard(() async {
+    await _dio.post('/api/v1/access/$section/$id',data:body);
+  });
+  Future<List<Map<String,dynamic>>> guardianAccounts() => _guard(() async =>
+      (await _dio.get<List<dynamic>>('/api/v1/guardian-accounts')).data!.cast<Map<String,dynamic>>());
+  Future<void> openFiscalYear(int year) => _guard(() async {
+    await _dio.post('/api/v1/finance/fiscal-periods/open/$year');
+  });
   Future<List<Map<String, dynamic>>> chatRooms() => _guard(() async {
         final res = await _dio.get<List<dynamic>>('/api/v1/chat/rooms');
         return (res.data ?? []).cast<Map<String, dynamic>>();
@@ -195,9 +208,17 @@ class OmegaApiClient {
         return (res.data ?? []).cast<Map<String, dynamic>>();
       });
 
-  Future<Map<String, dynamic>> sendChat(String room, String clientId, String body) => _guard(() async {
+  Future<bool> waitForChat(String room, String? latest) => _guard(() async {
+    final response = await _dio.get('/api/v1/chat/$room/wait',
+        queryParameters: {if(latest!=null)'latest':latest});
+    return response.statusCode == 200;
+  });
+  Future<void> chatAction(String room, String action, {Map<String,dynamic>? data, bool? remove}) => _guard(() async {
+    await _dio.post('/api/v1/chat/$room/$action',data:data,queryParameters:{if(remove!=null)'remove':remove});
+  });
+  Future<Map<String, dynamic>> sendChat(String room, String clientId, String body,{String? replyTo}) => _guard(() async {
         final res = await _dio.post<Map<String, dynamic>>('/api/v1/chat/$room/messages',
-            data: {'body': body, 'clientId': clientId});
+            data: {'body': body, 'clientId': clientId,if(replyTo!=null)'replyTo':replyTo});
         return res.data!;
       });
   final Dio _dio;
@@ -312,6 +333,10 @@ class OmegaApiClient {
 
   OmegaApiException _mapError(DioException e) {
     final status = e.response?.statusCode ?? 0;
+    if (status == 429) {
+      return OmegaApiException(statusCode: status, code: 'RATE_LIMITED',
+          message: 'Too many requests. Wait one minute before trying again.');
+    }
     final data = e.response?.data;
     if (data is Map<String, dynamic>) {
       return OmegaApiException(
@@ -1313,8 +1338,8 @@ class OmegaApiClient {
         return res.data ?? {};
       });
 
-  Future<Map<String, dynamic>> receivePurchaseRequest(String id) => _guard(() async {
-        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/purchase-requests/$id/receive');
+  Future<Map<String, dynamic>> receivePurchaseRequest(String id, {Map<String,dynamic>? delivery}) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/inventory/purchase-requests/$id/receive',queryParameters:delivery);
         return res.data ?? {};
       });
 

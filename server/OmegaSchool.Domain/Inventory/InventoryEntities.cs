@@ -79,6 +79,8 @@ public class PurchaseRequest : AuditableEntity
 {
     public Guid ItemId { get; set; }
     public decimal RequestedQuantity { get; set; }
+    public decimal ReceivedQuantity { get; set; }
+    public string? SupplierInvoice { get; set; }
     public decimal EstimatedTotalCost { get; set; }
     public string Reason { get; set; } = string.Empty;
     public PurchaseRequestStatus Status { get; set; } = PurchaseRequestStatus.Pending;

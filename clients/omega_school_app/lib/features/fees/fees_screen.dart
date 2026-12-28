@@ -112,7 +112,7 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
       Text("${order['orderNumber']} • ₹${order['amount']} • ${order['providerPaymentId']}"),
       if (confirm) Text("Request reason: ${order['reason']}"),
       Text(confirm ? 'Verify the provider has returned the money. Posting voids the receipt and reopens the invoice. No funds are sent.' :
-          'An independent reviewer must verify the external refund before posting.'),
+          'Submit the full refund through the provider after this request. Razorpay requires a signed processed event before independent review.'),
       requiredValue(confirm ? 'Provider refund reference' : 'Reason', (v) => reason = v),
     ], action: confirm ? 'Post refund' : 'Request');
     if (!ok || !mounted) return;
@@ -1418,8 +1418,8 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                             ),
                             for (final r in _refunds.where((r) => r['status'] == 0 || r['status'] == 'Pending'))
                               ModuleRecord(title:Text("Refund request • ${r['orderNumber']} • ₹${r['amount']}"),
-                                subtitle:Text(r['reason'].toString()),
-                                trailing:session.hasAnyRole(['Principal','SchoolAdmin','Accountant']) && session.userId != r['requestedByUserId']
+                                subtitle:Text("${r['reason']}\n${r['provider']} • ${r['providerState'] ?? 'Requested'} ${r['providerRefundId'] ?? ''}"),
+                                trailing:session.hasAnyRole(['Principal','SchoolAdmin','Accountant']) && session.userId != r['requestedByUserId'] && (r['provider'] != 'Razorpay' || r['providerState'] == 'Processed')
                                   ? TextButton(onPressed:() => _refund(r,confirm:true),child:const Text('Review')) : null),
                             if (_onlineOrders.isEmpty)
                               const Padding(
@@ -1656,8 +1656,23 @@ class _FeesScreenState extends ConsumerState<FeesScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const ModuleRecord(title: Text('Fiscal Periods', style: TextStyle(fontWeight: FontWeight.w700))),
+                            if (_isLive && ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin','Principal','Accountant']))
+                              OutlinedButton.icon(icon:const Icon(Icons.date_range),label:const Text('Open financial year'),onPressed:()async{
+                                final selected = await showDialog<int>(context:context,builder:(ctx){
+                                  final now=DateTime.now().toUtc().add(const Duration(hours:5,minutes:30));
+                                  final year=now.year-(now.month<4?1:0);
+                                  return SimpleDialog(title:const Text('Open financial year'),children:[
+                                    for(final y in [year,year+1])SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,y),child:Text('1 April $y – 31 March ${y+1}'))
+                                  ]);
+                                });
+                                if(selected==null||!mounted)return;
+                                try{
+                                  await ref.read(appSessionProvider.notifier).client!.openFiscalYear(selected);
+                                  if(mounted)await _loadAll();
+                                }catch(e){if(mounted)setState(()=>_statusMsg='Could not open financial year. $e');}
+                              }),
                             if (_fiscalPeriods.isEmpty)
-                              const Padding(padding: EdgeInsets.all(14), child: Text('Fiscal period auto-created on first posting.')),
+                              const Padding(padding: EdgeInsets.all(14), child: Text('Open the current year before posting.')),
                             ..._fiscalPeriods.map((fp) {
                               final locked = fp['isLocked'] == true;
                               return ModuleRecord(

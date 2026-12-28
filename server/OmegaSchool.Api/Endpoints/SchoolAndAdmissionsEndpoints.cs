@@ -254,6 +254,15 @@ public static class SchoolAndAdmissionsEndpoints
         });
 
         // Users & Roles
+        api.MapGet("/guardian-accounts", async (ICurrentUserContext me, OmegaSchoolDbContext db) =>
+        {
+            if (!me.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk)) throw DomainException.Forbidden();
+            return Results.Ok(await (from u in db.Users
+                join link in db.UserRoles on u.Id equals link.UserId
+                join role in db.Roles on link.RoleId equals role.Id
+                where u.SchoolId == me.SchoolId && u.IsActive && role.Name == RoleNames.Guardian
+                orderby u.FullName select new { u.Id, u.FullName, u.Email }).ToListAsync());
+        });
         api.MapGet("/users", async (ICurrentUserContext current, OmegaSchoolDbContext db) =>
         {
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal)) throw DomainException.Forbidden();
@@ -397,7 +406,7 @@ public static class SchoolAndAdmissionsEndpoints
                     LocalScriptName = appEntity.Applicant.LocalScriptName,
                     DateOfBirth = appEntity.Applicant.DateOfBirth,
                     Gender = appEntity.Applicant.Gender,
-                    AdmissionDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    AdmissionDate = await db.SchoolDateAsync(current.SchoolId),
                     EmergencyPhone = appEntity.Applicant.GuardianPhone,
                     Status = StudentStatus.Active,
                     CreatedBy = current.UserId,
@@ -433,7 +442,7 @@ public static class SchoolAndAdmissionsEndpoints
                     AcademicYearId = appEntity.AcademicYearId,
                     GradeLevelId = appEntity.TargetGradeLevelId,
                     SectionId = req.TargetSectionId.Value,
-                    StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    StartDate = await db.SchoolDateAsync(current.SchoolId),
                     IsActive = true,
                     EnrolmentStatus = "Active",
                     CreatedBy = current.UserId,

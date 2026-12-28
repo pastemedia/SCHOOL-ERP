@@ -69,11 +69,17 @@ public sealed class BackupRestoreService
         try
         {
             // 1. Collect table counts and ledger balance snapshot
-            var (rowCounts, totalDebit, totalCredit) = await CollectSnapshotMetricsAsync(connectionString, ct);
+            await using var source = new NpgsqlConnection(connectionString);
+            await source.OpenAsync(ct);
+            await using var snapshot = await source.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+            await using var export = new NpgsqlCommand("SELECT pg_export_snapshot()", source);
+            var snapshotId = (string)(await export.ExecuteScalarAsync(ct))!;
+            var (rowCounts, totalDebit, totalCredit) = await CollectSnapshotMetricsAsync(source, ct);
 
             // 2. Run transaction-consistent pg_dump --format=custom
             var dumpFile = Path.Combine(stagingDir, "database.dump");
-            await RunPgDumpAsync(connectionString, dumpFile, ct);
+            await RunPgDumpAsync(connectionString, dumpFile, snapshotId, ct);
+            await snapshot.CommitAsync(ct);
             var dumpSha = CryptoHelpers.Sha256Hex(await File.ReadAllBytesAsync(dumpFile, ct));
 
             // 3. Stage attachments + hash manifest
@@ -147,7 +153,7 @@ public sealed class BackupRestoreService
         string bundlePath,
         string recoveryPassphrase,
         string adminConnectionString,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? newDatabase = null, string? newFiles = null)
     {
         if (!File.Exists(bundlePath))
         {
@@ -176,22 +182,38 @@ public sealed class BackupRestoreService
             return new RestoreVerificationResult(false, new(), 0, 0, false, "Decryption failed: wrong recovery passphrase or corrupted bundle.");
         }
 
+        if ((newDatabase == null) != (newFiles == null) || (newDatabase != null &&
+            (!System.Text.RegularExpressions.Regex.IsMatch(newDatabase, @"^[a-z][a-z0-9_]{0,47}\z") || Directory.Exists(newFiles) || File.Exists(newFiles))))
+            throw new ArgumentException("Use a new lowercase database name and a new attachment folder.");
+        var keep = false;
         var extractDir = Path.Combine(Path.GetTempPath(), $"omega-restore-verify-{Guid.NewGuid():N}");
         Directory.CreateDirectory(extractDir);
-        var tempDbName = $"omega_verify_{Guid.NewGuid():N}"[..28];
+        var tempDbName = newDatabase ?? $"omega_verify_{Guid.NewGuid():N}"[..28];
 
         try
         {
             using (var ms = new MemoryStream(zipBytes))
             using (var archive = new ZipArchive(ms, ZipArchiveMode.Read))
             {
-                archive.ExtractToDirectory(extractDir, overwriteFiles: true);
+                archive.ExtractToDirectory(extractDir, overwriteFiles: false);
             }
 
             var manifestPath = Path.Combine(extractDir, "manifest.json");
             var manifest = JsonSerializer.Deserialize<BackupManifest>(await File.ReadAllTextAsync(manifestPath, ct))
                 ?? throw new InvalidOperationException("Manifest JSON is missing or invalid.");
 
+            var files = Path.Combine(extractDir, "attachments");
+            if (manifest.DatabaseDumpFileName != "database.dump" ||
+                manifest.AttachmentCount != manifest.AttachmentHashes.Count ||
+                (Directory.Exists(files) ? Directory.GetFiles(files, "*", SearchOption.AllDirectories).Length : 0) != manifest.AttachmentCount)
+                throw new InvalidDataException("Bundle file inventory mismatch.");
+            foreach (var (name, hash) in manifest.AttachmentHashes)
+            {
+                if (Path.GetFileName(name) != name) throw new InvalidDataException("Invalid attachment name.");
+                await using var stream = File.OpenRead(Path.Combine(files, name));
+                if (!Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).Equals(hash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Attachment verification failed.");
+            }
             var dumpPath = Path.Combine(extractDir, manifest.DatabaseDumpFileName);
             var dumpSha = CryptoHelpers.Sha256Hex(await File.ReadAllBytesAsync(dumpPath, ct));
             if (!string.Equals(dumpSha, manifest.DatabaseDumpSha256, StringComparison.OrdinalIgnoreCase))
@@ -215,30 +237,56 @@ public sealed class BackupRestoreService
                 };
                 await RunPgRestoreAsync(targetBuilder.ConnectionString, dumpPath, ct);
 
-                var (rowCounts, totalDebit, totalCredit) = await CollectSnapshotMetricsAsync(targetBuilder.ConnectionString, ct);
+                targetBuilder.Pooling = false;
+                await using var restored = new NpgsqlConnection(targetBuilder.ConnectionString);
+                await restored.OpenAsync(ct);
+                var (rowCounts, totalDebit, totalCredit) = await CollectSnapshotMetricsAsync(restored, ct);
                 var balanced = totalDebit == totalCredit;
                 var countsMatch = manifest.TableRowCounts.All(kv =>
                     rowCounts.TryGetValue(kv.Key, out var actual) && actual == kv.Value);
 
-                var ok = balanced && countsMatch;
+                var ok = balanced && countsMatch && totalDebit == manifest.TotalDebit && totalCredit == manifest.TotalCredit;
+                if (ok && newDatabase != null)
+                {
+                    // Never carry existing sessions onto the replacement host.
+                    await using var reset = new NpgsqlCommand("""
+                        DELETE FROM identity.refresh_sessions;
+                        DELETE FROM identity.pairing_tokens;
+                        DELETE FROM identity.paired_devices;
+                        """, restored);
+                    await reset.ExecuteNonQueryAsync(ct);
+                    var stage = newFiles! + ".stage-" + Guid.NewGuid().ToString("N");
+                    Directory.CreateDirectory(stage);
+                    try
+                    {
+                        foreach (var name in manifest.AttachmentHashes.Keys)
+                            File.Copy(Path.Combine(files, name), Path.Combine(stage, name));
+                        Directory.Move(stage, newFiles!);
+                        keep = true;
+                    }
+                    finally { if (Directory.Exists(stage)) Directory.Delete(stage, true); }
+                }
                 var msg = ok
-                    ? $"Verified restore into disposable DB '{tempDbName}': all row counts match and ledger is balanced ({totalDebit:F2} == {totalCredit:F2})."
+                    ? $"Verified restore into DB '{tempDbName}': all row counts match and ledger is balanced ({totalDebit:F2} == {totalCredit:F2})."
                     : $"Verification mismatch: balanced={balanced}, countsMatch={countsMatch}, debit={totalDebit:F2}, credit={totalCredit:F2}.";
 
                 return new RestoreVerificationResult(ok, rowCounts, totalDebit, totalCredit, balanced, msg);
             }
             finally
             {
-                await using var adminConn = new NpgsqlConnection(adminConnectionString);
-                await adminConn.OpenAsync(CancellationToken.None);
-                await using var dropTerm = new NpgsqlCommand(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @datname AND pid <> pg_backend_pid()",
-                    adminConn);
-                dropTerm.Parameters.AddWithValue("datname", tempDbName);
-                await dropTerm.ExecuteNonQueryAsync(CancellationToken.None);
-                await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{tempDbName}\"", adminConn);
-                await dropCmd.ExecuteNonQueryAsync(CancellationToken.None);
-            }
+                if (!keep)
+                {
+                    await using var adminConn = new NpgsqlConnection(adminConnectionString);
+                    await adminConn.OpenAsync(CancellationToken.None);
+                    await using var dropTerm = new NpgsqlCommand(
+                        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = @datname AND pid <> pg_backend_pid()",
+                        adminConn);
+                    dropTerm.Parameters.AddWithValue("datname", tempDbName);
+                    await dropTerm.ExecuteNonQueryAsync(CancellationToken.None);
+                    await using var dropCmd = new NpgsqlCommand($"DROP DATABASE IF EXISTS \"{tempDbName}\"", adminConn);
+                    await dropCmd.ExecuteNonQueryAsync(CancellationToken.None);
+                    }
+        }
         }
         finally
         {
@@ -292,14 +340,12 @@ public sealed class BackupRestoreService
     }
 
     private static async Task<(Dictionary<string, long> Counts, decimal Debit, decimal Credit)> CollectSnapshotMetricsAsync(
-        string connectionString,
+        NpgsqlConnection conn,
         CancellationToken ct)
     {
         var counts = new Dictionary<string, long>();
         decimal debit = 0m, credit = 0m;
 
-        await using var conn = new NpgsqlConnection(connectionString);
-        await conn.OpenAsync(ct);
 
         foreach (var (key, table) in new[]
                  {
@@ -331,7 +377,7 @@ public sealed class BackupRestoreService
         return (counts, debit, credit);
     }
 
-    private static async Task RunPgDumpAsync(string connectionString, string dumpFile, CancellationToken ct)
+    private static async Task RunPgDumpAsync(string connectionString, string dumpFile, string snapshotId, CancellationToken ct)
     {
         var csb = new NpgsqlConnectionStringBuilder(connectionString);
         var psi = new ProcessStartInfo
@@ -348,6 +394,7 @@ public sealed class BackupRestoreService
         psi.ArgumentList.Add("-U"); psi.ArgumentList.Add(csb.Username ?? "postgres");
         psi.ArgumentList.Add("-d"); psi.ArgumentList.Add(csb.Database ?? "postgres");
         psi.ArgumentList.Add("--format=custom");
+        psi.ArgumentList.Add("--snapshot=" + snapshotId);
         psi.ArgumentList.Add("--no-owner");
         psi.ArgumentList.Add("--no-acl");
         psi.ArgumentList.Add("-f"); psi.ArgumentList.Add(dumpFile);

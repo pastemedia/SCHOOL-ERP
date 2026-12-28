@@ -141,7 +141,7 @@ public static class ReferenceDataSeeder
         }
 
         // 4. Default Fiscal Period covering the current Indian FY (Apr 1 - Mar 31)
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = await db.SchoolDateAsync(schoolId);
         var fyStartYear = today.Month >= 4 ? today.Year : today.Year - 1;
         var fyName = $"FY {fyStartYear}-{(fyStartYear + 1) % 100:D2}";
         if (!await db.FiscalPeriods.AnyAsync(p => p.SchoolId == schoolId && p.Name == fyName, ct))

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// Platform-protected credential storage (Android Keystore, iOS Keychain, Windows Credential Manager).
@@ -22,24 +23,23 @@ class SecureVault {
   Future<String?> readPersistent(String key) =>
       useMemoryOnly ? Future.value(_memoryFallback[key]) : _storage.read(key: key);
 
+  final storageWarning = ValueNotifier<String?>(null);
+
   Future<void> write(String key, String value) async {
-    if (useMemoryOnly) {
-      _memoryFallback[key] = value;
-      return;
-    }
     try {
-      await _storage.write(key: key, value: value);
+      await writePersistent(key, value);
     } catch (_) {
-      _memoryFallback[key] = value;
+      storageWarning.value = 'Secure storage failed. Keep this app open, check device storage and sign in again.';
+      throw StateError(storageWarning.value!);
     }
   }
 
   Future<String?> read(String key) async {
-    if (useMemoryOnly) return _memoryFallback[key];
     try {
-      return await _storage.read(key: key) ?? _memoryFallback[key];
+      return await readPersistent(key);
     } catch (_) {
-      return _memoryFallback[key];
+      storageWarning.value = 'Cannot read secure storage. Unlock this device and restart the app.';
+      return null;
     }
   }
 
@@ -49,7 +49,8 @@ class SecureVault {
     try {
       await _storage.delete(key: key);
     } catch (_) {
-      // Ignore on unsupported test runners
+      storageWarning.value = 'Local data could not be removed. Keep this device secure and ask the administrator to revoke access.';
+      rethrow;
     }
   }
 
@@ -58,8 +59,10 @@ class SecureVault {
     if (useMemoryOnly) return;
     try {
       await _storage.deleteAll();
+      storageWarning.value = null;
     } catch (_) {
-      // Ignore on unsupported test runners
+      storageWarning.value = 'Device sign-out incomplete. Keep this device secure and ask the administrator to revoke access.';
+      rethrow;
     }
   }
 }

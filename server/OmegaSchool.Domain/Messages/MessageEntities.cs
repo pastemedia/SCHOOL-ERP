@@ -32,6 +32,8 @@ public class MessageOutbox : AuditableEntity
 {
     public string Channel { get; set; } = "Push";
     public Guid? RecipientUserId { get; set; }
+    public Guid? NoticeId { get; set; }
+    public DateTimeOffset? NextAttempt { get; set; }
     public string SanitizedTitle { get; set; } = "New school notice";
     public string SanitizedBody { get; set; } = "Open Omega School ERP to view details.";
     public string Status { get; set; } = "Pending";
@@ -46,4 +48,21 @@ public sealed class ChatMessage : AuditableEntity
     public string SenderName { get; set; } = "";
     public string Body { get; set; } = "";
     public Guid ClientId { get; set; }
+    public DateTimeOffset? RemovedAt { get; set; }
+    public Guid? ReplyTo { get; set; }
+    public bool Reported { get; set; }
+}
+
+public sealed class ChatRead : AuditableEntity
+{
+    public string Room { get; set; } = "";
+    public Guid UserId { get; set; }
+    public DateTimeOffset SeenThrough { get; set; }
+}
+
+public sealed class ChatPolicy : AuditableEntity
+{
+    public Guid SectionId { get; set; }
+    public bool AnnouncementsOnly { get; set; }
+    public int? RetentionDays { get; set; }
 }

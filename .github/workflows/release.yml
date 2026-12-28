@@ -45,6 +45,7 @@ jobs:
           dotnet build OmegaSchool.sln -c Release --no-restore
           dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Unit"
           dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Integration"
+          git diff --exit-code -- packages/api_contract/openapi.v1.json
 
       - name: Generate CycloneDX SBOM & Linux API bundle
         run: |
@@ -75,8 +76,22 @@ jobs:
           flutter test
           flutter build web --release --no-web-resources-cdn
           tar -czf ../../out/release/omega-school-web.tar.gz -C build/web .
-          flutter build apk --debug
-          cp build/app/outputs/flutter-apk/app-debug.apk ../../out/release/omega-school-android-debug.apk
+      - name: Sign production APK
+        working-directory: clients/omega_school_app
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          trap 'rm -f android/key.properties "$RUNNER_TEMP/school.jks"' EXIT
+          printf %s "${KEYSTORE:?}" | base64 -d > "$RUNNER_TEMP/school.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/school.jks" "${STORE_PASSWORD:?}" "${KEY_ALIAS:?}" "${KEY_PASSWORD:?}" > android/key.properties
+          flutter build apk --release
+          "$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)" verify build/app/outputs/flutter-apk/app-release.apk
+          cp build/app/outputs/flutter-apk/app-release.apk ../../out/release/omega-school-android.apk
 
       - name: Upload Linux/Web/Android/SBOM artifacts
         uses: actions/upload-artifact@v4
@@ -137,6 +152,29 @@ jobs:
         run: |
           choco install innosetup -y --no-progress
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" deployment/installer/OmegaSchoolERP.iss
+
+      - name: Sign and verify installer
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+          EXPECTED: ${{ secrets.WINDOWS_CERT_THUMBPRINT }}
+        run: |
+          $path = Join-Path $env:RUNNER_TEMP school.pfx
+          try {
+            [IO.File]::WriteAllBytes($path,[Convert]::FromBase64String($env:CERT))
+            $cert = Import-PfxCertificate -FilePath $path -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:PASSWORD -AsPlainText -Force)
+            if ($cert.Thumbprint -ne $env:EXPECTED) { throw 'Unexpected publisher' }
+            $files = Get-ChildItem deployment/installer/Output/*.exe
+            if (!$files) { throw 'Installer missing' }
+            foreach ($file in $files) {
+              $sig = Set-AuthenticodeSignature $file.FullName $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+              if ($sig.Status -ne 'Valid' -or (Get-AuthenticodeSignature $file.FullName).Status -ne 'Valid') { throw 'Invalid signature' }
+            }
+          } finally {
+            Remove-Item $path -ErrorAction SilentlyContinue
+            if ($cert) { Remove-Item $cert.PSPath -DeleteKey }
+          }
 
       - name: Generate Windows SHA-256 manifest
         shell: pwsh

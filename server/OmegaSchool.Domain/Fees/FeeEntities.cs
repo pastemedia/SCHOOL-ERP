@@ -185,6 +185,9 @@ public class Receipt : AuditableEntity
 
 public class Refund : AuditableEntity
 {
+    public string? ProviderRefundId { get; set; }
+    public string ProviderState { get; set; } = "Requested";
+    public DateTimeOffset? ProviderUpdatedAtUtc { get; set; }
     public Guid PaymentId { get; set; }
     public Guid StudentId { get; set; }
     public decimal Amount { get; set; }

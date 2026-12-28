@@ -24,7 +24,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   int _openAssignmentsCount = 3;
   num _receivablesTotal = 348500;
   String _dbStatus = 'up';
-  String _backupStatus = 'verified';
+  String _backupStatus = 'unknown';
   bool _loading = false;
   bool _hasSummary = false;
   String? _syncFeedback;

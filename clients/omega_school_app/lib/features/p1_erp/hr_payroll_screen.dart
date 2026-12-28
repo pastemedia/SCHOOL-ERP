@@ -46,7 +46,10 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     final data = <String,dynamic>{'type':0};
     var percent = false;
     final ok = await editWorkflow(context, 'Salary component', Icons.payments_outlined, [
-      const Text('Applies to all employees in future payroll runs.'),
+      DropdownButtonFormField<String>(initialValue:'all',isExpanded:true,decoration:const InputDecoration(labelText:'Apply to future payroll for'),
+        items:[const DropdownMenuItem(value:'all',child:Text('All employees')),
+          for(final emp in _employees) DropdownMenuItem(value:emp['id'].toString(),child:Text("${emp['fullName']} · ${emp['employeeCode']}"))],
+        onChanged:(v)=>data['employeeId']=v=='all'?null:v),
       requiredValue('Code', (v) => data['code'] = v),
       requiredValue('Name', (v) => data['name'] = v),
       DropdownButtonFormField<int>(initialValue:0, decoration:const InputDecoration(labelText:'Type'),
@@ -108,6 +111,17 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     final nameCtrl = TextEditingController();
     final deptCtrl = TextEditingController(text: 'Academics');
     final desigCtrl = TextEditingController(text: 'Teacher');
+    final joined = TextEditingController();
+    final until = TextEditingController();
+    Widget dateEntry(String label, TextEditingController ctrl) => TextFormField(
+      controller: ctrl, textInputAction: TextInputAction.next,
+      decoration: InputDecoration(labelText: label, hintText: 'YYYY-MM-DD'),
+      validator: (v) {
+        final value = v?.trim() ?? '';
+        if (value.isEmpty) return null;
+        final date = DateTime.tryParse(value);
+        return date != null && date.toIso8601String().split('T').first == value ? null : 'Use YYYY-MM-DD';
+      });
     final salaryCtrl = TextEditingController(text: '25000');
 
     final ok = await showModuleDialog<bool>(
@@ -132,6 +146,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
                   (u) => "${u['fullName']} · ${u['email']}", (id) => userId = id.isEmpty ? null : id, optional:true),
                 const SizedBox(height: 10),
               ],
+              dateEntry('Joined (default today)', joined),
+              dateEntry('Last working day (optional)', until),
               TextFormField(validator:(v) => parsePaise(v ?? '') == null ? 'Enter a valid salary in rupees and paise' : null,
                 textInputAction: TextInputAction.next, controller: salaryCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(prefixIcon: Icon(Icons.currency_rupee), labelText: 'Basic Monthly Salary (INR)')),
             ],
@@ -148,6 +164,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
       'fullName': nameCtrl.text.trim(),
       'department': deptCtrl.text.trim(),
       'designation': desigCtrl.text.trim(),
+      if (joined.text.trim().isNotEmpty) 'joinDate': joined.text.trim(),
+      if (until.text.trim().isNotEmpty) 'terminationDate': until.text.trim(),
       'basicMonthlySalary': (parsePaise(salaryCtrl.text) ?? 0) / 100,
       if (userId != null) 'userId': userId,
     };
@@ -155,6 +173,8 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
     nameCtrl.dispose();
     deptCtrl.dispose();
     desigCtrl.dispose();
+    joined.dispose();
+    until.dispose();
     salaryCtrl.dispose();
 
     if (ok != true || (payload['fullName'] as String).isEmpty || !mounted) return;
@@ -180,7 +200,7 @@ class _HrPayrollScreenState extends ConsumerState<HrPayrollScreen> {
       context: context,
       builder: (ctx) => ModuleDialog(icon: Icons.account_balance_wallet_outlined,
         title: const Text('Create Payroll Run'),
-        content: TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Pay Period (YYYY-MM)')),
+        content: TextField(textInputAction: TextInputAction.next, controller: periodCtrl, decoration: const InputDecoration(labelText: 'Pay Period (YYYY-MM)', helperMaxLines: 4, helperText: 'Calendar days. Basic pay and flat components are prorated for employment dates and approved unpaid leave.')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Generate Run')),

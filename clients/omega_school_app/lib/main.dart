@@ -85,6 +85,7 @@ class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> with WidgetsBin
     ref.listen(appSessionProvider.select((s) => (s.deviceId,s.isPaired,s.isAuthenticated)), (_, next) => _schedule());
     final session = ref.watch(appSessionProvider);
 
+    final warnings = ref.watch(secureVaultProvider).storageWarning;
     return MaterialApp(
       key: ValueKey(session.isAuthenticated),
       title: 'Omega School ERP',
@@ -101,6 +102,19 @@ class _OmegaSchoolAppState extends ConsumerState<OmegaSchoolApp> with WidgetsBin
         GlobalWidgetsLocalizations.delegate,
         GlobalCupertinoLocalizations.delegate,
       ],
+      builder: (context, child) => ValueListenableBuilder<String?>(
+        valueListenable: warnings,
+        child: child,
+        builder: (context, warning, page) => Column(children: [
+          if (warning != null)
+            Material(color: Theme.of(context).colorScheme.errorContainer,
+              child: SafeArea(bottom: false, child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Semantics(liveRegion: true, child: Text(warning)),
+              ))),
+          Expanded(child: page!),
+        ]),
+      ),
       home: session.isAuthenticated ? const _WorkspaceHost() : const OnboardingScreen(),
     );
   }

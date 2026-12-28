@@ -63,6 +63,7 @@ public class StudentGuardian : AuditableEntity
     public bool IsEmergencyContact { get; set; }
     public bool CanViewAcademic { get; set; } = true;
     public bool CanViewFinance { get; set; } = true;
+    public bool CanChat { get; set; }
     public bool CanReceiveNotices { get; set; } = true;
     public bool IsVerified { get; set; } = true;
     public bool IsRevoked { get; set; }

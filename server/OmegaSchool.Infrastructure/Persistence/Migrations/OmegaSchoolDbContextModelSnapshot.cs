@@ -2207,6 +2207,16 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("PostedJournalId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ProviderRefundId")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProviderState")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("ProviderUpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Reason")
                         .IsRequired()
                         .HasColumnType("text");
@@ -2234,6 +2244,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("SchoolId", "ProviderRefundId")
+                        .IsUnique();
 
                     b.ToTable("refunds", "fees");
                 });
@@ -3069,6 +3082,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<decimal>("ReceivedQuantity")
+                        .HasColumnType("numeric");
+
                     b.Property<Guid>("RequestedByUserId")
                         .HasColumnType("uuid");
 
@@ -3085,6 +3101,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
 
                     b.Property<int>("Status")
                         .HasColumnType("integer");
+
+                    b.Property<string>("SupplierInvoice")
+                        .HasColumnType("text");
 
                     b.Property<DateTimeOffset>("UpdatedAtUtc")
                         .HasColumnType("timestamp with time zone");
@@ -3757,6 +3776,15 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReplyTo")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("Reported")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("Room")
                         .IsRequired()
                         .HasColumnType("text");
@@ -3791,6 +3819,91 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.ToTable("ChatMessages");
                 });
 
+            modelBuilder.Entity("OmegaSchool.Domain.Messages.ChatPolicy", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AnnouncementsOnly")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("RetentionDays")
+                        .HasColumnType("integer");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("SchoolId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SectionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SchoolId", "SectionId")
+                        .IsUnique();
+
+                    b.ToTable("ChatPolicies");
+                });
+
+            modelBuilder.Entity("OmegaSchool.Domain.Messages.ChatRead", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Room")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("SchoolId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("SeenThrough")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SchoolId", "Room", "UserId")
+                        .IsUnique();
+
+                    b.ToTable("ChatReads");
+                });
+
             modelBuilder.Entity("OmegaSchool.Domain.Messages.MessageOutbox", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3812,6 +3925,12 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("LastError")
                         .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("NextAttempt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("NoticeId")
+                        .HasColumnType("uuid");
 
                     b.Property<Guid?>("RecipientUserId")
                         .HasColumnType("uuid");
@@ -4985,6 +5104,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("EmployeeId")
+                        .HasColumnType("uuid");
+
                     b.Property<decimal?>("FlatAmount")
                         .HasPrecision(18, 2)
                         .HasColumnType("numeric(18,2)");
@@ -5345,6 +5467,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("CanChat")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("CanReceiveNotices")
                         .HasColumnType("boolean");
@@ -6219,6 +6344,9 @@ namespace OmegaSchool.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("AccessFailedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("AccessVersion")
                         .HasColumnType("integer");
 
                     b.Property<string>("ConcurrencyStamp")

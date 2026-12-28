@@ -56,7 +56,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
       List<Map<String, dynamic>> users = [];
       if (canManage) {
         try {
-          users = await client.getUsers();
+          users = await client.guardianAccounts();
         } catch (_) {}
       }
       if (mounted) {
@@ -378,7 +378,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
     final guardianPhoneCtrl = TextEditingController();
     String relationship = 'Parent';
     String? selectedUserId;
-    bool canViewFinance = true;
+    bool canViewFinance = true, canChat = false;
     final active = (detail['enrolments'] as List<dynamic>? ?? []).cast<RecordMap>().where((e) => e['isActive'] == true).firstOrNull;
     final destinations = _sections.where((s) => s['academicYearId'] == active?['academicYearId'] && s['id'] != active?['sectionId']).toList();
     String? transferSectionId = destinations.firstOrNull?['id']?.toString();
@@ -449,6 +449,12 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                     CheckboxListTile(
                       contentPadding: EdgeInsets.zero,
                       dense: true,
+                      title: const Text('Class chat including previous messages'),
+                      value: canChat,
+                      onChanged: (v) => setModal(() => canChat = v ?? false),
+                    ),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
                       title: const Text('Can View Finance (Invoices & Receipts)'),
                       value: canViewFinance,
                       onChanged: (v) => setModal(() => canViewFinance = v ?? true),
@@ -473,7 +479,7 @@ class _StudentsScreenState extends ConsumerState<StudentsScreen> {
                               'isPrimary': links.isEmpty,
                               'isEmergencyContact': true,
                               'canViewAcademic': true,
-                              'canViewFinance': canViewFinance,
+                              'canViewFinance': canViewFinance, 'canChat':canChat,
                             });
                           }
                           if (ctx.mounted) Navigator.pop(ctx);

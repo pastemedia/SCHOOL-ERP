@@ -39,6 +39,8 @@ public static class SchoolIntegrations
                     !await db.Sections.AnyAsync(s => s.SchoolId == user.SchoolId && s.Id == sectionId, ct))))
                 throw DomainException.Conflict("Check the notice audience and expiry.");
             var action = "AlertAccepted" + channel;
+            if (channel == "Push" && await db.MessageOutboxes.AnyAsync(m => m.SchoolId == user.SchoolId && m.NoticeId == id && m.Status == "Accepted", ct))
+                return Results.Ok(new { status = "Already accepted" });
             if (await db.AuditEvents.AnyAsync(e => e.SchoolId == user.SchoolId && e.Action == action && e.ResourceId == id.ToString(), ct))
                 return Results.Ok(new { status = "Already accepted" });
             using var request = new HttpRequestMessage(HttpMethod.Post, url);
@@ -56,7 +58,7 @@ public static class SchoolIntegrations
         api.MapPost("/brief", async (ICurrentUserContext user, OmegaSchoolDbContext db, IConfiguration settings,
             IHttpClientFactory factory, CancellationToken ct) =>
         {
-            var now = DateOnly.FromDateTime(DateTime.UtcNow);
+            var now = await db.SchoolDateAsync(user.SchoolId);
             var school = user.SchoolId;
             var facts = new
             {

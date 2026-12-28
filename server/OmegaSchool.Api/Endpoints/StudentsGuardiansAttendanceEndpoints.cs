@@ -33,7 +33,7 @@ public sealed record TransferEnrolmentRequest(Guid TargetGradeLevelId, Guid Targ
 public sealed record PromoteStudentsRequest(Guid FromAcademicYearId, Guid ToAcademicYearId, Guid ToGradeLevelId, Guid ToSectionId, Guid[] StudentIds, Guid? FromSectionId = null);
 public sealed record WithdrawStudentRequest(DateOnly WithdrawalDate, string Reason);
 public sealed record CreateGuardianRequest(string FullName, string? Phone, string? Email, string? Occupation, string? Address, Guid? UserId = null);
-public sealed record LinkGuardianRequest(Guid StudentId, string Relationship, bool IsPrimary = false, bool IsEmergencyContact = false, bool CanViewAcademic = true, bool CanViewFinance = true);
+public sealed record LinkGuardianRequest(Guid StudentId, string Relationship, bool IsPrimary = false, bool IsEmergencyContact = false, bool CanViewAcademic = true, bool CanViewFinance = true, bool CanChat = false);
 
 public sealed record AttendanceItemDto(Guid EnrolmentId, Guid StudentId, AttendanceStatus Status, string? Remarks = null);
 public sealed record AttendanceBatchRequest(Guid AcademicYearId, Guid SectionId, DateOnly SessionDate, string SessionSlot, AttendanceItemDto[] Items, long? BaseVersion = null);
@@ -150,7 +150,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             await using var transaction = await db.Database.BeginTransactionAsync();
             await EnrolmentGuard.LockAsync(db, current.SchoolId);
             await EnrolmentGuard.RequireSeatsAsync(db, current.SchoolId, req.AcademicYearId, req.GradeLevelId, req.SectionId);
-            if (string.IsNullOrWhiteSpace(req.FullName) || req.DateOfBirth > DateOnly.FromDateTime(DateTime.UtcNow))
+            if (string.IsNullOrWhiteSpace(req.FullName) || req.DateOfBirth > await db.SchoolDateAsync(current.SchoolId))
                 throw DomainException.Validation("Enter a student name and valid birth date.");
             var admNo = await numbering.NextAsync(current.SchoolId, "admission");
             var student = new Student
@@ -164,7 +164,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                 Gender = req.Gender.Trim(),
                 RollNumber = req.RollNumber?.Trim(),
                 EmergencyPhone = req.EmergencyPhone?.Trim(),
-                AdmissionDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                AdmissionDate = await db.SchoolDateAsync(current.SchoolId),
                 Status = StudentStatus.Active,
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
@@ -179,7 +179,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                 GradeLevelId = req.GradeLevelId,
                 SectionId = req.SectionId,
                 RollNumber = req.RollNumber?.Trim(),
-                StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                StartDate = await db.SchoolDateAsync(current.SchoolId),
                 IsActive = true,
                 EnrolmentStatus = "Active",
                 CreatedBy = current.UserId,
@@ -304,7 +304,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                 var sid = prior.StudentId;
                 prior.IsActive = false;
                 prior.EnrolmentStatus = "Promoted";
-                prior.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
+                prior.EndDate = await db.SchoolDateAsync(current.SchoolId);
                 prior.UpdatedBy = current.UserId;
 
                 db.Enrolments.Add(new Enrolment
@@ -314,7 +314,7 @@ public static class StudentsGuardiansAttendanceEndpoints
                     AcademicYearId = req.ToAcademicYearId,
                     GradeLevelId = req.ToGradeLevelId,
                     SectionId = req.ToSectionId,
-                    StartDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    StartDate = await db.SchoolDateAsync(current.SchoolId),
                     IsActive = true,
                     EnrolmentStatus = "Active",
                     CreatedBy = current.UserId,
@@ -377,6 +377,11 @@ public static class StudentsGuardiansAttendanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk))
                 throw DomainException.Forbidden();
 
+            if (req.UserId != null && !await (from u in db.Users
+                join link in db.UserRoles on u.Id equals link.UserId
+                join role in db.Roles on link.RoleId equals role.Id
+                where u.Id == req.UserId && u.SchoolId == current.SchoolId && u.IsActive && role.Name == RoleNames.Guardian
+                select u.Id).AnyAsync()) throw DomainException.Validation("Choose an active guardian account.");
             var g = new Guardian
             {
                 SchoolId = current.SchoolId,
@@ -406,6 +411,9 @@ public static class StudentsGuardiansAttendanceEndpoints
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.AdmissionClerk))
                 throw DomainException.Forbidden();
 
+            if (!await db.Guardians.AnyAsync(g => g.SchoolId == current.SchoolId && g.Id == id) ||
+                !await db.Students.AnyAsync(s => s.SchoolId == current.SchoolId && s.Id == req.StudentId))
+                throw DomainException.Validation("Choose a guardian and student at this school.");
             var link = new StudentGuardian
             {
                 SchoolId = current.SchoolId,
@@ -416,7 +424,8 @@ public static class StudentsGuardiansAttendanceEndpoints
                 IsEmergencyContact = req.IsEmergencyContact,
                 CanViewAcademic = req.CanViewAcademic,
                 CanViewFinance = req.CanViewFinance,
-                IsVerified = true,
+                CanChat = req.CanChat,
+                IsVerified = current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal),
                 CreatedBy = current.UserId,
                 UpdatedBy = current.UserId
             };
@@ -436,7 +445,7 @@ public static class StudentsGuardiansAttendanceEndpoints
             OmegaSchoolDbContext db) =>
         {
             await authz.EnsureCanAccessSectionAsync(sectionId, requireWrite: false);
-            var targetDate = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
+            var targetDate = date ?? await db.SchoolDateAsync(current.SchoolId);
             var slot = string.IsNullOrWhiteSpace(sessionSlot) ? "Morning" : sessionSlot.Trim();
 
             var roster = await db.Enrolments.AsNoTracking()

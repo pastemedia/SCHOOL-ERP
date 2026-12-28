@@ -70,7 +70,16 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             sections.UnionWith(assigned ?? await authz.GetAssignedSectionIdsAsync());
         if (current.IsInAnyRole(RoleNames.Guardian, RoleNames.Student))
         {
-            var ids = (students ?? await authz.GetAuthorizedStudentIdsAsync()).ToArray();
+            Guid[] ids;
+            if (current.IsInRole(RoleNames.Guardian) && !current.IsInRole(RoleNames.Student))
+            {
+                ids = await db.StudentGuardians.Where(l => l.SchoolId == current.SchoolId && l.IsVerified && !l.IsRevoked &&
+                    l.CanReceiveNotices && l.Guardian!.SchoolId == current.SchoolId && l.Guardian.UserId == current.UserId &&
+                    l.Student!.SchoolId == current.SchoolId && l.Student.Status == OmegaSchool.Domain.Students.StudentStatus.Active)
+                    .Select(l => l.StudentId).ToArrayAsync();
+                if (ids.Length == 0 && !current.IsInRole(RoleNames.Teacher)) return notices.Where(n => false);
+            }
+            else ids = (students ?? await authz.GetAuthorizedStudentIdsAsync()).ToArray();
             sections.UnionWith(await db.Enrolments.Where(e => e.SchoolId == current.SchoolId &&
                 e.IsActive && ids.Contains(e.StudentId)).Select(e => e.SectionId).Distinct().ToListAsync());
         }
@@ -883,6 +892,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             {
                 SchoolId = current.SchoolId,
                 Channel = "Push",
+                NoticeId = notice.Id,
                 SanitizedTitle = "New school notice",
                 SanitizedBody = "Open Omega School ERP to read a new notice.",
                 Status = "Pending",
@@ -891,7 +901,7 @@ public static class ExamsDocsNoticesReportsSyncEndpoints
             });
             await feed.AppendAsync("Notice", notice.Id, "Upsert", 1, new { notice.Id, notice.Priority });
             await db.SaveChangesAsync();
-            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, title = req.TargetType == "School" ? notice.Title : "New notice", notice.Priority, notice.PublishedAtUtc });
+            await hub.BroadcastSchoolEventAsync(current.SchoolId, SchoolHubEvents.NoticePublished, new { noticeId = notice.Id, title = "New notice", notice.Priority, notice.PublishedAtUtc });
             return Results.Created($"/api/v1/notices/{notice.Id}", notice);
         });
 

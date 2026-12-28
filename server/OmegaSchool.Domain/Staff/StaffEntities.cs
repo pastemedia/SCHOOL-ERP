@@ -61,6 +61,7 @@ public class StaffLeave : AuditableEntity
 
 public class SalaryComponent : AuditableEntity
 {
+    public Guid? EmployeeId { get; set; }
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public SalaryComponentType Type { get; set; }

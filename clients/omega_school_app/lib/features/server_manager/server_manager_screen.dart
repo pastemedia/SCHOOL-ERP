@@ -21,7 +21,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
   final _backupPassCtrl = TextEditingController();
 
   String _dbState = 'up';
-  String _backupState = 'verified';
+  String _backupState = 'unknown';
   Uint8List? _qrPngBytes;
   String? _qrPayloadText;
   List<Map<String, dynamic>> _devices = [
@@ -635,7 +635,7 @@ class _ServerManagerScreenState extends ConsumerState<ServerManagerScreen> {
                   subtitle: Text('${b['status']} • $sizeKb KB • SHA-256 $shortSha'),
                   trailing: StatusIndicatorBadge(
                     level: verified ? OmegaHealthLevel.normal : OmegaHealthLevel.degraded,
-                    label: verified ? 'Verified' : (b['status']?.toString() ?? 'Done'),
+                    label: verified ? 'Restore tested' : (b['status']?.toString() ?? 'Done'),
                   ),
                 );
               }),

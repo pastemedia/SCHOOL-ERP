@@ -15,10 +15,10 @@ public sealed record CreateTimetableSlotRequest(Guid AcademicYearId, Guid Sectio
 public sealed record WeekRequest(Guid SectionId, string RoomNumber, TimeOnly Start, int PeriodMinutes, int PeriodsPerDay, int WeeklyTarget,
     CreateTimetableSlotRequest[]? Confirm = null);
 public sealed record CreateSubstitutionRequest(Guid TimetableSlotId, DateOnly SubstitutionDate, Guid SubstituteTeacherUserId, string Reason);
-public sealed record CreateEmployeeRequest(string EmployeeCode, string FullName, string Department, string Designation, decimal BasicMonthlySalary, string? Email = null, string? Phone = null, Guid? UserId = null);
+public sealed record CreateEmployeeRequest(string EmployeeCode, string FullName, string Department, string Designation, decimal BasicMonthlySalary, string? Email = null, string? Phone = null, Guid? UserId = null, DateOnly? JoinDate = null, DateOnly? TerminationDate = null);
 public sealed record CreateLeaveRequest(Guid EmployeeId, string LeaveType, DateOnly StartDate, DateOnly EndDate, string Reason);
 public sealed record DecideLeaveRequest(bool Approve);
-public sealed record CreateSalaryComponentRequest(string Code, string Name, SalaryComponentType Type, decimal? FlatAmount = null, decimal? PercentageOfBasic = null);
+public sealed record CreateSalaryComponentRequest(string Code, string Name, SalaryComponentType Type, decimal? FlatAmount = null, decimal? PercentageOfBasic = null, Guid? EmployeeId = null);
 public sealed record CreatePayrollRunRequest(string PayPeriodCode);
 public sealed record ReversePayrollRunRequest(string Reason);
 public sealed record CreateSchoolEventRequest(string Title, string Category, DateOnly StartDate, DateOnly EndDate, bool IsHoliday = false, string? Description = null, string Audience = "All");
@@ -256,9 +256,13 @@ public static class P1OperationsEndpoints
                 if (await db.Employees.AnyAsync(e => e.SchoolId == current.SchoolId && e.UserId == userId))
                     throw DomainException.Validation("This account is already linked to an employee.");
             }
+            var joined = req.JoinDate ?? await db.SchoolDateAsync(current.SchoolId);
+            if (req.TerminationDate < joined) throw DomainException.Validation("Employment must end on or after joining.");
             var emp = new Employee
             {
                 SchoolId = current.SchoolId,
+                JoinDate = joined,
+                TerminationDate = req.TerminationDate,
                 EmployeeCode = req.EmployeeCode.Trim().ToUpperInvariant(),
                 FullName = req.FullName.Trim(),
                 Department = req.Department.Trim(),
@@ -374,8 +378,11 @@ public static class P1OperationsEndpoints
                 throw DomainException.Validation("Enter a code, name and one positive amount or percentage up to 100.");
             if (await db.SalaryComponents.AnyAsync(c => c.SchoolId == current.SchoolId && c.Code == req.Code.Trim().ToUpperInvariant()))
                 throw DomainException.Conflict("Component code is already in use.");
+            if (req.EmployeeId.HasValue && !await db.Employees.AnyAsync(x => x.Id == req.EmployeeId && x.SchoolId == current.SchoolId && x.IsActive))
+                throw DomainException.Validation("Select an active employee.");
             var comp = new SalaryComponent
             {
+                EmployeeId = req.EmployeeId,
                 SchoolId = current.SchoolId,
                 Code = req.Code.Trim().ToUpperInvariant(),
                 Name = req.Name.Trim(),
@@ -404,11 +411,20 @@ public static class P1OperationsEndpoints
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
 
-            var periodCode = req.PayPeriodCode.Trim();
+            var periodCode = req.PayPeriodCode?.Trim() ?? "";
+            if (!DateOnly.TryParseExact(periodCode + "-01", "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var firstDay)) throw DomainException.Validation("Enter a pay period as YYYY-MM.");
             if (await db.PayrollRuns.AnyAsync(r => r.SchoolId == current.SchoolId && r.PayPeriodCode == periodCode))
                 throw DomainException.Conflict($"Payroll run for period '{periodCode}' already exists.");
 
-            var employees = await db.Employees.AsNoTracking().Where(e => e.SchoolId == current.SchoolId && e.IsActive).ToListAsync();
+            var monthDays = DateTime.DaysInMonth(firstDay.Year, firstDay.Month);
+            var lastDay = firstDay.AddDays(monthDays - 1);
+            var employees = await db.Employees.AsNoTracking().Where(e => e.SchoolId == current.SchoolId && e.IsActive &&
+                e.JoinDate <= lastDay && (e.TerminationDate == null || e.TerminationDate >= firstDay)).ToListAsync();
+            var absences = (await db.StaffLeaves.AsNoTracking().Where(l => l.SchoolId == current.SchoolId &&
+                l.Status == LeaveStatus.Approved && l.EndDate >= firstDay && l.StartDate <= lastDay)
+                .ToListAsync()).Where(l => l.LeaveType.Trim().ToLowerInvariant() is "unpaid" or "leave without pay" or "lwp")
+                .ToLookup(l => l.EmployeeId);
             if (employees.Count == 0) throw DomainException.Validation("No active employees found for payroll run.");
             var components = await db.SalaryComponents.AsNoTracking().Where(c => c.SchoolId == current.SchoolId && c.IsActive).ToListAsync();
 
@@ -424,18 +440,25 @@ public static class P1OperationsEndpoints
 
             foreach (var emp in employees)
             {
+                var paidDays = Enumerable.Range(0, monthDays).Select(offset => firstDay.AddDays(offset))
+                    .Count(day => day >= emp.JoinDate && (emp.TerminationDate == null || day <= emp.TerminationDate) &&
+                        !absences[emp.Id].Any(l => day >= l.StartDate && day <= l.EndDate));
+                decimal Prorate(decimal amount) => decimal.Round(amount * paidDays / monthDays, 2, MidpointRounding.AwayFromZero);
+                var basic = Prorate(emp.BasicMonthlySalary);
                 decimal allowances = 0m, deductions = 0m;
-                var breakdown = new List<object>();
-                foreach (var c in components)
+                var breakdown = new List<object> {
+                    new { name = "Paid calendar days", type = "Attendance", amount = $"{paidDays}/{monthDays}" }
+                };
+                foreach (var c in components.Where(c => c.EmployeeId == null || c.EmployeeId == emp.Id))
                 {
-                    var amt = c.FlatAmount ?? decimal.Round(emp.BasicMonthlySalary * (c.PercentageOfBasic ?? 0m) / 100m, 2, MidpointRounding.AwayFromZero);
+                    var amt = c.FlatAmount.HasValue ? Prorate(c.FlatAmount.Value) : decimal.Round(basic * (c.PercentageOfBasic ?? 0m) / 100m, 2, MidpointRounding.AwayFromZero);
                     if (amt <= 0m) continue;
                     if (c.Type == SalaryComponentType.Allowance) allowances += amt;
                     else deductions += amt;
                     breakdown.Add(new { name = c.Name, type = c.Type.ToString(), amount = CryptoHelpers.FormatIndianRupees(amt) });
                 }
 
-                var net = Payslip.ComputeNet(emp.BasicMonthlySalary, allowances, deductions);
+                var net = Payslip.ComputeNet(basic, allowances, deductions);
                 run.Payslips.Add(new Payslip
                 {
                     SchoolId = current.SchoolId,
@@ -443,7 +466,7 @@ public static class P1OperationsEndpoints
                     EmployeeId = emp.Id,
                     EmployeeNameSnapshot = emp.FullName,
                     EmployeeCodeSnapshot = emp.EmployeeCode,
-                    BasicPay = emp.BasicMonthlySalary,
+                    BasicPay = basic,
                     TotalAllowances = allowances,
                     TotalDeductions = deductions,
                     NetPay = net,
@@ -451,7 +474,7 @@ public static class P1OperationsEndpoints
                     CreatedBy = current.UserId,
                     UpdatedBy = current.UserId
                 });
-                run.TotalGross += decimal.Round(emp.BasicMonthlySalary + allowances, 2, MidpointRounding.AwayFromZero);
+                run.TotalGross += decimal.Round(basic + allowances, 2, MidpointRounding.AwayFromZero);
                 run.TotalDeductions += decimal.Round(deductions, 2, MidpointRounding.AwayFromZero);
                 run.TotalNet += net;
             }
@@ -470,6 +493,7 @@ public static class P1OperationsEndpoints
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
             var run = await db.PayrollRuns.Include(r => r.Payslips).FirstOrDefaultAsync(r => r.Id == id && r.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("PayrollRun", id);
+            if (run.CreatedBy == current.UserId) throw DomainException.Forbidden("Another approver must post this payroll.");
             if (run.Status != PayrollRunStatus.Draft) throw DomainException.Conflict($"Payroll run is already {run.Status}.");
 
             if (run.Payslips.Count == 0 || run.Payslips.Any(p => p.SchoolId != current.SchoolId ||
@@ -479,10 +503,7 @@ public static class P1OperationsEndpoints
                 run.TotalGross != run.Payslips.Sum(p => p.BasicPay + p.TotalAllowances))
                 throw DomainException.Conflict("Payslips do not reconcile. Review payroll before posting.");
 
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
-            var period = await db.FiscalPeriods.Where(p => p.SchoolId == current.SchoolId && p.StartDate <= today && p.EndDate >= today).FirstOrDefaultAsync()
-                ?? await db.FiscalPeriods.Where(p => p.SchoolId == current.SchoolId && !p.IsLocked).FirstOrDefaultAsync()
-                ?? throw new DomainException(ErrorCodes.FiscalPeriodLocked, "No open fiscal period available for payroll posting.", 409);
+            var period = await FeesAndFinanceEndpoints.EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
 
             var expAcc = await EnsureAccountAsync(db, current.SchoolId, DefaultAccountCodes.PayrollExpense, "Payroll & Staff Expense", AccountType.Expense, current.UserId);
             var payAcc = await EnsureAccountAsync(db, current.SchoolId, DefaultAccountCodes.PayrollPayable, "Payroll Payable", AccountType.Liability, current.UserId);
@@ -532,7 +553,7 @@ public static class P1OperationsEndpoints
                 throw DomainException.Conflict("Only posted payroll runs can be reversed.");
 
             var origJournal = await db.Journals.Include(j => j.Lines).FirstAsync(j => j.Id == run.PostedJournalId);
-            var period = await db.FiscalPeriods.FirstAsync(p => p.Id == origJournal.FiscalPeriodId);
+            var period = await FeesAndFinanceEndpoints.EnsureOpenFiscalPeriodAsync(db, current.SchoolId, current.UserId);
             var rev = origJournal.CreateMirrorReversal(period, await numbering.NextAsync(current.SchoolId, "journal"), req.Reason.Trim(), current.UserId);
             db.Journals.Add(rev);
 

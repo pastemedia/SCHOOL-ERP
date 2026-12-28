@@ -338,7 +338,7 @@ public static class FeesAndFinanceEndpoints
                     EnrolmentId = e.Id,
                     InvoiceNumber = await numbering.NextAsync(current.SchoolId, "invoice"),
                     BillingPeriod = req.BillingPeriod,
-                    IssueDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    IssueDate = await db.SchoolDateAsync(current.SchoolId),
                     DueDate = req.DueDate,
                     Status = InvoiceStatus.Issued,
                     Lines = linesToAdd,
@@ -537,7 +537,7 @@ public static class FeesAndFinanceEndpoints
                 where refund.SchoolId == current.SchoolId && order.SchoolId == current.SchoolId
                 orderby refund.Status, refund.CreatedAtUtc descending
                 select new { refund.Id, refund.Amount, refund.Reason, refund.RequestedByUserId,
-                    refund.Status, order.OrderNumber, order.ProviderPaymentId, refund.PaymentId }).Take(200).ToListAsync());
+                    refund.Status, refund.ProviderState, refund.ProviderRefundId, refund.ProviderUpdatedAtUtc, order.Provider, order.OrderNumber, order.ProviderPaymentId, refund.PaymentId }).Take(200).ToListAsync());
         });
 
         api.MapPost("/fees/refunds", async (RequestRefundRequest req, ICurrentUserContext current,
@@ -593,6 +593,15 @@ public static class FeesAndFinanceEndpoints
                 await db.Entry(refund).ReloadAsync();
                 if (refund.Status != ApprovalStatus.Pending || order?.Status != OnlinePaymentStatus.Captured || refund.Amount != order.Amount)
                     throw DomainException.Conflict("This refund cannot be posted.");
+                if (order.Provider == "Razorpay" && (refund.ProviderState != "Processed" ||
+                    refund.ProviderRefundId != req.Reason.Trim()))
+                    throw DomainException.Conflict("Wait for a signed processed refund and enter its matching reference.");
+                if (order.Provider == "UpiIntent")
+                {
+                    refund.ProviderState = "Manually confirmed";
+                    refund.ProviderRefundId = req.Reason.Trim();
+                    refund.ProviderUpdatedAtUtc = DateTimeOffset.UtcNow;
+                }
                 order.Status = OnlinePaymentStatus.Refunded;
                 order.UpdatedBy = current.UserId;
                 refund.Status = ApprovalStatus.Approved;
@@ -765,9 +774,32 @@ public static class FeesAndFinanceEndpoints
             return Results.Ok(await q.OrderByDescending(j => j.PostedAtUtc).Take(200).ToListAsync());
         });
 
+        api.MapPost("/finance/fiscal-periods/open/{start:int}", async (int start, ICurrentUserContext current,
+            IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
+        {
+            authz.EnsureCanApproveFinance();
+            var today = await db.SchoolDateAsync(current.SchoolId);
+            var year = today.Month >= 4 ? today.Year : today.Year - 1;
+            if (start != year && start != year + 1) throw DomainException.Validation("Select the current or next financial year.");
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await PeriodLock(db, current.SchoolId);
+            var first = new DateOnly(start, 4, 1);
+            var last = first.AddYears(1).AddDays(-1);
+            if (await db.FiscalPeriods.AnyAsync(p => p.SchoolId == current.SchoolId && p.StartDate <= last && p.EndDate >= first))
+                throw DomainException.Conflict("An existing fiscal period overlaps these dates.");
+            var period = new FiscalPeriod { SchoolId = current.SchoolId, Name = $"FY {start}-{(start + 1) % 100:D2}",
+                StartDate = first, EndDate = last, CreatedBy = current.UserId, UpdatedBy = current.UserId };
+            db.FiscalPeriods.Add(period);
+            await db.SaveChangesAsync();
+            await audit.RecordAsync("FiscalPeriodOpened", "FiscalPeriod", period.Id.ToString());
+            await tx.CommitAsync();
+            return Results.Ok(period);
+        });
         api.MapPost("/finance/fiscal-periods/{id:guid}/lock", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             authz.EnsureCanApproveFinance();
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await PeriodLock(db, current.SchoolId);
             var period = await db.FiscalPeriods.FirstOrDefaultAsync(p => p.Id == id && p.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("FiscalPeriod", id);
             period.IsLocked = true;
@@ -775,6 +807,7 @@ public static class FeesAndFinanceEndpoints
             period.LockedByUserId = current.UserId;
             await db.SaveChangesAsync();
             await audit.RecordAsync("FiscalPeriodLocked", "FiscalPeriod", id.ToString());
+            await tx.CommitAsync();
             return Results.Ok(period);
         });
 
@@ -861,7 +894,7 @@ public static class FeesAndFinanceEndpoints
                     EnrolmentId = item.EnrolmentId,
                     InvoiceNumber = await numbering.NextAsync(current.SchoolId, "invoice"),
                     BillingPeriod = req.BillingPeriod,
-                    IssueDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    IssueDate = await db.SchoolDateAsync(current.SchoolId),
                     DueDate = req.DueDate,
                     Status = InvoiceStatus.Issued,
                     Lines =
@@ -972,7 +1005,7 @@ public static class FeesAndFinanceEndpoints
                     EnrolmentId = item.EnrolmentId,
                     InvoiceNumber = await numbering.NextAsync(current.SchoolId, "invoice"),
                     BillingPeriod = req.BillingPeriod,
-                    IssueDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    IssueDate = await db.SchoolDateAsync(current.SchoolId),
                     DueDate = req.DueDate,
                     Status = InvoiceStatus.Issued,
                     Lines =
@@ -1072,7 +1105,7 @@ public static class FeesAndFinanceEndpoints
                 EnrolmentId = enrolment.Id,
                 InvoiceNumber = await numbering.NextAsync(current.SchoolId, "invoice"),
                 BillingPeriod = billingPeriod,
-                IssueDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                IssueDate = await db.SchoolDateAsync(current.SchoolId),
                 DueDate = req.DueDate,
                 Status = InvoiceStatus.Issued,
                 Lines =
@@ -1515,19 +1548,18 @@ public static class FeesAndFinanceEndpoints
             {
                 var root = doc.RootElement;
                 var eventType = root.TryGetProperty("event", out var evProp) ? evProp.GetString() ?? "" : "";
+                var isRefund = eventType is "refund.created" or "refund.processed" or "refund.failed";
                 if (!root.TryGetProperty("payload", out var payloadProp)
-                    || !payloadProp.TryGetProperty("payment", out var payWrap)
+                    || !payloadProp.TryGetProperty(isRefund ? "refund" : "payment", out var payWrap)
                     || !payWrap.TryGetProperty("entity", out var entity))
-                {
-                    return Results.BadRequest(new { error = "Missing payload.payment.entity." });
-                }
+                    return Results.BadRequest(new { error = "Missing provider entity." });
 
-                var providerPaymentId = entity.TryGetProperty("id", out var pidProp) ? pidProp.GetString() ?? "" : "";
+                var providerPaymentId = entity.TryGetProperty(isRefund ? "payment_id" : "id", out var pidProp) ? pidProp.GetString() ?? "" : "";
                 var providerOrderId = entity.TryGetProperty("order_id", out var oidProp) ? oidProp.GetString() : null;
-                if (string.IsNullOrWhiteSpace(providerPaymentId) || string.IsNullOrWhiteSpace(providerOrderId))
+                if (string.IsNullOrWhiteSpace(providerPaymentId) || (!isRefund && string.IsNullOrWhiteSpace(providerOrderId)))
                     return Results.BadRequest();
-                var order = await db.OnlinePaymentOrders.FirstOrDefaultAsync(o =>
-                    o.Provider == "Razorpay" && o.ProviderOrderId == providerOrderId);
+                var order = await db.OnlinePaymentOrders.SingleOrDefaultAsync(o =>
+                    o.Provider == "Razorpay" && (isRefund ? o.ProviderPaymentId == providerPaymentId : o.ProviderOrderId == providerOrderId));
                 if (order is null)
                 {
                     return Results.NotFound(new { error = "Matching online payment order not found." });
@@ -1557,6 +1589,34 @@ public static class FeesAndFinanceEndpoints
                 }
 
                 if (order.Status == OnlinePaymentStatus.Refunded) return Results.Ok(new { status = "already_refunded" });
+                if (isRefund)
+                {
+                    if (order.PaymentId is not Guid paymentKey || order.Status != OnlinePaymentStatus.Captured ||
+                        !entity.TryGetProperty("id", out var reference) || string.IsNullOrWhiteSpace(reference.GetString()) ||
+                        !entity.TryGetProperty("amount", out var minor) || !minor.TryGetInt64(out var paise) || paise != order.Amount * 100 ||
+                        !entity.TryGetProperty("currency", out var currencyCode) || currencyCode.GetString() != "INR" ||
+                        !entity.TryGetProperty("status", out var providerStatus) ||
+                        providerStatus.GetString() != (eventType == "refund.created" ? "pending" : eventType[7..]))
+                        return Results.BadRequest(new { error = "Refund details do not match a full payment." });
+                    await using var refundTx = await db.Database.BeginTransactionAsync();
+                    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({paymentKey.ToString()}))");
+                    var pending = await db.Refunds.SingleOrDefaultAsync(r => r.SchoolId == order.SchoolId &&
+                        r.PaymentId == paymentKey && r.Status == ApprovalStatus.Pending);
+                    if (pending == null) return Results.Conflict(new { error = "Request the refund within ERP first." });
+                    var refundKey = reference.GetString()!;
+                    if (pending.ProviderRefundId != null && pending.ProviderRefundId != refundKey && pending.ProviderState != "Failed")
+                        return Results.Conflict(new { error = "Another refund is already in progress." });
+                    var nextState = eventType switch { "refund.created" => "Submitted", "refund.failed" => "Failed", _ => "Processed" };
+                    if (pending.ProviderRefundId == refundKey && (pending.ProviderState == nextState ||
+                        pending.ProviderState is "Processed" or "Failed"))
+                        return Results.Ok(new { status = pending.ProviderState });
+                    pending.ProviderState = nextState;
+                    pending.ProviderRefundId = refundKey;
+                    pending.ProviderUpdatedAtUtc = DateTimeOffset.UtcNow;
+                    await db.SaveChangesAsync();
+                    await refundTx.CommitAsync();
+                    return Results.Ok(new { status = nextState });
+                }
                 var rawEventId = http.Request.Headers["X-Razorpay-Event-Id"].FirstOrDefault() ?? providerPaymentId;
 
                 if (string.Equals(eventType, "payment.captured", StringComparison.OrdinalIgnoreCase))
@@ -1793,24 +1853,18 @@ public static class FeesAndFinanceEndpoints
         return Math.Min(concAmount, baseAmount);
     }
 
-    private static async Task<FiscalPeriod> EnsureOpenFiscalPeriodAsync(OmegaSchoolDbContext db, Guid schoolId, Guid actorUserId)
+    internal static Task PeriodLock(OmegaSchoolDbContext db, Guid schoolId) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({"fiscal-" + schoolId}))");
+
+    internal static async Task<FiscalPeriod> EnsureOpenFiscalPeriodAsync(OmegaSchoolDbContext db, Guid schoolId, Guid actorUserId)
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var period = await db.FiscalPeriods
-            .Where(p => p.SchoolId == schoolId && p.StartDate <= today && p.EndDate >= today)
-            .FirstOrDefaultAsync();
-        if (period is null)
-        {
-            period = await db.FiscalPeriods.Where(p => p.SchoolId == schoolId && !p.IsLocked).OrderByDescending(p => p.StartDate).FirstOrDefaultAsync();
-        }
-        if (period is null)
-        {
-            throw new DomainException(ErrorCodes.FiscalPeriodLocked, "No open fiscal period is available for posting.", 409);
-        }
-        if (period.IsLocked)
-        {
-            throw new DomainException(ErrorCodes.FiscalPeriodLocked, $"Fiscal period '{period.Name}' is locked.", 409);
-        }
-        return period;
+        await PeriodLock(db, schoolId);
+        var today = await db.SchoolDateAsync(schoolId);
+        var periods = await db.FiscalPeriods.Where(p => p.SchoolId == schoolId &&
+            p.StartDate <= today && p.EndDate >= today).Take(2).ToListAsync();
+        if (periods.Count != 1 || periods[0].IsLocked)
+            throw new DomainException(ErrorCodes.FiscalPeriodLocked,
+                $"Exactly one open fiscal period must cover the school date {today:yyyy-MM-dd}.", 409);
+        return periods[0];
     }
 }

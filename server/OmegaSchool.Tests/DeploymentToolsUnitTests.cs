@@ -127,7 +127,7 @@ public sealed class DeploymentToolsUnitTests
     }
 
     [Fact]
-    public void Recovery_Cli_VerifiesValidBundle_And_RejectsCorruptOrMissingSidecar()
+    public async Task Recovery_Cli_VerifiesValidBundle_And_RejectsCorruptOrMissingSidecar()
     {
         var tempRoot = Path.Combine(Path.GetTempPath(), $"omega-rec-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempRoot);
@@ -141,16 +141,16 @@ public sealed class DeploymentToolsUnitTests
             File.WriteAllText(sidecarPath, $"{sha}  school-20261227.obkp\n");
 
             // Valid bundle passes
-            Assert.Equal(0, OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
+            Assert.Equal(0, await OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
 
             // Corrupt byte fails
             bundleBytes[5] ^= 0x01;
             File.WriteAllBytes(bundlePath, bundleBytes);
-            Assert.Equal(2, OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
+            Assert.Equal(2, await OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
 
             // Missing sidecar fails
             File.Delete(sidecarPath);
-            Assert.Equal(2, OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
+            Assert.Equal(2, await OmegaSchool.Recovery.Program.Main(["--bundle", bundlePath]));
         }
         finally
         {

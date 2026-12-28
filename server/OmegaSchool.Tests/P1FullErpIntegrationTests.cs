@@ -205,7 +205,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var emp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
         {
             employeeCode = "EMP-001", fullName = "Meera Devi (Demo)", department = "Mathematics",
-            designation = "Senior Teacher", basicMonthlySalary = 30000.00m
+            designation = "Senior Teacher", basicMonthlySalary = 30000.00m, joinDate = "2026-04-01"
         });
         emp.EnsureSuccessStatusCode();
         var empId = (await emp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -230,7 +230,12 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         Assert.Equal(1800m, runJson.GetProperty("totalDeductions").GetDecimal());
         Assert.Equal(31200m, runJson.GetProperty("totalNet").GetDecimal());
 
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync($"/api/v1/payroll/runs/{runId}/post", new { })).StatusCode);
+        (await _client.PostAsJsonAsync("/api/v1/users", new { fullName = "Approver", email = "approve@p1.test", password = "Password123", roles = new[] { RoleNames.Principal } })).EnsureSuccessStatusCode();
+        var approver = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "approve@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
+        SetBearer(approver.GetProperty("accessToken").GetString()!);
         (await _client.PostAsJsonAsync($"/api/v1/payroll/runs/{runId}/post", new { })).EnsureSuccessStatusCode();
+        SetBearer(adminToken);
         var tb1 = await _client.GetFromJsonAsync<JsonElement>("/api/v1/finance/trial-balance");
         Assert.True(tb1.GetProperty("isBalanced").GetBoolean());
 
@@ -293,14 +298,14 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
             r.GetProperty("estimatedTotalCost").GetDecimal() == 170m);
         var approveUrl = $"/api/v1/inventory/purchase-requests/{orderIdForStock}/approve";
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsync(approveUrl, null)).StatusCode);
-        (await _client.PostAsJsonAsync("/api/v1/users", new { fullName = "Approver", email = "approve@p1.test", password = "Password123", roles = new[] { RoleNames.Principal } })).EnsureSuccessStatusCode();
-        var approver = await (await _client.PostAsJsonAsync("/api/v1/auth/login", new { userNameOrEmail = "approve@p1.test", password = "Password123" })).Content.ReadFromJsonAsync<JsonElement>();
         SetBearer(approver.GetProperty("accessToken").GetString()!);
         (await _client.PostAsync(approveUrl, null)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(approveUrl, null)).StatusCode);
 
         SetBearer(adminToken);
         var receiveUrl = approveUrl.Replace("/approve", "/receive");
+        (await _client.PostAsync(receiveUrl + "?quantity=1&invoice=TEST", null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await _client.PostAsync(receiveUrl + "?quantity=2", null)).StatusCode);
         (await _client.PostAsync(receiveUrl, null)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(receiveUrl, null)).StatusCode);
 
@@ -359,7 +364,7 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var teacherEmpResp = await _client.PostAsJsonAsync("/api/v1/staff/employees", new
         {
             employeeCode = "EMP-T01", fullName = "Teacher One (Demo)", department = "Mathematics",
-            designation = "Assistant Teacher", basicMonthlySalary = 25000.00m, userId = teacherUserId
+            designation = "Assistant Teacher", basicMonthlySalary = 25000.00m, joinDate = "2026-05-16", userId = teacherUserId
         });
         teacherEmpResp.EnsureSuccessStatusCode();
         var teacherEmpId = (await teacherEmpResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
@@ -377,6 +382,8 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         var teacherRunResp = await _client.PostAsJsonAsync("/api/v1/payroll/runs", new { payPeriodCode = "2026-05" });
         teacherRunResp.EnsureSuccessStatusCode();
         var teacherRunJson = await teacherRunResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(12903.23m, teacherRunJson.GetProperty("payslips").EnumerateArray()
+            .Single(p => p.GetProperty("employeeId").GetGuid() == teacherEmpId).GetProperty("basicPay").GetDecimal());
         var teacherSlipId = teacherRunJson.GetProperty("payslips").EnumerateArray()
             .First(p => p.GetProperty("employeeId").GetGuid() == teacherEmpId)
             .GetProperty("id").GetGuid();
@@ -959,9 +966,23 @@ public sealed class P1FullErpIntegrationTests : IAsyncLifetime
         refundResponse.EnsureSuccessStatusCode();
         var refundId = (await refundResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         var postRefund = $"/api/v1/fees/refunds/{refundId}/approve";
-        var confirmation = new { reason = "Test provider confirmation rfnd_001" };
+        var confirmation = new { reason = "rfnd_001" };
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
         SetBearer(approver.GetProperty("accessToken").GetString()!);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
+        async Task<HttpResponseMessage> NotifyRefund(string state, long amount)
+        {
+            var body = JsonSerializer.Serialize(new { @event = "refund." + state, payload = new {
+                refund = new { entity = new { id = "rfnd_001", payment_id = "pay_rzp_m12_001", currency = "INR", amount, status = state } } } });
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/fees/webhooks/razorpay")
+                { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
+            request.Headers.Add("X-Razorpay-Signature", Convert.ToHexStringLower(System.Security.Cryptography.HMACSHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(razorpayWebhookSecret), System.Text.Encoding.UTF8.GetBytes(body))));
+            return await anonClient.SendAsync(request);
+        }
+        Assert.Equal(HttpStatusCode.BadRequest, (await NotifyRefund("processed", 1500)).StatusCode);
+        (await NotifyRefund("processed", 150000)).EnsureSuccessStatusCode();
+        (await NotifyRefund("processed", 150000)).EnsureSuccessStatusCode();
         (await _client.PostAsJsonAsync(postRefund, confirmation)).EnsureSuccessStatusCode();
         Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(postRefund, confirmation)).StatusCode);
         SetBearer(adminToken);

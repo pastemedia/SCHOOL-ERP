@@ -113,7 +113,7 @@ public sealed class IdempotencyMiddleware
         }
 
         // Chat handles retries per sender after checking current room membership.
-        if (context.Request.Path.StartsWithSegments("/api/v1/chat"))
+        if (context.Request.Path.StartsWithSegments("/api/v1/chat") || context.Request.Path.StartsWithSegments("/api/v1/access"))
         {
             await _next(context);
             return;

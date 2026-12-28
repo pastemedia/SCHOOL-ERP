@@ -25,6 +25,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('New reply'), findsNothing);
     expect(find.text('Grade 4'), findsNothing);
+    await t.pump(const Duration(seconds: 2));
   });
   test('Chat is restricted to school employees and guardians', () {
     for (final role in [
@@ -91,6 +92,15 @@ void main() {
 class _ChatApi extends Fake implements OmegaApiClient {
   bool revoked = false;
   int reads = 0;
+  @override
+  Future<bool> waitForChat(String room, String? latest) async {
+    await Future<void>.delayed(const Duration(seconds: 2));
+    return true;
+  }
+
+  @override
+  Future<void> chatAction(String room, String action,
+      {Map<String, dynamic>? data, bool? remove}) async {}
   @override
   Future<List<Map<String, dynamic>>> chatRooms() async => revoked
       ? []

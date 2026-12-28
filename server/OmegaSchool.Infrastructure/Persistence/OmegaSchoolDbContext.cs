@@ -29,6 +29,18 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
 {
     public OmegaSchoolDbContext(DbContextOptions<OmegaSchoolDbContext> options) : base(options) { }
 
+    private readonly Dictionary<Guid,DateOnly> _businessDates = new();
+
+    public static DateOnly LocalDate(DateTimeOffset instant, string zone) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(instant, TimeZoneInfo.FindSystemTimeZoneById(zone)).DateTime);
+
+    public async Task<DateOnly> SchoolDateAsync(Guid id)
+    {
+        if (_businessDates.TryGetValue(id, out var date)) return date;
+        var zone = await Schools.Where(s => s.Id == id).Select(s => s.TimeZoneId).SingleAsync();
+        return _businessDates[id] = LocalDate(DateTimeOffset.UtcNow, zone);
+    }
+
     // identity
     public DbSet<RefreshSession> RefreshSessions => Set<RefreshSession>();
     public DbSet<PairedDevice> PairedDevices => Set<PairedDevice>();
@@ -118,6 +130,8 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<NoticeAudience> NoticeAudiences => Set<NoticeAudience>();
     public DbSet<NoticeAcknowledgement> NoticeAcknowledgements => Set<NoticeAcknowledgement>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+    public DbSet<ChatRead> ChatReads => Set<ChatRead>();
+    public DbSet<ChatPolicy> ChatPolicies => Set<ChatPolicy>();
     public DbSet<MessageOutbox> MessageOutboxes => Set<MessageOutbox>();
 
     // system
@@ -375,6 +389,7 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
         b.Entity<Refund>(e =>
         {
             e.ToTable("refunds", "fees");
+            e.HasIndex(x => new { x.SchoolId, x.ProviderRefundId }).IsUnique();
             e.Property(x => x.Amount).HasPrecision(18, 2);
         });
         b.Entity<PaymentGatewayConfig>(e =>
@@ -727,6 +742,8 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
         b.Entity<CampusAsset>().HasOne<Campus>().WithMany().HasForeignKey(c => c.CampusId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<ChatMessage>().HasIndex(x => new { x.SchoolId, x.Room, x.CreatedAtUtc, x.Id });
         b.Entity<ChatMessage>().HasIndex(x => new { x.SchoolId, x.SenderId, x.ClientId }).IsUnique();
+        b.Entity<ChatRead>().HasIndex(r => new { r.SchoolId, r.Room, r.UserId }).IsUnique();
+        b.Entity<ChatPolicy>().HasIndex(r => new { r.SchoolId, r.SectionId }).IsUnique();
         b.Entity<ChatMessage>().Property(x => x.Body).HasMaxLength(2000);
         // Configure optimistic concurrency token on all AuditableEntity types
         foreach (var entityType in b.Model.GetEntityTypes())

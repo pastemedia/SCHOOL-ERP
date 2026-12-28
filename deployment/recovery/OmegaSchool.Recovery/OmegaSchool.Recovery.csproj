@@ -5,6 +5,7 @@
     <AssemblyName>OmegaSchool.Recovery</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../server/OmegaSchool.Worker/OmegaSchool.Worker.csproj" />
     <PackageReference Include="Npgsql" />
   </ItemGroup>
 </Project>

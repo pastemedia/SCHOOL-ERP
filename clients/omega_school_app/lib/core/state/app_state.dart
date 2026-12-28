@@ -49,7 +49,7 @@ class AppSessionState {
     this.pendingSyncCount = 0,
     this.conflictSyncCount = 0,
     this.lastSyncLabel,
-    this.backupHealthLabel = 'Verified',
+    this.backupHealthLabel = 'Unknown',
     this.highContrast = false,
   });
 
@@ -414,8 +414,12 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
     // A rejected legacy session requires sign-in, not removal of school pairing or drafts.
     _cancelRestore();
     client = null;
-    await vault.delete('access_token');
-    await vault.delete('refresh_token');
+    try {
+      await vault.delete('access_token');
+      await vault.delete('refresh_token');
+    } catch (_) {
+      // The vault warning remains visible even after session teardown.
+    }
     cache.clearAll();
     state = AppSessionState(locale:state.locale, isPaired:state.isPaired,
       serverEndpoint:endpoint, certPinSha256:state.certPinSha256, deviceId:state.deviceId);
@@ -481,14 +485,25 @@ class AppSessionNotifier extends StateNotifier<AppSessionState> {
       if (contactServer) await client?.logout();
     } catch (_) {}
     client = null;
-    await cache.clearAllAndPersist();
-    final schools = await vault.read(_profilesKey);
-    await vault.clearAll();
-    if (schools != null) await vault.write(_profilesKey, schools);
-    if (state.deviceId.isNotEmpty && state.certPinSha256.isNotEmpty) {
-      await vault.write('server_endpoint',state.serverEndpoint);
-      await vault.write('device_id',state.deviceId);
-      await vault.write('cert_pin',state.certPinSha256);
+    final paired = state.deviceId.isNotEmpty && state.certPinSha256.isNotEmpty;
+    try {
+      await cache.clearAllAndPersist();
+    } catch (_) {
+      vault.storageWarning.value = 'Cached data removal failed. Retrying full secure storage removal.';
+    }
+    try {
+      final schools = await vault.read(_profilesKey);
+      await vault.clearAll();
+      if (schools != null) await vault.write(_profilesKey, schools);
+      if (paired) {
+        await vault.write('server_endpoint', state.serverEndpoint);
+        await vault.write('device_id', state.deviceId);
+        await vault.write('cert_pin', state.certPinSha256);
+      }
+    } catch (_) {
+      // Finish local teardown even when platform storage is unavailable.
+    }
+    if (paired) {
       state = AppSessionState(locale:state.locale, isPaired:true, serverEndpoint:state.serverEndpoint,
         certPinSha256:state.certPinSha256,deviceId:state.deviceId);
     } else {

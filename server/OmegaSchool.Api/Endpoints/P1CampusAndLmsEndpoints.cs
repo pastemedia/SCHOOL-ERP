@@ -63,7 +63,7 @@ public static class P1CampusAndLmsEndpoints
             var assignment = await db.TransportAssignments.SingleOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId && a.IsActive)
                 ?? throw DomainException.NotFound("TransportAssignment", id);
             assignment.IsActive = false;
-            assignment.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            assignment.EndDate = await db.SchoolDateAsync(current.SchoolId);
             assignment.UpdatedBy = current.UserId;
             await db.SaveChangesAsync();
             return Results.Ok(assignment);
@@ -344,19 +344,26 @@ public static class P1CampusAndLmsEndpoints
             return Results.Ok(pr);
         });
 
-        api.MapPost("/inventory/purchase-requests/{id:guid}/receive", async (Guid id, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
+        api.MapPost("/inventory/purchase-requests/{id:guid}/receive", async (Guid id, decimal? quantity, string? invoice, ICurrentUserContext current, IResourceAuthorizationService authz, OmegaSchoolDbContext db) =>
         {
             authz.EnsureNotAuditorWrite();
             if (!current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Accountant)) throw DomainException.Forbidden();
             await using var tx = await db.Database.BeginTransactionAsync();
-            var changed = await db.PurchaseRequests.Where(r => r.SchoolId == current.SchoolId && r.Id == id &&
-                r.Status == PurchaseRequestStatus.Approved).ExecuteUpdateAsync(set => set
-                    .SetProperty(r => r.Status, PurchaseRequestStatus.Received).SetProperty(r => r.UpdatedBy, current.UserId));
-            if (changed != 1) throw DomainException.Conflict("Only an approved, unreceived purchase can be received.");
-            var request = await db.PurchaseRequests.AsNoTracking().SingleAsync(r => r.Id == id && r.SchoolId == current.SchoolId);
+            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({id.ToString()}))");
+            var request = await db.PurchaseRequests.SingleOrDefaultAsync(r => r.Id == id && r.SchoolId == current.SchoolId);
+            if (request == null || request.Status != PurchaseRequestStatus.Approved)
+                throw DomainException.Conflict("Select an approved purchase awaiting delivery.");
+            var balance = request.RequestedQuantity - request.ReceivedQuantity;
+            var delivery = quantity ?? balance;
+            if (delivery <= 0 || delivery > balance || decimal.Round(delivery, 2) != delivery || invoice?.Length > 80)
+                throw DomainException.Validation("Check delivered quantity and supplier invoice.");
+            request.ReceivedQuantity += delivery;
+            if (!string.IsNullOrWhiteSpace(invoice)) request.SupplierInvoice = invoice.Trim();
+            if (request.ReceivedQuantity == request.RequestedQuantity) request.Status = PurchaseRequestStatus.Received;
+            request.UpdatedBy = current.UserId;
             await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({request.ItemId.ToString()}))");
             var item = await db.InventoryItems.SingleAsync(i => i.Id == request.ItemId && i.SchoolId == current.SchoolId);
-            var movement = item.ApplyMovement(StockMovementType.Receipt, request.RequestedQuantity, current.UserId, $"Purchase {id}");
+            var movement = item.ApplyMovement(StockMovementType.Receipt, delivery, current.UserId, $"Purchase {id} {invoice}");
             db.StockMovements.Add(movement);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
@@ -446,7 +453,7 @@ public static class P1CampusAndLmsEndpoints
             var alloc = await db.HostelAllocations.FirstOrDefaultAsync(a => a.Id == id && a.SchoolId == current.SchoolId)
                 ?? throw DomainException.NotFound("HostelAllocation", id);
             alloc.IsActive = false;
-            alloc.CheckOutDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            alloc.CheckOutDate = await db.SchoolDateAsync(current.SchoolId);
             await db.SaveChangesAsync();
             return Results.Ok(alloc);
         });

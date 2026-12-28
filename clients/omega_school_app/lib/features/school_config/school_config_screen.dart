@@ -1,3 +1,4 @@
+import 'access_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:omega_design_system/omega_design_system.dart';
@@ -541,6 +542,8 @@ class _SchoolConfigScreenState extends ConsumerState<SchoolConfigScreen> {
             FilledButton.icon(onPressed: _addUserDialog, icon: const Icon(Icons.person_add_outlined), label: const Text('Add User')),
           ],
         ),
+        if (!ref.watch(appSessionProvider).isDemoMode && ref.read(appSessionProvider.notifier).client != null)
+          AccessControls(api:ref.read(appSessionProvider.notifier).client!,admin:ref.watch(appSessionProvider).hasAnyRole(['SchoolAdmin']),self:ref.watch(appSessionProvider).userId,reload:_load),
         if (_message != null) ...[
           const SizedBox(height: 10),
           Card(child: Padding(padding: const EdgeInsets.all(10), child: Text(_message!))),

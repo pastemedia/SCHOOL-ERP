@@ -100,20 +100,25 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             {
                 var principal = context.Principal!;
                 var raw = principal.FindFirst("device_id")?.Value;
-                if (raw == null) return;
                 var db = context.HttpContext.RequestServices.GetRequiredService<OmegaSchoolDbContext>();
-                if (!Guid.TryParse(principal.FindFirst("session_family")?.Value, out var family) ||
-                    !Guid.TryParse(raw, out var device) ||
+                if (!int.TryParse(principal.FindFirst("account_version")?.Value ?? "0", out var version) ||
                     !Guid.TryParse(principal.FindFirst("school_id")?.Value, out var school) ||
                     !Guid.TryParse(principal.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var user) ||
+                    !await db.Users.AnyAsync(u => u.Id == user && u.SchoolId == school && u.IsActive &&
+                        u.AccessVersion == version && (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow),
+                        context.HttpContext.RequestAborted))
+                {
+                    context.Fail("Account changed. Sign in again.");
+                    return;
+                }
+                if (raw == null) return;
+                if (!Guid.TryParse(principal.FindFirst("session_family")?.Value, out var family) ||
+                    !Guid.TryParse(raw, out var device) ||
                     !await db.PairedDevices.AsNoTracking().AnyAsync(d =>
                         d.Id == device && d.SchoolId == school && d.RevokedAtUtc == null &&
                         db.RefreshSessions.Any(s => s.FamilyId == family && s.DeviceId == device &&
                             s.UserId == user && s.SchoolId == school && s.RevokedAtUtc == null &&
-                            s.ExpiresAtUtc > DateTimeOffset.UtcNow) &&
-                        db.Users.Any(u => u.Id == user && u.SchoolId == school && u.IsActive &&
-                            (u.AccessExpiresAtUtc == null || u.AccessExpiresAtUtc > DateTimeOffset.UtcNow)),
-                        context.HttpContext.RequestAborted))
+                            s.ExpiresAtUtc > DateTimeOffset.UtcNow), context.HttpContext.RequestAborted))
                     context.Fail("Paired device or account no longer active.");
             },
             OnMessageReceived = context =>
@@ -143,8 +148,18 @@ builder.Services.AddOpenApi("v1");
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    options.AddFixedWindowLimiter("auth", o => { o.PermitLimit = 20; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
-    options.AddFixedWindowLimiter("pairing", o => { o.PermitLimit = 10; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
+    foreach (var policy in new[] { "auth", "pairing" })
+    {
+        options.AddPolicy(policy, ctx =>
+        {
+            var ip = ctx.Connection.RemoteIpAddress;
+            if (ip != null && System.Net.IPAddress.IsLoopback(ip) &&
+                System.Net.IPAddress.TryParse(ctx.Request.Headers["CF-Connecting-IP"].ToString(), out var edge)) ip = edge;
+            return RateLimitPartition.GetFixedWindowLimiter(ip?.ToString() ?? "local",
+                _ => new FixedWindowRateLimiterOptions { PermitLimit = policy == "auth" ? 20 : 10,
+                    Window = TimeSpan.FromMinutes(1), QueueLimit = 0 });
+        });
+    }
     options.AddFixedWindowLimiter("reports", o => { o.PermitLimit = 15; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("uploads", o => { o.PermitLimit = 30; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
     options.AddFixedWindowLimiter("webhooks", o => { o.PermitLimit = 60; o.Window = TimeSpan.FromMinutes(1); o.QueueLimit = 0; });
@@ -170,6 +185,7 @@ if (!builder.Configuration.GetValue<bool>("Omega:DisableBackgroundWorkers"))
 {
     builder.Services.AddHostedService<BackgroundJobDispatcher>();
     builder.Services.AddHostedService<LocalIpcServer>();
+    builder.Services.AddHostedService<SchoolDeliveryWorker>();
 }
 
 builder.Services.AddOpenTelemetry()
@@ -194,6 +210,7 @@ app.Use(async (ctx, next) =>
         var path = ctx.Request.Path;
         var pairing = path.StartsWithSegments("/api/v1/pairing");
         if (!path.StartsWithSegments("/api/v1") ||
+            path.StartsWithSegments("/api/v1/access") ||
             path.StartsWithSegments("/api/v1/bootstrap") ||
             path.StartsWithSegments("/api/v1/backups") ||
             path.StartsWithSegments("/api/v1/audit-events") ||
@@ -239,6 +256,12 @@ app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
 app.MapCourses();
 app.MapChat();
+app.MapGet("/api/v1/access/delivery", async (ICurrentUserContext me, OmegaSchoolDbContext db) =>
+{
+    if (!me.IsInAnyRole(OmegaSchool.Domain.Identity.RoleNames.SchoolAdmin, OmegaSchool.Domain.Identity.RoleNames.Principal)) return Results.Forbid();
+    return Results.Ok(await db.MessageOutboxes.Where(x => x.SchoolId == me.SchoolId).GroupBy(x => x.Status).Select(g => new { status = g.Key, count = g.Count(), oldest = g.Min(x => x.CreatedAtUtc) }).ToListAsync());
+}).RequireAuthorization();
+app.MapAccessManagement();
 app.MapSmartboards();
 app.MapClassPolls();
 app.MapOffice();

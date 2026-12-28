@@ -159,7 +159,9 @@ public sealed class RealtimeAndIpcIntegrationTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Created, noticeResp.StatusCode);
 
             var broadcast = await receivedNotice.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal("Live Broadcast Drill", broadcast.GetProperty("title").GetString());
+            // School-wide wake-ups must not disclose titles before the client verifies notice consent.
+            Assert.Equal("New notice", broadcast.GetProperty("title").GetString());
+            Assert.DoesNotContain("Live Broadcast Drill", broadcast.GetRawText());
             Assert.False(string.IsNullOrWhiteSpace(broadcast.GetProperty("noticeId").GetString()));
         }
         finally

@@ -157,8 +157,9 @@ class _CampusOpsScreenState extends ConsumerState<CampusOpsScreen> {
         fields.addAll([choose('Item','itemId',_items,'name'),number('Quantity','requestedQuantity'),text('Reason','reason')]);
         submit = () => api.createPurchaseRequest(body);
       case 'Receive stock':
-        fields.add(Text("Confirm full delivery of ${row!['requestedQuantity']} × ${_label(_items,row['itemId'],'name')}. This adds stock immediately."));
-        submit = () => api.receivePurchaseRequest(id);
+        fields.addAll([Text("Received ${row!['receivedQuantity'] ?? 0} of ${row['requestedQuantity']} × ${_label(_items,row['itemId'],'name')}"),
+          number('Accepted quantity in this delivery','quantity'),text('Supplier invoice or delivery reference','invoice')]);
+        submit = () => api.receivePurchaseRequest(id,delivery:body);
       case 'Approve purchase':
         fields.add(Text("${_label(_items,row!['itemId'],'name')} × ${row['requestedQuantity']} • ₹${row['estimatedTotalCost']}"));
         submit = () => api.approvePurchaseRequest(id);

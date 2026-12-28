@@ -43,6 +43,8 @@ jobs:
 
       - name: Run Integration Tests (Testcontainers PostgreSQL)
         run: dotnet test server/OmegaSchool.Tests -c Release --no-build --filter "Category=Integration" --logger "trx;LogFileName=integration.trx"
+      - name: Check generated API contract
+        run: git diff --exit-code -- packages/api_contract/openapi.v1.json
 
       - name: Cross-compile win-x64 self-contained smoke check
         run: |

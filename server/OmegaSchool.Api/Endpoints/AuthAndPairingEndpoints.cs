@@ -95,7 +95,7 @@ public static class AuthAndPairingEndpoints
             var assignedSectionsCount = assignedSectionIds.Count;
             var myTimetableSlotsCount = await db.TimetableSlots.AsNoTracking()
                 .CountAsync(t => t.SchoolId == current.SchoolId && t.IsActive && t.TeacherUserId == current.UserId);
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = await db.SchoolDateAsync(current.SchoolId);
             var openAssignmentsQ = db.Assignments.AsNoTracking()
                 .Where(a => a.SchoolId == current.SchoolId && a.DueDate >= today);
             if (current.IsInRole(RoleNames.Teacher) && !current.IsInAnyRole(RoleNames.SchoolAdmin, RoleNames.Principal, RoleNames.Auditor))
@@ -139,7 +139,7 @@ public static class AuthAndPairingEndpoints
                 openInvoicesCount,
                 totalReceivables,
                 lastBackupStatus = lastBackup?.Status ?? "none",
-                lastBackupVerified = lastBackup?.IsVerified ?? false
+                lastBackupVerified = lastBackup?.IsVerified == true
             });
         }).RequireAuthorization();
 
@@ -335,7 +335,7 @@ public static class AuthAndPairingEndpoints
             await userManager.UpdateAsync(user);
 
             var family = Guid.CreateVersion7();
-            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, req.DeviceId, familyId: family);
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, req.DeviceId, familyId: family, accessVersion: user.AccessVersion);
             var rawRefresh = CryptoHelpers.GenerateSecureToken(48);
             db.RefreshSessions.Add(new RefreshSession
             {
@@ -425,7 +425,7 @@ public static class AuthAndPairingEndpoints
             await db.SaveChangesAsync();
 
             var roles = await userManager.GetRolesAsync(user);
-            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, session.DeviceId, familyId: session.FamilyId);
+            var (accessToken, accessExp) = jwt.IssueAccessToken(user.Id, user.SchoolId, user.UserName!, roles, session.DeviceId, familyId: session.FamilyId, accessVersion: user.AccessVersion);
             return Results.Ok(new
             {
                 accessToken,
@@ -688,9 +688,20 @@ public static class AuthAndPairingEndpoints
                 run.SizeBytes = res.SizeBytes;
                 run.BundleSha256 = res.BundleSha256;
                 run.CompletedAtUtc = now;
-                run.IsVerified = res.Manifest.IsLedgerBalanced;
-                run.VerifiedAtUtc = res.Manifest.IsLedgerBalanced ? now : null;
-                run.SummaryMessage = $"Backup created ({res.Manifest.AttachmentCount} attachments, ledger balanced: {res.Manifest.IsLedgerBalanced}).";
+                run.IsVerified = false;
+                try
+                {
+                    var check = await backupService.VerifyBackupByDisposableRestoreAsync(res.BundlePath, req.RecoveryPassphrase, connStr, ct);
+                    run.IsVerified = check.Success;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // The bundle was created. Never mark it verified when the drill could not finish.
+                    run.IsVerified = false;
+                }
+                run.VerifiedAtUtc = run.IsVerified ? DateTimeOffset.UtcNow : null;
+                run.SummaryMessage = run.IsVerified ? $"Restore tested with {res.Manifest.AttachmentCount} attachments."
+                    : "Backup created. Restore verification did not pass. Check database creation privileges and run the recovery tool.";
                 run.UpdatedAtUtc = now;
                 await db.SaveChangesAsync(ct);
 

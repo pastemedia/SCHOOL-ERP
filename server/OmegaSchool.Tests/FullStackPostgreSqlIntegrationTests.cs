@@ -75,23 +75,56 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(root + "staff/messages")).StatusCode);
         var guardian = new Guardian { SchoolId = school, FullName = "Parent", UserId = (await db.Users.SingleAsync(u => u.Email == "family@kvps.test")).Id };
         var child = new Student { SchoolId = school, FullName = "Child", AdmissionNumber = "CHAT01" };
-        var link = new StudentGuardian { SchoolId = school, StudentId = child.Id, GuardianId = guardian.Id };
+        var link = new StudentGuardian { SchoolId = school, StudentId = child.Id, GuardianId = guardian.Id, CanChat = true };
         var enrol = new Enrolment { SchoolId = school, StudentId = child.Id, SectionId = section.Id, GradeLevelId = grade.Id, AcademicYearId = year };
         db.AddRange(guardian, child, link, enrol);
         await db.SaveChangesAsync();
         Assert.Single((await _client.GetFromJsonAsync<JsonElement[]>(root + "rooms"))!);
         Assert.Contains("Class plan", await _client.GetStringAsync(group));
         (await _client.PostAsJsonAsync(group, new { clientId = Guid.NewGuid(), body = "Thank you" })).EnsureSuccessStatusCode();
-        link.IsRevoked = true;
-        await db.SaveChangesAsync();
+        SetBearer(teacher);
+        (await _client.PostAsJsonAsync(root + $"class-{section.Id}/policy", new { announcementsOnly = true })).EnsureSuccessStatusCode();
+        SetBearer(parent);
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsJsonAsync(group, new { clientId = Guid.NewGuid(), body = "Reply" })).StatusCode);
+        SetBearer(admin);
+        var links = await _client.GetFromJsonAsync<JsonElement>("/api/v1/access/links");
+        Assert.Contains("Parent", links.ToString());
+        (await _client.PostAsJsonAsync($"/api/v1/access/parents/{link.Id}", new { revoked = true, reason = "Parent request" })).EnsureSuccessStatusCode();
+        SetBearer(parent);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(group)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(group, post)).StatusCode);
         SetBearer(teacher);
         Assert.Contains("Thank you", await _client.GetStringAsync(group));
-        assignment.IsActive = false;
-        await db.SaveChangesAsync();
+        SetBearer(admin);
+        (await _client.PostAsJsonAsync($"/api/v1/access/teachers/{assignment.Id}", new { action = "Unassign", reason = "Transfer" })).EnsureSuccessStatusCode();
+        SetBearer(teacher);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(group)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(group, post)).StatusCode);
+    }
+
+    [Fact]
+    public async Task AccountChangesEndSessionsAndFiscalYearsCannotOverlap()
+    {
+        var (admin, school, _, _) = await BootstrapSchoolAsync();
+        SetBearer(admin);
+        var clerk = await CreateUserAndLoginAsync("Clerk", "account@kvps.test", "Password123", [RoleNames.AdmissionClerk]);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+        var user = await db.Users.SingleAsync(u => u.Email == "account@kvps.test");
+        var endpoint = $"/api/v1/access/users/{user.Id}";
+        foreach(var action in new[] { "Suspend", "Restore", "Replace role", "Reset password" })
+        {
+            SetBearer(admin);
+            (await _client.PostAsJsonAsync(endpoint, new { action, role = RoleNames.Librarian, password = "Example2026New", reason = "Office review" })).EnsureSuccessStatusCode();
+            SetBearer(clerk);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.GetAsync("/api/v1/me")).StatusCode);
+        }
+        SetBearer(admin);
+        var period = await db.FiscalPeriods.SingleAsync(x => x.SchoolId == school);
+        var next = $"/api/v1/finance/fiscal-periods/open/{period.StartDate.Year + 1}";
+        (await _client.PostAsync(next, null)).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Conflict, (await _client.PostAsync(next, null)).StatusCode);
+        Assert.Equal(new DateOnly(2027,4,1), OmegaSchoolDbContext.LocalDate(new DateTimeOffset(2027,3,31,18,30,0,TimeSpan.Zero), "Asia/Kolkata"));
     }
 
     private string _dataDir = string.Empty;
@@ -831,5 +864,12 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
         var verified = await backupService.VerifyBackupByDisposableRestoreAsync(bkp.BundlePath, "StrongSchoolRecoveryKey#2026", _pg.GetConnectionString());
         Assert.True(verified.Success, verified.Message);
         Assert.True(verified.IsLedgerBalanced);
+        var files = Path.Combine(_dataDir, "replacement-files");
+        var staged = await backupService.VerifyBackupByDisposableRestoreAsync(bkp.BundlePath, "StrongSchoolRecoveryKey#2026",
+            _pg.GetConnectionString(), newDatabase: "recovery_test", newFiles: files);
+        Assert.True(staged.Success, staged.Message);
+        Assert.Equal(bkp.Manifest.AttachmentCount, Directory.GetFiles(files).Length);
+        await Assert.ThrowsAsync<ArgumentException>(() => backupService.VerifyBackupByDisposableRestoreAsync(
+            bkp.BundlePath, "StrongSchoolRecoveryKey#2026", _pg.GetConnectionString(), newDatabase: "recovery_test", newFiles: files));
     }
 }

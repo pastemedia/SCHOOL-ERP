@@ -35,7 +35,7 @@ public static class OfficeEndpoints
         api.MapGet("/overview", async (ICurrentUserContext user, OmegaSchoolDbContext db) =>
         {
             var school = user.SchoolId;
-            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var today = await db.SchoolDateAsync(school);
             var attendance = await db.AttendanceRecords.Where(a => a.SchoolId == school && a.Session!.SessionDate == today)
                 .GroupBy(a => a.Status).Select(g => new { status = g.Key, count = g.Count() }).ToListAsync();
             var balances = db.Invoices.Where(i => i.SchoolId == school &&
@@ -105,13 +105,13 @@ public static class OfficeEndpoints
         });
         api.MapGet("/presence", async (DateOnly? day, ICurrentUserContext u, OmegaSchoolDbContext db) =>
         {
-            var date = day ?? DateOnly.FromDateTime(DateTime.UtcNow);
+            var date = day ?? await db.SchoolDateAsync(u.SchoolId);
             return Results.Ok(await db.StaffPresences.AsNoTracking().Where(r => r.SchoolId == u.SchoolId && r.Day == date).ToListAsync());
         });
         api.MapPost("/presence", async (PresenceInput req, ICurrentUserContext u, OmegaSchoolDbContext db, IAuditService audit) =>
         {
             if (req.Status is not ("Present" or "Absent" or "Late" or "On leave") || req.Day == default ||
-                req.Day > DateOnly.FromDateTime(DateTime.UtcNow)) throw DomainException.Validation("Invalid attendance day or status.");
+                req.Day > await db.SchoolDateAsync(u.SchoolId)) throw DomainException.Validation("Invalid attendance day or status.");
             await RequireEmployee(req.EmployeeId, u, db);
             var item = await db.StaffPresences.SingleOrDefaultAsync(r => r.SchoolId == u.SchoolId && r.EmployeeId == req.EmployeeId && r.Day == req.Day)
                 ?? new StaffPresence { EmployeeId = req.EmployeeId, Day = req.Day };
@@ -158,7 +158,7 @@ public static class OfficeEndpoints
             var current = enrolments.Single();
             current.EnrolmentStatus = "Graduated";
             current.IsActive = false;
-            current.EndDate = DateOnly.FromDateTime(DateTime.UtcNow);
+            current.EndDate = await db.SchoolDateAsync(u.SchoolId);
             current.UpdatedBy = u.UserId;
             student.Status = StudentStatus.Graduated;
             student.UpdatedBy = u.UserId;
