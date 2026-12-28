@@ -117,6 +117,7 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
     public DbSet<Notice> Notices => Set<Notice>();
     public DbSet<NoticeAudience> NoticeAudiences => Set<NoticeAudience>();
     public DbSet<NoticeAcknowledgement> NoticeAcknowledgements => Set<NoticeAcknowledgement>();
+    public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
     public DbSet<MessageOutbox> MessageOutboxes => Set<MessageOutbox>();
 
     // system
@@ -724,6 +725,9 @@ public class OmegaSchoolDbContext : IdentityDbContext<AppUser, AppRole, Guid>
         b.Entity<LessonCompletion>().HasOne<Lesson>().WithMany().HasForeignKey(c => c.LessonId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<CampusVisit>().HasOne<Campus>().WithMany().HasForeignKey(c => c.CampusId).OnDelete(DeleteBehavior.Restrict);
         b.Entity<CampusAsset>().HasOne<Campus>().WithMany().HasForeignKey(c => c.CampusId).OnDelete(DeleteBehavior.Restrict);
+        b.Entity<ChatMessage>().HasIndex(x => new { x.SchoolId, x.Room, x.CreatedAtUtc, x.Id });
+        b.Entity<ChatMessage>().HasIndex(x => new { x.SchoolId, x.SenderId, x.ClientId }).IsUnique();
+        b.Entity<ChatMessage>().Property(x => x.Body).HasMaxLength(2000);
         // Configure optimistic concurrency token on all AuditableEntity types
         foreach (var entityType in b.Model.GetEntityTypes())
         {

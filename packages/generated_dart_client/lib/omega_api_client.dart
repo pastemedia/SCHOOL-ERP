@@ -184,6 +184,22 @@ class ReportJobDto {
 
 /// Typed HTTP client for Omega School ERP `/api/v1`.
 class OmegaApiClient {
+  Future<List<Map<String, dynamic>>> chatRooms() => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/chat/rooms');
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<List<Map<String, dynamic>>> messages(String room, {String? before, String? latest}) => _guard(() async {
+        final res = await _dio.get<List<dynamic>>('/api/v1/chat/$room/messages',
+            queryParameters: {if (before != null) 'before': before, if (latest != null) 'latest': latest});
+        return (res.data ?? []).cast<Map<String, dynamic>>();
+      });
+
+  Future<Map<String, dynamic>> sendChat(String room, String clientId, String body) => _guard(() async {
+        final res = await _dio.post<Map<String, dynamic>>('/api/v1/chat/$room/messages',
+            data: {'body': body, 'clientId': clientId});
+        return res.data!;
+      });
   final Dio _dio;
   final Uuid _uuid = const Uuid();
   String? _accessToken;

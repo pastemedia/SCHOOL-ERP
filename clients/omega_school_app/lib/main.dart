@@ -14,6 +14,7 @@ import 'features/dashboard/dashboard_screen.dart';
 import 'features/documents/documents_screen.dart';
 import 'features/exams/exams_screen.dart';
 import 'features/fees/fees_screen.dart';
+import 'features/chat/chat_screen.dart';
 import 'features/notices/notices_screen.dart';
 import 'features/onboarding/onboarding_screen.dart';
 import 'features/p1_erp/office_screen.dart';
@@ -245,6 +246,7 @@ class _WorkspaceHostState extends ConsumerState<_WorkspaceHost> {
       '/smartboards' => Smartboards(scope:session.isDemoMode?'':'board.${session.schoolId}.${session.userId}',client: session.isDemoMode ? null : ref.read(appSessionProvider.notifier).client, endpoint: session.serverEndpoint, manager: session.hasAnyRole(['SchoolAdmin','Principal'])),
       '/lms' => const LmsScreen(),
       '/documents' => const DocumentsScreen(),
+      '/chat' => ChatScreen(api:ref.read(appSessionProvider.notifier).client,demo:session.isDemoMode,parent:session.hasAnyRole(['Guardian'])),
       '/notices' => const NoticesScreen(),
       '/reports' => const ReportsScreen(),
       '/server' => const ServerManagerScreen(),

@@ -38,3 +38,12 @@ public class MessageOutbox : AuditableEntity
     public int AttemptCount { get; set; }
     public string? LastError { get; set; }
 }
+
+public sealed class ChatMessage : AuditableEntity
+{
+    public string Room { get; set; } = "";
+    public Guid SenderId { get; set; }
+    public string SenderName { get; set; } = "";
+    public string Body { get; set; } = "";
+    public Guid ClientId { get; set; }
+}

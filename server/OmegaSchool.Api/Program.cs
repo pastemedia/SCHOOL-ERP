@@ -238,6 +238,7 @@ app.MapExamsDocsNoticesReportsSyncEndpoints();
 app.MapP1OperationsEndpoints();
 app.MapP1CampusAndLmsEndpoints();
 app.MapCourses();
+app.MapChat();
 app.MapSmartboards();
 app.MapClassPolls();
 app.MapOffice();

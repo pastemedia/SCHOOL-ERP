@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using OmegaSchool.Domain.Attendance;
 using OmegaSchool.Domain.Fees;
 using OmegaSchool.Domain.Identity;
+using OmegaSchool.Domain.Students;
 using OmegaSchool.Infrastructure.Persistence;
 using OmegaSchool.Infrastructure.Persistence.Seeding;
 using OmegaSchool.Worker.Backups;
@@ -27,6 +28,72 @@ public sealed class FullStackPostgreSqlIntegrationTests : IAsyncLifetime
     private WebApplicationFactory<ApiAssemblyMarker> _factory = null!;
     private HttpClient _client = null!;
     private const string BootstrapToken = "TEST_BOOTSTRAP_SECRET_2026";
+    [Fact]
+    public async Task StaffChat_RestrictsMembershipAndKeepsDirectMessagesPrivate()
+    {
+        var (admin, school, year, adminId) = await BootstrapSchoolAsync();
+        SetBearer(admin);
+        var teacher = await CreateUserAndLoginAsync("Tutor", "tutor@kvps.test", "Password123", [RoleNames.Teacher]);
+        var other = await CreateUserAndLoginAsync("Clerk", "office@kvps.test", "Password123", [RoleNames.AdmissionClerk]);
+        var student = await CreateUserAndLoginAsync("Pupil", "pupil@kvps.test", "Password123", [RoleNames.Student]);
+        var parent = await CreateUserAndLoginAsync("Parent", "family@kvps.test", "Password123", [RoleNames.Guardian]);
+        const string root = "/api/v1/chat/";
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OmegaSchoolDbContext>();
+        var tutor = await db.Users.SingleAsync(u => u.Email == "tutor@kvps.test");
+        var grade = new OmegaSchool.Domain.School.GradeLevel { SchoolId = school, Name = "Chat grade", Code = "CHAT" };
+        var section = new OmegaSchool.Domain.School.Section { SchoolId = school, AcademicYearId = year, GradeLevelId = grade.Id, Name = "Chat A" };
+        db.AddRange(grade, section);
+        await db.SaveChangesAsync();
+        var group = root + $"class-{section.Id}/messages";
+        var dm = root + $"dm-{tutor.Id}/messages";
+        var post = new { clientId = Guid.NewGuid(), body = "Private note" };
+        Assert.Contains("Chat grade", await _client.GetStringAsync(root + "rooms"));
+        (await _client.PostAsJsonAsync(dm, post)).EnsureSuccessStatusCode();
+        (await _client.PostAsJsonAsync(dm, post)).EnsureSuccessStatusCode();
+        SetBearer(other);
+        Assert.Equal("[]", await _client.GetStringAsync(dm));
+        SetBearer(student);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(root + "rooms")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(root + "staff/messages", post)).StatusCode);
+        SetBearer(teacher);
+        var messages = await _client.GetFromJsonAsync<JsonElement[]>(root + $"dm-{adminId}/messages");
+        var sent = Assert.Single(messages!);
+        Assert.Equal(post.body, sent.GetProperty("body").GetString());
+        var cursor = sent.GetProperty("id").GetGuid();
+        Assert.Equal("[]", await _client.GetStringAsync(root + $"dm-{adminId}/messages?latest={cursor}"));
+        Assert.Equal("[]", await _client.GetStringAsync(root + $"dm-{adminId}/messages?before={cursor}"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(group)).StatusCode);
+        var assignment = new OmegaSchool.Domain.School.TeacherAssignment { SchoolId = school, AcademicYearId = year, SectionId = section.Id, TeacherUserId = tutor.Id };
+        db.Add(assignment);
+        await db.SaveChangesAsync();
+        (await _client.PostAsJsonAsync(group, new { clientId = Guid.NewGuid(), body = "Class plan" })).EnsureSuccessStatusCode();
+        Assert.Contains("Class plan", await _client.GetStringAsync(group));
+        SetBearer(parent);
+        Assert.Equal("[]", await _client.GetStringAsync(root + "rooms"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(dm)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(root + "staff/messages")).StatusCode);
+        var guardian = new Guardian { SchoolId = school, FullName = "Parent", UserId = (await db.Users.SingleAsync(u => u.Email == "family@kvps.test")).Id };
+        var child = new Student { SchoolId = school, FullName = "Child", AdmissionNumber = "CHAT01" };
+        var link = new StudentGuardian { SchoolId = school, StudentId = child.Id, GuardianId = guardian.Id };
+        var enrol = new Enrolment { SchoolId = school, StudentId = child.Id, SectionId = section.Id, GradeLevelId = grade.Id, AcademicYearId = year };
+        db.AddRange(guardian, child, link, enrol);
+        await db.SaveChangesAsync();
+        Assert.Single((await _client.GetFromJsonAsync<JsonElement[]>(root + "rooms"))!);
+        Assert.Contains("Class plan", await _client.GetStringAsync(group));
+        (await _client.PostAsJsonAsync(group, new { clientId = Guid.NewGuid(), body = "Thank you" })).EnsureSuccessStatusCode();
+        link.IsRevoked = true;
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(group)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(group, post)).StatusCode);
+        SetBearer(teacher);
+        Assert.Contains("Thank you", await _client.GetStringAsync(group));
+        assignment.IsActive = false;
+        await db.SaveChangesAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.GetAsync(group)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await _client.PostAsJsonAsync(group, post)).StatusCode);
+    }
+
     private string _dataDir = string.Empty;
 
     public async Task InitializeAsync()

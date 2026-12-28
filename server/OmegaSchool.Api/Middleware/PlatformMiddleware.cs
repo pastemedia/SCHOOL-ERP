@@ -112,6 +112,13 @@ public sealed class IdempotencyMiddleware
             return;
         }
 
+        // Chat handles retries per sender after checking current room membership.
+        if (context.Request.Path.StartsWithSegments("/api/v1/chat"))
+        {
+            await _next(context);
+            return;
+        }
+
         if (!context.Request.Headers.TryGetValue("Idempotency-Key", out var rawKey) ||
             string.IsNullOrWhiteSpace(rawKey))
         {

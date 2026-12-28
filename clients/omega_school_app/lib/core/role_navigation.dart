@@ -7,6 +7,16 @@ import '../localization/app_localizations.dart';
 /// Note: Server always enforces resource-level authorization independently of UI visibility.
 List<OmegaNavItem> buildRoleNavItems(List<String> roles, AppLocalizations l10n) {
   final lower = roles.map((r) => r.toLowerCase()).toSet();
+  final items = _roleItems(lower, l10n);
+  const chatRoles = {'schooladmin', 'principal', 'teacher', 'admissionclerk',
+    'cashier', 'accountant', 'librarian', 'transportclerk', 'guardian'};
+  if (lower.any(chatRoles.contains)) {
+    items.add(const OmegaNavItem(label: 'Chat', icon: Icons.forum_outlined, route: '/chat'));
+  }
+  return items;
+}
+
+List<OmegaNavItem> _roleItems(Set<String> lower, AppLocalizations l10n) {
 
   if (lower.contains('guardian') || lower.contains('student')) {
     return [
