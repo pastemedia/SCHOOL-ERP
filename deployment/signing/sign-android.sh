@@ -15,10 +15,11 @@ flutter build apk --release
 apk=build/app/outputs/flutter-apk/app-release.apk
 signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
 echo 'Verifying APK signature'
-"$signer" verify --print-certs "$apk" > "$RUNNER_TEMP/cert-report"
-actual=$(awk '/certificate SHA-256 digest:/ && /^Signer #1 / {print tolower($NF)}' "$RUNNER_TEMP/cert-report")
+"$signer" verify --print-certs-pem "$apk" > "$RUNNER_TEMP/cert-report"
+sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' "$RUNNER_TEMP/cert-report" > "$RUNNER_TEMP/android-public.pem"
+actual=$(openssl x509 -in "$RUNNER_TEMP/android-public.pem" -outform DER | sha256sum | cut -d' ' -f1)
 if [[ "$actual" != "$expected" ]]; then
-  echo 'APK signer did not match the configured certificate' >&2
+  echo "APK signer mismatch. Expected SHA256 $expected, received $actual" >&2
   exit 1
 fi
-if grep -qi 'CN=Android Debug' "$RUNNER_TEMP/cert-report"; then exit 1; fi
+if openssl x509 -in "$RUNNER_TEMP/android-public.pem" -noout -subject | grep -qi 'Android Debug'; then exit 1; fi
